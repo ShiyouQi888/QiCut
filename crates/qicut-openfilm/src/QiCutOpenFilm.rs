@@ -4437,15 +4437,19 @@ fn qicut_parse_page_layer_visual(
         }
         Err(message) => qicut_css_warning(diagnostics, element, "mask-image", &message),
     }
-    if let Some(value) = css_clip_path
-        && let Err(message) = qicut_apply_static_css_clip_path(
+    if let Some(value) = css_clip_path {
+        match qicut_apply_static_css_clip_path(
             value,
             (width_px, height_px),
             &mut visual.crop,
             &mut visual.mask,
-        )
-    {
-        qicut_css_warning(diagnostics, element, "clip-path", &message);
+        ) {
+            Ok(Some(message)) => {
+                qicut_css_approximation_warning(diagnostics, element, "clip-path", message)
+            }
+            Ok(None) => {}
+            Err(message) => qicut_css_warning(diagnostics, element, "clip-path", &message),
+        }
     }
     if let Some(value) = qicut_page_css_value(declarations, "border-radius") {
         match qicut_parse_css_border_radius(value, (width_px, height_px), viewport_dimensions) {
@@ -10400,11 +10404,15 @@ fn qicut_parse_clip_visual(
         }
         Err(message) => qicut_css_warning(diagnostics, element, "mask-image", &message),
     }
-    if let Some(value) = css_clip_path
-        && let Err(message) =
-            qicut_apply_static_css_clip_path(&value, mask_box, &mut visual.crop, &mut visual.mask)
-    {
-        qicut_css_warning(diagnostics, element, "clip-path", &message);
+    if let Some(value) = css_clip_path {
+        match qicut_apply_static_css_clip_path(&value, mask_box, &mut visual.crop, &mut visual.mask)
+        {
+            Ok(Some(message)) => {
+                qicut_css_approximation_warning(diagnostics, element, "clip-path", message)
+            }
+            Ok(None) => {}
+            Err(message) => qicut_css_warning(diagnostics, element, "clip-path", &message),
+        }
     }
     if let Some(value) = css_border_radius {
         match qicut_parse_css_border_radius(&value, mask_box, fallback_dimensions) {
@@ -11796,13 +11804,20 @@ fn qicut_apply_static_css_clip_path(
     box_dimensions: (u32, u32),
     crop: &mut QiCutCrop,
     mask: &mut Option<QiCutMask>,
-) -> Result<(), String> {
-    match qicut_parse_openfilm_clip_path(value, box_dimensions)? {
-        QiCutOpenFilmClipPath::None => *crop = QiCutCrop::default(),
-        QiCutOpenFilmClipPath::Crop(value) => *crop = value,
+) -> Result<Option<&'static str>, String> {
+    let approximated_path = match qicut_parse_openfilm_clip_path(value, box_dimensions)? {
+        QiCutOpenFilmClipPath::None => {
+            *crop = QiCutCrop::default();
+            return Ok(None);
+        }
+        QiCutOpenFilmClipPath::Crop(value) => {
+            *crop = value;
+            return Ok(None);
+        }
         QiCutOpenFilmClipPath::RoundedCrop(value, rounded_mask) if mask.is_none() => {
             *crop = value;
             *mask = Some(rounded_mask);
+            return Ok(None);
         }
         QiCutOpenFilmClipPath::RoundedCrop(_, _) => {
             return Err(
@@ -11810,15 +11825,24 @@ fn qicut_apply_static_css_clip_path(
                     .to_owned(),
             );
         }
-        QiCutOpenFilmClipPath::Mask(value) if mask.is_none() => *mask = Some(value),
-        QiCutOpenFilmClipPath::Mask(_) => {
+        QiCutOpenFilmClipPath::Mask(value) if mask.is_none() => {
+            *mask = Some(value);
+            false
+        }
+        QiCutOpenFilmClipPath::ApproximatedPath(value) if mask.is_none() => {
+            *mask = Some(value);
+            true
+        }
+        QiCutOpenFilmClipPath::Mask(_) | QiCutOpenFilmClipPath::ApproximatedPath(_) => {
             return Err(
-                "circle()/ellipse() cannot be combined with another geometric mask in QiCut's native mask model"
+                "clip-path shapes cannot be combined with another geometric mask in QiCut's native mask model"
                     .to_owned(),
             );
         }
-    }
-    Ok(())
+    };
+    Ok(approximated_path.then_some(
+        "path() curves are sampled into a bounded native polygon (four samples per curve)",
+    ))
 }
 
 fn qicut_css_warning(
@@ -11830,6 +11854,20 @@ fn qicut_css_warning(
     qicut_push_diagnostic(
         diagnostics,
         "css_property_not_imported",
+        element.line,
+        format!("CSS {property}: {message} on <{}>.", element.tag),
+    );
+}
+
+fn qicut_css_approximation_warning(
+    diagnostics: &mut Vec<QiCutDiagnostic>,
+    element: &QiCutOpenFilmElement,
+    property: &str,
+    message: &str,
+) {
+    qicut_push_diagnostic(
+        diagnostics,
+        "css_property_approximated",
         element.line,
         format!("CSS {property}: {message} on <{}>.", element.tag),
     );

@@ -13,6 +13,8 @@ Selected media clips can be moved, resized, and rotated directly in the preview 
 
 The source of truth is a portable QiCut project manifest plus referenced assets. The first manifest is named QiCut.project.json and declares schema version 1.
 
+Static OpenFilm `clip-path: path()` uses a bounded browserless parser for one closed SVG subpath. `M/L/H/V/C/S/Q/T/Z` are supported; cubic and quadratic curves flatten to four samples per segment, then use the common native polygon validation/render path. Arc commands, extra subpaths, invalid geometry, or results above 32 vertices are diagnosed.
+
 ## QiCut source identity
 
 Every Rust source module under `apps/` and `crates/` starts or ends with `QiCut`; Cargo workspace packages use the `qicut-` prefix. `QiCut-Check-Source-Naming.ps1` checks both rules and runs in Windows CI. Cargo's required root filenames `Cargo.toml` and `Cargo.lock` remain conventional, while the workspace metadata, package names, project manifest, source modules, CI workflow, and product documents carry the QiCut identity.

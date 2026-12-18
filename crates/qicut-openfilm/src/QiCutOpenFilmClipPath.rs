@@ -11,6 +11,7 @@ pub(super) enum QiCutOpenFilmClipPath {
     Crop(QiCutCrop),
     RoundedCrop(QiCutCrop, QiCutMask),
     Mask(QiCutMask),
+    ApproximatedPath(QiCutMask),
 }
 
 #[derive(Clone, Copy)]
@@ -19,7 +20,7 @@ enum QiCutOpenFilmInsetLength {
     Percent(f64),
 }
 
-/// Parse the static `inset()`, `circle()`, and `ellipse()` subset used by OpenFilm clips/layers.
+/// Parse bounded static CSS clip-path basic shapes and a single closed SVG path.
 pub(super) fn qicut_parse_openfilm_clip_path(
     value: &str,
     box_dimensions: (u32, u32),
@@ -34,13 +35,17 @@ pub(super) fn qicut_parse_openfilm_clip_path(
     if let Some(body) = qicut_css_function_body(value, "polygon") {
         return qicut_parse_css_polygon(body, box_dimensions);
     }
+    if let Some(body) = qicut_css_function_body(value, "path") {
+        let path = qicut_parse_css_path_argument(body)?;
+        return qicut_parse_css_path(path, box_dimensions);
+    }
     let (is_circle, body) = if let Some(body) = qicut_css_function_body(value, "circle") {
         (true, body)
     } else if let Some(body) = qicut_css_function_body(value, "ellipse") {
         (false, body)
     } else {
         return Err(
-            "supported static clip-path shapes are inset(), circle(), ellipse(), polygon(), and none"
+            "supported static clip-path shapes are inset(), circle(), ellipse(), polygon(), path(), and none"
                 .to_owned(),
         );
     };
@@ -111,6 +116,469 @@ pub(super) fn qicut_parse_openfilm_clip_path(
         height_percent,
         ..QiCutMask::default()
     }))
+}
+
+fn qicut_parse_css_path_argument(value: &str) -> Result<&str, String> {
+    let value = value.trim();
+    let value = if let Some((rule, path)) = value.split_once(',') {
+        if !matches!(
+            rule.trim().to_ascii_lowercase().as_str(),
+            "evenodd" | "nonzero"
+        ) {
+            return Err("path() supports only the evenodd or nonzero fill rule".to_owned());
+        }
+        path.trim()
+    } else {
+        value
+    };
+    let quote = value
+        .as_bytes()
+        .first()
+        .copied()
+        .filter(|quote| matches!(quote, b'\'' | b'"'))
+        .ok_or_else(|| "path() requires one quoted SVG path string".to_owned())?;
+    if value.as_bytes().last() != Some(&quote) || value.len() < 2 {
+        return Err("path() has an unterminated quoted SVG path string".to_owned());
+    }
+    let path = &value[1..value.len() - 1];
+    if path.is_empty() || path.len() > 8_192 {
+        return Err("path() data must contain 1..=8192 bytes".to_owned());
+    }
+    Ok(path)
+}
+
+fn qicut_parse_css_path(
+    value: &str,
+    box_dimensions: (u32, u32),
+) -> Result<QiCutOpenFilmClipPath, String> {
+    if box_dimensions.0 == 0 || box_dimensions.1 == 0 {
+        return Err("path() needs a non-empty reference box".to_owned());
+    }
+    let points = qicut_flatten_closed_svg_path(value)?;
+    let mask = qicut_mask_from_path_points(&points, box_dimensions)?;
+    Ok(QiCutOpenFilmClipPath::ApproximatedPath(mask))
+}
+
+fn qicut_flatten_closed_svg_path(value: &str) -> Result<Vec<(f64, f64)>, String> {
+    let bytes = value.as_bytes();
+    let mut cursor = 0;
+    let mut active_command = None;
+    let mut previous_command = None;
+    let mut points = Vec::new();
+    let mut current = (0.0, 0.0);
+    let mut start = None;
+    let mut last_cubic_control = None;
+    let mut last_quadratic_control = None;
+    let mut closed = false;
+    let mut segment_count = 0usize;
+
+    while {
+        qicut_skip_path_separators(bytes, &mut cursor);
+        cursor < bytes.len()
+    } {
+        if bytes[cursor].is_ascii_alphabetic() {
+            active_command = Some(char::from(bytes[cursor]));
+            cursor += 1;
+        }
+        let raw_command =
+            active_command.ok_or_else(|| "path() must begin with a move command".to_owned())?;
+        let relative = raw_command.is_ascii_lowercase();
+        let command = raw_command.to_ascii_uppercase();
+        if start.is_none() && command != 'M' {
+            return Err("path() must begin with a move command".to_owned());
+        }
+        if closed {
+            return Err("path() supports one closed subpath only".to_owned());
+        }
+
+        if command == 'Z' {
+            let start = start.ok_or_else(|| "path() has no starting point".to_owned())?;
+            qicut_push_path_point(&mut points, start)?;
+            current = start;
+            closed = true;
+            active_command = None;
+            previous_command = Some('Z');
+            last_cubic_control = None;
+            last_quadratic_control = None;
+            continue;
+        }
+
+        if !matches!(command, 'M' | 'L' | 'H' | 'V' | 'C' | 'S' | 'Q' | 'T') {
+            return Err(format!(
+                "path() command '{raw_command}' is unsupported; arc and multi-subpath paths are not imported"
+            ));
+        }
+
+        let mut group_count = 0usize;
+        while qicut_path_next_is_number(bytes, cursor) {
+            if segment_count >= 64 {
+                return Err("path() exceeds the 64-segment import limit".to_owned());
+            }
+            segment_count += 1;
+            group_count += 1;
+            let prior = current;
+            let effective_command = if command == 'M' && group_count > 1 {
+                'L'
+            } else {
+                command
+            };
+            match effective_command {
+                'M' | 'L' | 'T' => {
+                    let x = qicut_read_path_number(bytes, &mut cursor)?;
+                    let y = qicut_read_path_number(bytes, &mut cursor)?;
+                    let target = qicut_path_point(x, y, prior, relative)?;
+                    if effective_command == 'M' {
+                        if start.is_some() || !points.is_empty() {
+                            return Err("path() supports one subpath only".to_owned());
+                        }
+                        start = Some(target);
+                    } else if command == 'T' {
+                        let control = if matches!(previous_command, Some('Q' | 'T')) {
+                            qicut_reflect_control(last_quadratic_control, prior)
+                        } else {
+                            prior
+                        };
+                        qicut_push_quadratic(&mut points, prior, control, target)?;
+                        last_quadratic_control = Some(control);
+                        current = target;
+                    } else {
+                        qicut_push_path_point(&mut points, target)?;
+                        current = target;
+                    }
+                    if command == 'M' {
+                        current = target;
+                        qicut_push_path_point(&mut points, target)?;
+                    }
+                    if matches!(effective_command, 'M' | 'L') {
+                        last_cubic_control = None;
+                        last_quadratic_control = None;
+                    }
+                }
+                'H' => {
+                    let x = qicut_read_path_number(bytes, &mut cursor)?;
+                    let target = if relative {
+                        (prior.0 + x, prior.1)
+                    } else {
+                        (x, prior.1)
+                    };
+                    qicut_push_path_point(&mut points, target)?;
+                    current = target;
+                    last_cubic_control = None;
+                    last_quadratic_control = None;
+                }
+                'V' => {
+                    let y = qicut_read_path_number(bytes, &mut cursor)?;
+                    let target = if relative {
+                        (prior.0, prior.1 + y)
+                    } else {
+                        (prior.0, y)
+                    };
+                    qicut_push_path_point(&mut points, target)?;
+                    current = target;
+                    last_cubic_control = None;
+                    last_quadratic_control = None;
+                }
+                'C' | 'S' => {
+                    let (control_one, control_two) = if command == 'C' {
+                        let first_x = qicut_read_path_number(bytes, &mut cursor)?;
+                        let first_y = qicut_read_path_number(bytes, &mut cursor)?;
+                        let second_x = qicut_read_path_number(bytes, &mut cursor)?;
+                        let second_y = qicut_read_path_number(bytes, &mut cursor)?;
+                        (
+                            qicut_path_point(first_x, first_y, prior, relative)?,
+                            qicut_path_point(second_x, second_y, prior, relative)?,
+                        )
+                    } else {
+                        let first = if matches!(previous_command, Some('C' | 'S')) {
+                            qicut_reflect_control(last_cubic_control, prior)
+                        } else {
+                            prior
+                        };
+                        let second_x = qicut_read_path_number(bytes, &mut cursor)?;
+                        let second_y = qicut_read_path_number(bytes, &mut cursor)?;
+                        (
+                            first,
+                            qicut_path_point(second_x, second_y, prior, relative)?,
+                        )
+                    };
+                    let target_x = qicut_read_path_number(bytes, &mut cursor)?;
+                    let target_y = qicut_read_path_number(bytes, &mut cursor)?;
+                    let target = qicut_path_point(target_x, target_y, prior, relative)?;
+                    qicut_push_cubic(&mut points, prior, control_one, control_two, target)?;
+                    current = target;
+                    last_cubic_control = Some(control_two);
+                    last_quadratic_control = None;
+                }
+                'Q' => {
+                    let control_x = qicut_read_path_number(bytes, &mut cursor)?;
+                    let control_y = qicut_read_path_number(bytes, &mut cursor)?;
+                    let target_x = qicut_read_path_number(bytes, &mut cursor)?;
+                    let target_y = qicut_read_path_number(bytes, &mut cursor)?;
+                    let control = qicut_path_point(control_x, control_y, prior, relative)?;
+                    let target = qicut_path_point(target_x, target_y, prior, relative)?;
+                    qicut_push_quadratic(&mut points, prior, control, target)?;
+                    current = target;
+                    last_quadratic_control = Some(control);
+                    last_cubic_control = None;
+                }
+                _ => unreachable!("path command was validated above"),
+            }
+            previous_command = Some(effective_command);
+            if command == 'M' {
+                active_command = Some(if relative { 'l' } else { 'L' });
+            }
+        }
+        if group_count == 0 {
+            return Err(format!("path() command '{raw_command}' has no coordinates"));
+        }
+    }
+
+    if !closed {
+        return Err("path() must close its single subpath with Z".to_owned());
+    }
+    if points.len() > 1 && qicut_points_nearly_equal(points[0], *points.last().unwrap()) {
+        points.pop();
+    }
+    if !(3..=QICUT_MASK_POLYGON_VERTEX_LIMIT).contains(&points.len()) {
+        return Err(format!(
+            "path() flattening must produce 3..={QICUT_MASK_POLYGON_VERTEX_LIMIT} polygon vertices"
+        ));
+    }
+    Ok(points)
+}
+
+fn qicut_mask_from_path_points(
+    points: &[(f64, f64)],
+    box_dimensions: (u32, u32),
+) -> Result<QiCutMask, String> {
+    let absolute_points = points
+        .iter()
+        .map(|(x, y)| {
+            (
+                *x * 100.0 / f64::from(box_dimensions.0),
+                *y * 100.0 / f64::from(box_dimensions.1),
+            )
+        })
+        .collect::<Vec<_>>();
+    let min_x = absolute_points
+        .iter()
+        .map(|point| point.0)
+        .fold(f64::INFINITY, f64::min);
+    let max_x = absolute_points
+        .iter()
+        .map(|point| point.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let min_y = absolute_points
+        .iter()
+        .map(|point| point.1)
+        .fold(f64::INFINITY, f64::min);
+    let max_y = absolute_points
+        .iter()
+        .map(|point| point.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let width_percent = max_x - min_x;
+    let height_percent = max_y - min_y;
+    let x_percent = (min_x + max_x) / 2.0;
+    let y_percent = (min_y + max_y) / 2.0;
+    if !(0.5..=1000.0).contains(&width_percent)
+        || !(0.5..=1000.0).contains(&height_percent)
+        || !(-500.0..=600.0).contains(&x_percent)
+        || !(-500.0..=600.0).contains(&y_percent)
+    {
+        return Err("path() exceeds QiCut's bounded native mask geometry".to_owned());
+    }
+    let mut mask = QiCutMask {
+        shape: QiCutMaskShape::Polygon,
+        x_percent,
+        y_percent,
+        width_percent,
+        height_percent,
+        polygon_vertex_count: absolute_points.len() as u8,
+        ..QiCutMask::default()
+    };
+    for (slot, (x, y)) in mask
+        .polygon_vertices
+        .iter_mut()
+        .zip(absolute_points.iter().copied())
+    {
+        *slot = QiCutMaskPoint {
+            x_percent: (x - min_x) * 100.0 / width_percent,
+            y_percent: (y - min_y) * 100.0 / height_percent,
+        };
+    }
+    if !qicut_mask_polygon_is_valid(&mask) {
+        return Err("path() must flatten to a non-zero-area simple polygon".to_owned());
+    }
+    Ok(mask)
+}
+
+fn qicut_push_cubic(
+    points: &mut Vec<(f64, f64)>,
+    start: (f64, f64),
+    control_one: (f64, f64),
+    control_two: (f64, f64),
+    end: (f64, f64),
+) -> Result<(), String> {
+    for step in 1..=4 {
+        let amount = f64::from(step) / 4.0;
+        let inverse = 1.0 - amount;
+        let point = (
+            inverse.powi(3) * start.0
+                + 3.0 * inverse.powi(2) * amount * control_one.0
+                + 3.0 * inverse * amount.powi(2) * control_two.0
+                + amount.powi(3) * end.0,
+            inverse.powi(3) * start.1
+                + 3.0 * inverse.powi(2) * amount * control_one.1
+                + 3.0 * inverse * amount.powi(2) * control_two.1
+                + amount.powi(3) * end.1,
+        );
+        qicut_push_path_point(points, point)?;
+    }
+    Ok(())
+}
+
+fn qicut_push_quadratic(
+    points: &mut Vec<(f64, f64)>,
+    start: (f64, f64),
+    control: (f64, f64),
+    end: (f64, f64),
+) -> Result<(), String> {
+    for step in 1..=4 {
+        let amount = f64::from(step) / 4.0;
+        let inverse = 1.0 - amount;
+        qicut_push_path_point(
+            points,
+            (
+                inverse.powi(2) * start.0
+                    + 2.0 * inverse * amount * control.0
+                    + amount.powi(2) * end.0,
+                inverse.powi(2) * start.1
+                    + 2.0 * inverse * amount * control.1
+                    + amount.powi(2) * end.1,
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+fn qicut_push_path_point(points: &mut Vec<(f64, f64)>, point: (f64, f64)) -> Result<(), String> {
+    if point.0.abs() > 65_536.0 || point.1.abs() > 65_536.0 {
+        return Err("path() coordinates exceed ±65,536 px".to_owned());
+    }
+    if points
+        .last()
+        .is_some_and(|last| qicut_points_nearly_equal(*last, point))
+    {
+        return Ok(());
+    }
+    if points.len() >= QICUT_MASK_POLYGON_VERTEX_LIMIT {
+        return Err(format!(
+            "path() flattening exceeds QiCut's {}-vertex polygon limit",
+            QICUT_MASK_POLYGON_VERTEX_LIMIT
+        ));
+    }
+    points.push(point);
+    Ok(())
+}
+
+fn qicut_points_nearly_equal(left: (f64, f64), right: (f64, f64)) -> bool {
+    (left.0 - right.0).abs() < 1e-7 && (left.1 - right.1).abs() < 1e-7
+}
+
+fn qicut_reflect_control(control: Option<(f64, f64)>, current: (f64, f64)) -> (f64, f64) {
+    control.map_or(current, |control| {
+        (2.0 * current.0 - control.0, 2.0 * current.1 - control.1)
+    })
+}
+
+fn qicut_path_point(
+    x: f64,
+    y: f64,
+    current: (f64, f64),
+    relative: bool,
+) -> Result<(f64, f64), String> {
+    let point = if relative {
+        (current.0 + x, current.1 + y)
+    } else {
+        (x, y)
+    };
+    if !point.0.is_finite() || !point.1.is_finite() {
+        return Err("path() coordinates must be finite".to_owned());
+    }
+    if point.0.abs() > 65_536.0 || point.1.abs() > 65_536.0 {
+        return Err("path() coordinates exceed ±65,536 px".to_owned());
+    }
+    Ok(point)
+}
+
+fn qicut_skip_path_separators(bytes: &[u8], cursor: &mut usize) {
+    while bytes
+        .get(*cursor)
+        .is_some_and(|byte| byte.is_ascii_whitespace() || *byte == b',')
+    {
+        *cursor += 1;
+    }
+}
+
+fn qicut_path_next_is_number(bytes: &[u8], mut cursor: usize) -> bool {
+    qicut_skip_path_separators(bytes, &mut cursor);
+    bytes
+        .get(cursor)
+        .is_some_and(|byte| byte.is_ascii_digit() || matches!(*byte, b'+' | b'-' | b'.'))
+}
+
+fn qicut_read_path_number(bytes: &[u8], cursor: &mut usize) -> Result<f64, String> {
+    qicut_skip_path_separators(bytes, cursor);
+    let start = *cursor;
+    if bytes
+        .get(*cursor)
+        .is_some_and(|byte| matches!(*byte, b'+' | b'-'))
+    {
+        *cursor += 1;
+    }
+    let integer_start = *cursor;
+    while bytes.get(*cursor).is_some_and(u8::is_ascii_digit) {
+        *cursor += 1;
+    }
+    let mut digits = *cursor > integer_start;
+    if bytes.get(*cursor) == Some(&b'.') {
+        *cursor += 1;
+        let fraction_start = *cursor;
+        while bytes.get(*cursor).is_some_and(u8::is_ascii_digit) {
+            *cursor += 1;
+        }
+        digits |= *cursor > fraction_start;
+    }
+    if !digits {
+        return Err("path() contains an invalid number".to_owned());
+    }
+    if bytes
+        .get(*cursor)
+        .is_some_and(|byte| matches!(*byte, b'e' | b'E'))
+    {
+        let exponent = *cursor;
+        *cursor += 1;
+        if bytes
+            .get(*cursor)
+            .is_some_and(|byte| matches!(*byte, b'+' | b'-'))
+        {
+            *cursor += 1;
+        }
+        let exponent_start = *cursor;
+        while bytes.get(*cursor).is_some_and(u8::is_ascii_digit) {
+            *cursor += 1;
+        }
+        if *cursor == exponent_start {
+            *cursor = exponent;
+            return Err("path() contains an invalid exponent".to_owned());
+        }
+    }
+    let number = std::str::from_utf8(&bytes[start..*cursor])
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| "path() contains a non-finite number".to_owned())?;
+    Ok(number)
 }
 
 fn qicut_parse_css_polygon(
