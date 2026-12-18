@@ -1038,6 +1038,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) color_scope_attempted_key: Option<QiCutDesktopColorScopeKey>,
     pub(super) color_scope_error: Option<String>,
     pub(super) inspector_blend_scroll: usize,
+    pub(super) inspector_content_scroll: i32,
     pub(super) inspector_mode: QiCutDesktopInspectorMode,
     pub(super) inspector_mask_radius_target: QiCutDesktopMaskRadiusTarget,
     pub(super) playhead_us: u64,

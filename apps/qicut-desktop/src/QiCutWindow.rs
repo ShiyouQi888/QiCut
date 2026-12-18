@@ -13508,6 +13508,13 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
         qicut_color_scopes_view::qicut_request_color_scopes(hwnd);
         return true;
     }
+    let y = y.saturating_add(
+        qicut_editor::qicut_lock_state()
+            .filter(|state| {
+                state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Transform
+            })
+            .map_or(0, |state| state.inspector_content_scroll),
+    );
     if qicut_editor::qicut_lock_state()
         .is_some_and(|state| state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Color)
         && (128..300).contains(&y)
@@ -16366,6 +16373,23 @@ unsafe fn qicut_handle_inspector_wheel(
         return false;
     };
     let mode = state.inspector_mode;
+    if mode == qicut_editor::QiCutDesktopInspectorMode::Transform
+        && point.x >= left
+        && point.y >= 82
+        && point.y < timeline_top
+    {
+        drop(state);
+        let delta = ((wparam >> 16) as i16) as i32;
+        let steps = qicut_editor::qicut_inspector_effect_wheel_steps(delta);
+        if steps != 0
+            && let Some(mut state) = qicut_editor::qicut_lock_state()
+        {
+            let visible = timeline_top.saturating_sub(88).max(1);
+            state.inspector_content_scroll =
+                (state.inspector_content_scroll - steps * 48).clamp(0, (900 - visible).max(0));
+        }
+        return true;
+    }
     if qicut_editor::qicut_color_desk_mode(mode)
         && let Some((strip_left, strip_top, strip_right, strip_bottom)) =
             qicut_editor::qicut_preview_color_shot_filmstrip_bounds(client.right, client.bottom)

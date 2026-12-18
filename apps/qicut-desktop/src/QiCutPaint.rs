@@ -12,8 +12,8 @@ use windows_sys::Win32::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateFontIndirectW, CreatePen, CreateSolidBrush,
         DIB_RGB_COLORS, DeleteObject, FillRect, GM_ADVANCED, GetStockObject, IntersectClipRect,
         LOGFONTW, LineTo, MoveToEx, NULL_BRUSH, PS_DOT, PS_SOLID, Polygon, RestoreDC, RoundRect,
-        SRCCOPY, SaveDC, SelectObject, SetBkMode, SetGraphicsMode, SetTextColor, SetWorldTransform,
-        StretchDIBits, TRANSPARENT, TextOutW, XFORM,
+        SRCCOPY, SaveDC, SelectObject, SetBkMode, SetGraphicsMode, SetTextColor, SetViewportOrgEx,
+        SetWorldTransform, StretchDIBits, TRANSPARENT, TextOutW, XFORM,
     },
 };
 
@@ -2188,6 +2188,58 @@ unsafe fn qicut_draw_preview_color_shot_filmstrip(
 }
 
 unsafe fn qicut_draw_inspector(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    state: &QiCutDesktopState,
+    left: i32,
+    right: i32,
+    bottom: i32,
+) {
+    let scroll = if state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Transform {
+        state.inspector_content_scroll.clamp(0, 900)
+    } else {
+        0
+    };
+    let saved = unsafe { SaveDC(hdc) };
+    unsafe {
+        IntersectClipRect(hdc, left, 82, right, bottom);
+        SetViewportOrgEx(hdc, 0, -scroll, std::ptr::null_mut());
+    }
+    unsafe { qicut_draw_inspector_content(hdc, state, left, right, bottom) };
+    if saved != 0 {
+        unsafe { RestoreDC(hdc, saved) };
+    }
+    if !state.canvas_panel_open && !state.sequence_settings_open && !state.review_panel_open {
+        unsafe {
+            for (index, (label, mode)) in super::qicut_workspace_layout::QICUT_INSPECTOR_TABS
+                .iter()
+                .enumerate()
+            {
+                let rect =
+                    super::qicut_workspace_layout::qicut_inspector_tab_bounds(left, right, index);
+                let active = state.inspector_mode == *mode;
+                qicut_draw_text(
+                    hdc,
+                    rect.left + 3,
+                    rect.top + 5,
+                    label,
+                    if active { QICUT_TEXT } else { QICUT_TEXT_MUTED },
+                );
+                if active {
+                    qicut_fill_rect(
+                        hdc,
+                        RECT {
+                            top: rect.bottom - 2,
+                            ..rect
+                        },
+                        QICUT_ACCENT,
+                    );
+                }
+            }
+        }
+    }
+}
+
+unsafe fn qicut_draw_inspector_content(
     hdc: windows_sys::Win32::Graphics::Gdi::HDC,
     state: &QiCutDesktopState,
     left: i32,
