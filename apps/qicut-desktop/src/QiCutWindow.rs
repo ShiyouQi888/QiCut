@@ -117,9 +117,9 @@ use windows_sys::Win32::{
             SHBrowseForFolderW, SHGetPathFromIDListW,
         },
         WindowsAndMessaging::{
-            AppendMenuW, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CBN_SELCHANGE,
-            CBN_SELENDCANCEL, CBN_SELENDOK, CBS_DROPDOWNLIST, CBS_HASSTRINGS, CS_DBLCLKS,
-            CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW,
+            AppendMenuW, BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL,
+            CBN_SELCHANGE, CBN_SELENDCANCEL, CBN_SELENDOK, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
+            CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW,
             DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, EN_CHANGE, EN_KILLFOCUS,
             EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN,
             EnumChildWindows, GetClientRect, GetCursorPos, GetDlgCtrlID, GetDlgItem, GetMessageW,
@@ -3483,7 +3483,13 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
                 0,
                 class.as_ptr(),
                 caption.as_ptr(),
-                WS_CHILD | WS_TABSTOP,
+                WS_CHILD
+                    | WS_TABSTOP
+                    | if id == QICUT_CONTROL_CAPTION_NEW {
+                        BS_OWNERDRAW as u32
+                    } else {
+                        0
+                    },
                 0,
                 0,
                 0,
@@ -7108,9 +7114,9 @@ unsafe fn qicut_layout_preview_controls(hwnd: HWND) {
         MoveWindow(prev, center - 68, controls_y, 32, 30, 1);
         MoveWindow(play, center - 20, controls_y - 5, 40, 40, 1);
         MoveWindow(next, center + 36, controls_y, 32, 30, 1);
-        MoveWindow(fit, controls_right - 278, controls_y + 3, 72, 28, 1);
-        MoveWindow(quality, controls_right - 198, controls_y + 3, 78, 28, 1);
-        MoveWindow(fullscreen, controls_right - 112, controls_y + 3, 34, 28, 1);
+        MoveWindow(fit, controls_right - 160, controls_y + 3, 52, 28, 1);
+        MoveWindow(quality, controls_right - 100, controls_y + 3, 56, 28, 1);
+        MoveWindow(fullscreen, controls_right - 36, controls_y + 3, 28, 28, 1);
         SetWindowTextW(fit, qicut_wide(&fit_label).as_ptr());
         SetWindowTextW(quality, qicut_wide(&format!("{quality_label} ▾")).as_ptr());
         SetWindowTextW(fullscreen, qicut_wide("⛶").as_ptr());
@@ -7118,15 +7124,24 @@ unsafe fn qicut_layout_preview_controls(hwnd: HWND) {
         ShowWindow(prev, visibility);
         ShowWindow(next, visibility);
         ShowWindow(play, visibility);
-        let viewer_controls_visible =
-            if has_sequence && (preview_fullscreen || preview_right - left >= 820) {
-                SW_SHOW
-            } else {
-                SW_HIDE
-            };
+        let viewer_controls_visible = if has_sequence
+            && (preview_fullscreen
+                || preview_right - left
+                    >= qicut_workspace_layout::QICUT_PREVIEW_CONTROLS_MIN_PREVIEW_WIDTH)
+        {
+            SW_SHOW
+        } else {
+            SW_HIDE
+        };
         ShowWindow(fit, viewer_controls_visible);
         ShowWindow(quality, viewer_controls_visible);
         ShowWindow(fullscreen, viewer_controls_visible);
+        if viewer_controls_visible == SW_SHOW {
+            for control in [fit, quality, fullscreen] {
+                InvalidateRect(control, null(), 1);
+                UpdateWindow(control);
+            }
+        }
     }
 }
 

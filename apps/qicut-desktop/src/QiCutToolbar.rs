@@ -124,6 +124,7 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
         && id != super::QICUT_CONTROL_PREVIEW_FIT
         && id != super::QICUT_CONTROL_PREVIEW_QUALITY
         && id != super::QICUT_CONTROL_PREVIEW_FULLSCREEN
+        && id != super::QICUT_CONTROL_CAPTION_NEW
         && id != super::QICUT_BUTTON_MORE_COMMANDS
         && id != super::QICUT_BUTTON_SHARE
         && id != super::QICUT_BUTTON_UNDO
@@ -185,6 +186,7 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
     };
     let accent = id == super::QICUT_BUTTON_EXPORT
         || id == super::QICUT_BUTTON_PLAY_PAUSE
+        || id == super::QICUT_CONTROL_CAPTION_NEW
         || active_timeline_tool;
     let background = if pressed {
         super::qicut_workspace_layout::QICUT_ACCENT_PRESSED
