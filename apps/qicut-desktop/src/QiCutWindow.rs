@@ -345,6 +345,7 @@ pub(super) const QICUT_LOCAL_MEDIA_GRID_TILE_WIDTH: i32 = 64;
 pub(super) const QICUT_LOCAL_MEDIA_GRID_TILE_HEIGHT: i32 = 78;
 pub(super) const QICUT_LOCAL_MEDIA_GRID_GAP: i32 = 3;
 const QICUT_PLAYBACK_TIMER: usize = 1;
+const QICUT_INSPECTOR_PREVIEW_TIMER: usize = 2;
 const QICUT_CONTROL_CAPTION_TEXT: u16 = 4201;
 const QICUT_CONTROL_CAPTION_START: u16 = 4202;
 const QICUT_CONTROL_CAPTION_END: u16 = 4203;
@@ -754,6 +755,21 @@ unsafe extern "system" fn qicut_window_proc(
                 )
                 .unwrap_or(HTCLIENT as LRESULT)
             }
+            WM_TIMER if wparam == QICUT_INSPECTOR_PREVIEW_TIMER => {
+                KillTimer(hwnd, QICUT_INSPECTOR_PREVIEW_TIMER);
+                let playback_active = qicut_editor::qicut_playback_active();
+                let preview_needed = qicut_editor::qicut_lock_state().is_some_and(|state| {
+                    !state.busy
+                        && !playback_active
+                        && state.preview.is_none()
+                        && state.project.is_some()
+                        && state.selected_sequence_id.is_some()
+                });
+                if preview_needed && let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
+                    qicut_set_status(format!("Preview unavailable: {error}"));
+                }
+                0
+            }
             WM_TIMER if wparam == QICUT_PLAYBACK_TIMER => {
                 if let Some(result) = qicut_editor::qicut_poll_open_project() {
                     match result {
@@ -819,8 +835,10 @@ unsafe extern "system" fn qicut_window_proc(
             WM_COMMAND => {
                 let notification = (wparam >> 16) as u16;
                 let command = (wparam & 0xffff) as u16;
+                let inspector_revision_before = qicut_active_project_revision();
                 if qicut_transform_inspector::qicut_handle_notification(hwnd, command, notification)
                 {
+                    qicut_schedule_inspector_preview(hwnd, inspector_revision_before);
                     return 0;
                 }
                 if notification == 0 {
@@ -1326,10 +1344,12 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                let inspector_revision_before = qicut_active_project_revision();
                 if qicut_handle_inspector_click(hwnd, lparam) {
                     qicut_sync_playback_button(hwnd);
                     qicut_sync_keyframe_controls(hwnd);
                     qicut_sync_text_animation_controls(hwnd);
+                    qicut_schedule_inspector_preview(hwnd, inspector_revision_before);
                     return 0;
                 }
                 if qicut_source_bar::qicut_begin(hwnd, lparam) {
@@ -2826,11 +2846,35 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_editor::qicut_stop_playback();
                 qicut_editor::qicut_stop_library_preview();
                 KillTimer(hwnd, QICUT_PLAYBACK_TIMER);
+                KillTimer(hwnd, QICUT_INSPECTOR_PREVIEW_TIMER);
                 PostQuitMessage(0);
                 0
             }
             _ => DefWindowProcW(hwnd, message, wparam, lparam),
         }
+    }
+}
+
+fn qicut_active_project_revision() -> Option<u64> {
+    qicut_editor::qicut_lock_state().and_then(|state| state.project.as_ref().map(|p| p.revision))
+}
+
+unsafe fn qicut_schedule_inspector_preview(hwnd: HWND, previous_revision: Option<u64>) {
+    let Some(previous_revision) = previous_revision else {
+        return;
+    };
+    let playback_active = qicut_editor::qicut_playback_active();
+    let changed = qicut_editor::qicut_lock_state().is_some_and(|state| {
+        !state.busy
+            && !playback_active
+            && state.preview.is_none()
+            && state
+                .project
+                .as_ref()
+                .is_some_and(|project| project.revision != previous_revision)
+    });
+    if changed {
+        unsafe { SetTimer(hwnd, QICUT_INSPECTOR_PREVIEW_TIMER, 120, None) };
     }
 }
 
