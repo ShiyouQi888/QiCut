@@ -969,6 +969,8 @@ pub(super) struct QiCutDesktopState {
     local_media_grid_thumbnail_failed: HashSet<PathBuf>,
     local_media_grid_generation: u64,
     pub(super) timeline_drag: Option<QiCutTimelineDrag>,
+    pub(super) timeline_hand_tool_active: bool,
+    pub(super) timeline_hand_pan: Option<QiCutTimelineHandPan>,
     pub(super) timeline_caption_drag: Option<QiCutCaptionTimelineDrag>,
     pub(super) timeline_fade_drag: Option<QiCutTimelineFadeDrag>,
     pub(super) timeline_transition_drag: Option<QiCutTimelineTransitionDrag>,
@@ -1833,6 +1835,14 @@ pub(super) struct QiCutTimelineScrub {
     view_start_us: u64,
     view_duration_us: u64,
     sequence_duration_us: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct QiCutTimelineHandPan {
+    start_x: i32,
+    start_scroll_us: u64,
+    view_duration_us: u64,
+    timeline_width_px: i32,
 }
 
 pub(super) struct QiCutTimelineKeyframeDrag {
@@ -9285,6 +9295,96 @@ pub(super) fn qicut_set_playhead(playhead_us: u64) {
         state.selected_caption_id = None;
         state.status = format!("Playhead: {:.3} seconds", playhead_us as f64 / 1_000_000.0);
     }
+}
+
+pub(super) fn qicut_set_timeline_hand_tool(enabled: bool) {
+    if let Some(mut state) = qicut_lock_state() {
+        state.timeline_hand_tool_active = enabled;
+        state.timeline_hand_pan = None;
+        state.status = if enabled {
+            "Timeline hand tool: drag to pan the timeline".to_owned()
+        } else {
+            "Timeline selection tool active".to_owned()
+        };
+    }
+}
+
+pub(super) fn qicut_timeline_hand_tool_active() -> bool {
+    qicut_lock_state().is_some_and(|state| state.timeline_hand_tool_active)
+}
+
+pub(super) fn qicut_begin_timeline_hand_pan(cursor_x: i32, timeline_width_px: i32) -> bool {
+    let Some(mut state) = qicut_lock_state() else {
+        return false;
+    };
+    if !state.timeline_hand_tool_active {
+        return false;
+    }
+    let Some(sequence) = state.project.as_ref().and_then(|project| {
+        project
+            .sequences
+            .iter()
+            .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+    }) else {
+        return false;
+    };
+    let display_duration_us = super::qicut_timeline::qicut_timeline_display_duration_us(sequence);
+    let (start_scroll_us, view_duration_us) = super::qicut_timeline::qicut_timeline_view_range(
+        display_duration_us,
+        state.timeline_zoom,
+        state.timeline_scroll_us,
+    );
+    state.timeline_hand_pan = Some(QiCutTimelineHandPan {
+        start_x: cursor_x,
+        start_scroll_us,
+        view_duration_us,
+        timeline_width_px: timeline_width_px.max(1),
+    });
+    state.timeline_scroll_us = start_scroll_us;
+    true
+}
+
+pub(super) fn qicut_update_timeline_hand_pan(cursor_x: i32) {
+    let Some(mut state) = qicut_lock_state() else {
+        return;
+    };
+    let Some(pan) = state.timeline_hand_pan else {
+        return;
+    };
+    let display_duration_us = state
+        .project
+        .as_ref()
+        .and_then(|project| {
+            project
+                .sequences
+                .iter()
+                .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+        })
+        .map(super::qicut_timeline::qicut_timeline_display_duration_us)
+        .unwrap_or(pan.view_duration_us);
+    let delta_px = i128::from(cursor_x.saturating_sub(pan.start_x));
+    let delta_us =
+        delta_px * i128::from(pan.view_duration_us) / i128::from(pan.timeline_width_px.max(1));
+    let requested_scroll = i128::from(pan.start_scroll_us) - delta_us;
+    let max_scroll = display_duration_us.saturating_sub(pan.view_duration_us);
+    state.timeline_scroll_us = requested_scroll.clamp(0, i128::from(max_scroll)) as u64;
+}
+
+pub(super) fn qicut_finish_timeline_hand_pan(cursor_x: i32) {
+    qicut_update_timeline_hand_pan(cursor_x);
+    if let Some(mut state) = qicut_lock_state() {
+        state.timeline_hand_pan = None;
+    }
+}
+
+pub(super) fn qicut_cancel_timeline_hand_pan() {
+    if let Some(mut state) = qicut_lock_state() {
+        state.timeline_hand_pan = None;
+    }
+}
+
+pub(super) fn qicut_timeline_hand_pan_active() -> bool {
+    qicut_lock_state().is_some_and(|state| state.timeline_hand_pan.is_some())
 }
 
 pub(super) fn qicut_toggle_timeline_snap() {

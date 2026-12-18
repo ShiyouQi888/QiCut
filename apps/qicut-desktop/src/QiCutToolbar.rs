@@ -22,6 +22,8 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
         && id != super::QICUT_CONTROL_PREVIEW_NEXT_FRAME
         && id != super::QICUT_BUTTON_MORE_COMMANDS
         && id != super::QICUT_BUTTON_SHARE
+        && id != super::QICUT_BUTTON_UNDO
+        && !(super::QICUT_BUTTON_TIMELINE_SELECT..=super::QICUT_BUTTON_TIMELINE_TEXT).contains(&id)
         && !(super::QICUT_TRACK_CONTROL_BASE
             ..super::QICUT_TRACK_CONTROL_BASE + super::QICUT_TRACK_CONTROL_COUNT)
             .contains(&id)
@@ -70,7 +72,16 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
     }
     let is_menu_button =
         (super::QICUT_MENU_BUTTON_BASE..super::QICUT_MENU_BUTTON_BASE + 7).contains(&id);
-    let accent = id == super::QICUT_BUTTON_EXPORT || id == super::QICUT_BUTTON_PLAY_PAUSE;
+    let active_timeline_tool = match id {
+        super::QICUT_BUTTON_TIMELINE_SELECT => {
+            !super::qicut_editor::qicut_timeline_hand_tool_active()
+        }
+        super::QICUT_BUTTON_TIMELINE_HAND => super::qicut_editor::qicut_timeline_hand_tool_active(),
+        _ => false,
+    };
+    let accent = id == super::QICUT_BUTTON_EXPORT
+        || id == super::QICUT_BUTTON_PLAY_PAUSE
+        || active_timeline_tool;
     let background = if pressed {
         super::qicut_workspace_layout::QICUT_ACCENT_PRESSED
     } else if accent {
@@ -146,6 +157,11 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
         let icon = match id {
             super::QICUT_CONTROL_PREVIEW_PREV_FRAME => Some("◀"),
             super::QICUT_CONTROL_PREVIEW_NEXT_FRAME => Some("▶"),
+            super::QICUT_BUTTON_TIMELINE_SELECT => Some("↖"),
+            super::QICUT_BUTTON_SPLIT => Some("✂"),
+            super::QICUT_BUTTON_TIMELINE_HAND => Some("✋"),
+            super::QICUT_BUTTON_TIMELINE_TEXT => Some("T"),
+            super::QICUT_BUTTON_UNDO => Some("↶"),
             super::QICUT_BUTTON_PLAY_PAUSE => {
                 let label_text = String::from_utf16_lossy(&label[..count.max(0) as usize]);
                 Some(if label_text == "Pause" { "Ⅱ" } else { "▶" })

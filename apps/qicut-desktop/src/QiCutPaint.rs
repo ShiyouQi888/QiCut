@@ -7222,18 +7222,28 @@ unsafe fn qicut_draw_timeline(
                 QICUT_ACCENT,
             );
         }
-        if !has_range {
+        if right >= 1000 {
+            let summary_duration_us =
+                super::qicut_timeline::qicut_timeline_display_duration_us(sequence);
+            let summary_duration = super::qicut_workspace_layout::qicut_timecode(
+                summary_duration_us,
+                (
+                    sequence.frame_rate.numerator,
+                    sequence.frame_rate.denominator,
+                ),
+            );
+            let sequence_name = sequence.name.chars().take(16).collect::<String>();
+            let summary = format!(
+                "{}  ·  {} tracks  ·  {summary_duration}",
+                sequence_name,
+                sequence.tracks.len()
+            );
+            let summary_width = summary.chars().count() as i32 * 7;
             qicut_draw_text(
                 hdc,
-                (right / 2 + 80).max(420),
+                (right / 2 - summary_width / 2).max(570),
                 top + 10,
-                &format!(
-                    "{} × {}  ·  {}/{} fps",
-                    sequence.width,
-                    sequence.height,
-                    sequence.frame_rate.numerator,
-                    sequence.frame_rate.denominator
-                ),
+                &summary,
                 QICUT_TEXT_MUTED,
             );
         }

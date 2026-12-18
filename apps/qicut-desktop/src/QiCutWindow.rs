@@ -212,6 +212,9 @@ const QICUT_MENU_BUTTON_LABELS: [&str; 7] =
     ["File", "Edit", "Clip", "Sequence", "View", "Window", "Help"];
 const QICUT_BUTTON_UNDO: u16 = 4140;
 const QICUT_BUTTON_REDO: u16 = 4141;
+const QICUT_BUTTON_TIMELINE_SELECT: u16 = 4180;
+const QICUT_BUTTON_TIMELINE_HAND: u16 = 4181;
+const QICUT_BUTTON_TIMELINE_TEXT: u16 = 4182;
 const QICUT_BUTTON_WINDOW_CLOSE: u16 = 4170;
 const QICUT_BUTTON_WINDOW_MINIMIZE: u16 = 4171;
 const QICUT_BUTTON_WINDOW_MAXIMIZE: u16 = 4172;
@@ -978,6 +981,7 @@ unsafe extern "system" fn qicut_window_proc(
                     return 0;
                 }
                 qicut_handle_command(hwnd, command);
+                qicut_layout_toolbar(hwnd);
                 qicut_layout_media_controls(hwnd);
                 qicut_layout_sequence_controls(hwnd);
                 qicut_layout_preview_controls(hwnd);
@@ -1026,6 +1030,11 @@ unsafe extern "system" fn qicut_window_proc(
                     return 0;
                 }
                 if qicut_zoom_bar_input(hwnd, lparam, false) {
+                    return 0;
+                }
+                if qicut_begin_timeline_hand_pan_at(hwnd, lparam) {
+                    SetCapture(hwnd);
+                    InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
                 if qicut_editor::qicut_clear_timeline_skim_preview() {
@@ -1388,6 +1397,11 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_track_mouse_leave(hwnd);
                 let mut client = RECT::default();
                 GetClientRect(hwnd, &mut client);
+                if qicut_editor::qicut_timeline_hand_pan_active() {
+                    qicut_editor::qicut_update_timeline_hand_pan((lparam as i16) as i32);
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_canvas_viewport::qicut_canvas_minimap_drag_active() {
                     qicut_canvas_viewport::qicut_update_canvas_minimap_drag(
                         (lparam as i16) as i32,
@@ -1710,6 +1724,10 @@ unsafe extern "system" fn qicut_window_proc(
             }
             WM_CAPTURECHANGED => {
                 QICUT_ZOOM_DRAG.store(false, Ordering::Relaxed);
+                if qicut_editor::qicut_timeline_hand_pan_active() {
+                    qicut_editor::qicut_cancel_timeline_hand_pan();
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 if qicut_canvas_viewport::qicut_cancel_canvas_minimap_drag() {
                     InvalidateRect(hwnd, null(), 0);
                 }
@@ -1826,6 +1844,12 @@ unsafe extern "system" fn qicut_window_proc(
                 if QICUT_ZOOM_DRAG.swap(false, Ordering::Relaxed) {
                     qicut_zoom_bar_input(hwnd, lparam, true);
                     ReleaseCapture();
+                    return 0;
+                }
+                if qicut_editor::qicut_timeline_hand_pan_active() {
+                    qicut_editor::qicut_finish_timeline_hand_pan((lparam as i16) as i32);
+                    ReleaseCapture();
+                    InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
                 if qicut_canvas_viewport::qicut_canvas_minimap_drag_active() {
@@ -2674,6 +2698,7 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             QICUT_WM_REFRESH => {
+                qicut_layout_toolbar(hwnd);
                 qicut_layout_media_controls(hwnd);
                 qicut_sync_media_name_control(hwnd);
                 qicut_layout_sequence_controls(hwnd);
@@ -2932,6 +2957,10 @@ unsafe fn qicut_create_toolbar(hwnd: HWND) {
         (QICUT_BUTTON_AI_WORKSPACE, "AI Workspace"),
         (QICUT_BUTTON_SHARE, "Share"),
         (QICUT_BUTTON_EXPORT, "Export…"),
+        (QICUT_BUTTON_TIMELINE_SELECT, "Select"),
+        (QICUT_BUTTON_UNDO, "Undo"),
+        (QICUT_BUTTON_TIMELINE_HAND, "Hand"),
+        (QICUT_BUTTON_TIMELINE_TEXT, "Text"),
         (QICUT_BUTTON_TRANSITIONS, "Transitions"),
         (QICUT_BUTTON_LINKS, "Clip Tools"),
         (QICUT_BUTTON_SPLIT, "Split"),
@@ -4271,7 +4300,6 @@ unsafe fn qicut_library_preview_seek_from_point(hwnd: HWND, x: i32, y: i32) -> O
 unsafe fn qicut_layout_sequence_controls(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
     let combo = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_SEQUENCE_SELECT)) };
     let add = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_ADD_SEQUENCE)) };
     let delete = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_DELETE_SEQUENCE)) };
@@ -4279,100 +4307,79 @@ unsafe fn qicut_layout_sequence_controls(hwnd: HWND) {
     let snap = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_TOGGLE_SNAP)) };
     let magnet = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_TOGGLE_MAGNET)) };
     let linkage = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_TOGGLE_LINKAGE)) };
-    if qicut_editor::qicut_lock_state().is_some_and(|state| state.canvas_panel_open) {
-        unsafe {
-            for control in [combo, add, delete, settings, snap, magnet, linkage] {
-                ShowWindow(control, SW_HIDE);
-            }
-        }
-        return;
-    }
-    let sequence_data = qicut_editor::qicut_lock_state().and_then(|state| {
-        let project = state.project.as_ref()?;
-        let selected_index = project
-            .sequences
-            .iter()
-            .position(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
-            .unwrap_or(0);
-        Some((
+    let sequence_data = qicut_editor::qicut_lock_state().map(|state| {
+        let project = state.project.as_ref();
+        let labels = project.map_or_else(Vec::new, |project| {
             project
                 .sequences
                 .iter()
                 .map(|sequence| sequence.name.clone())
-                .collect::<Vec<_>>(),
+                .collect::<Vec<_>>()
+        });
+        let selected_index = project
+            .and_then(|project| {
+                project
+                    .sequences
+                    .iter()
+                    .position(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+            })
+            .unwrap_or(0);
+        (
+            !state.canvas_panel_open && project.is_some(),
+            labels,
             selected_index,
-            project.sequences.len() > 1,
             state.timeline_snap_enabled,
-            state.timeline_magnet_enabled,
-            state.timeline_linkage_enabled,
-        ))
+        )
     });
     unsafe {
         SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-        if let Some((
-            labels,
-            selected_index,
-            can_delete,
-            snap_enabled,
-            magnet_enabled,
-            linkage_enabled,
-        )) = sequence_data
-        {
-            for label in labels {
-                let wide = qicut_wide(&label);
-                SendMessageW(combo, CB_ADDSTRING, 0, wide.as_ptr() as LPARAM);
-            }
-            SendMessageW(combo, CB_SETCURSEL, selected_index, 0);
-            MoveWindow(combo, 126, timeline_top + 5, 204, 25, 1);
-            MoveWindow(add, 338, timeline_top + 5, 92, 26, 1);
-            MoveWindow(delete, 434, timeline_top + 5, 94, 26, 1);
-            MoveWindow(settings, 534, timeline_top + 5, 82, 26, 1);
-            MoveWindow(snap, 18, timeline_top + 29, 88, 24, 1);
-            MoveWindow(magnet, 112, timeline_top + 29, 108, 24, 1);
-            MoveWindow(linkage, 226, timeline_top + 29, 108, 24, 1);
-            SetWindowTextW(
-                snap,
-                qicut_wide(if snap_enabled {
-                    "Snap: On"
-                } else {
-                    "Snap: Off"
-                })
-                .as_ptr(),
-            );
-            SetWindowTextW(
-                magnet,
-                qicut_wide(if magnet_enabled {
-                    "Magnet: On"
-                } else {
-                    "Magnet: Off"
-                })
-                .as_ptr(),
-            );
-            SetWindowTextW(
-                linkage,
-                qicut_wide(if linkage_enabled {
-                    "Linkage: On"
-                } else {
-                    "Linkage: Off"
-                })
-                .as_ptr(),
-            );
-            ShowWindow(combo, SW_SHOW);
-            ShowWindow(add, SW_SHOW);
-            ShowWindow(delete, if can_delete { SW_SHOW } else { SW_HIDE });
-            ShowWindow(settings, SW_SHOW);
-            ShowWindow(snap, SW_SHOW);
-            ShowWindow(magnet, SW_SHOW);
-            ShowWindow(linkage, SW_SHOW);
-        } else {
-            ShowWindow(combo, SW_HIDE);
-            ShowWindow(add, SW_HIDE);
-            ShowWindow(delete, SW_HIDE);
-            ShowWindow(settings, SW_HIDE);
-            ShowWindow(snap, SW_HIDE);
-            ShowWindow(magnet, SW_HIDE);
-            ShowWindow(linkage, SW_HIDE);
+        let has_timeline =
+            if let Some((has_timeline, labels, selected_index, snap_enabled)) = sequence_data {
+                for label in labels {
+                    let wide = qicut_wide(&label);
+                    SendMessageW(combo, CB_ADDSTRING, 0, wide.as_ptr() as LPARAM);
+                }
+                SendMessageW(combo, CB_SETCURSEL, selected_index, 0);
+                SetWindowTextW(
+                    snap,
+                    qicut_wide(if snap_enabled {
+                        "Snap: On"
+                    } else {
+                        "Snap: Off"
+                    })
+                    .as_ptr(),
+                );
+                has_timeline
+            } else {
+                false
+            };
+        for control in [add, delete, settings, magnet, linkage] {
+            ShowWindow(control, SW_HIDE);
         }
+        MoveWindow(
+            combo,
+            316,
+            qicut_timeline::qicut_timeline_top(client.bottom) + 5,
+            (client.right - 332).clamp(120, 240),
+            25,
+            1,
+        );
+        ShowWindow(
+            combo,
+            if has_timeline && client.right >= 520 {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            },
+        );
+        ShowWindow(
+            snap,
+            if has_timeline && client.right >= 800 {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            },
+        );
     }
 }
 
@@ -6446,6 +6453,10 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
             QICUT_BUTTON_CANVAS,
             QICUT_BUTTON_REVIEW,
             QICUT_BUTTON_PROJECT_PACKAGE,
+            QICUT_BUTTON_DELETE,
+            QICUT_BUTTON_TRANSITIONS,
+            QICUT_BUTTON_LINKS,
+            QICUT_BUTTON_REDO,
             QICUT_BUTTON_ADD_VIDEO_TRACK,
             QICUT_BUTTON_ADD_AUDIO_TRACK,
             QICUT_BUTTON_ADD_OVERLAY_TRACK,
@@ -6461,11 +6472,12 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
         let has_project = qicut_editor::qicut_lock_state()
             .is_some_and(|state| !state.canvas_panel_open && state.project.is_some());
         for (id, width) in [
-            (QICUT_BUTTON_SPLIT, 48),
-            (QICUT_BUTTON_DELETE, 54),
-            (QICUT_BUTTON_TRANSITIONS, 86),
-            (QICUT_BUTTON_LINKS, 76),
-            (QICUT_BUTTON_TOGGLE_SNAP, 56),
+            (QICUT_BUTTON_TIMELINE_SELECT, 40),
+            (QICUT_BUTTON_SPLIT, 40),
+            (QICUT_BUTTON_TIMELINE_HAND, 40),
+            (QICUT_BUTTON_TIMELINE_TEXT, 40),
+            (QICUT_BUTTON_UNDO, 40),
+            (QICUT_BUTTON_TOGGLE_SNAP, 64),
         ] {
             let control = GetDlgItem(hwnd, i32::from(id));
             MoveWindow(control, tool_left, timeline_top + 5, width, 24, 1);
@@ -6513,6 +6525,13 @@ fn qicut_show_toolbar_commands(hwnd: HWND) -> Result<(), String> {
         (QICUT_BUTTON_AI_WORKSPACE, "AI Workspace"),
         (QICUT_BUTTON_SHARE, "Share as portable QiCut package"),
         (QICUT_BUTTON_EXPORT, "Export"),
+        (QICUT_BUTTON_TIMELINE_SELECT, "Timeline selection tool"),
+        (QICUT_BUTTON_TIMELINE_HAND, "Timeline hand tool"),
+        (QICUT_BUTTON_TIMELINE_TEXT, "Add a title at the playhead"),
+        (QICUT_BUTTON_UNDO, "Undo"),
+        (QICUT_BUTTON_TOGGLE_SNAP, "Toggle timeline snapping"),
+        (QICUT_BUTTON_TOGGLE_MAGNET, "Toggle magnetic timeline"),
+        (QICUT_BUTTON_TOGGLE_LINKAGE, "Toggle linked clip movement"),
         (QICUT_BUTTON_TRANSITIONS, "Transitions"),
         (QICUT_BUTTON_LINKS, "Clip tools"),
         (QICUT_BUTTON_SPLIT, "Split"),
@@ -6584,6 +6603,7 @@ fn qicut_show_workspace_menu(hwnd: HWND, index: usize) -> Result<(), String> {
         ],
         3 => &[
             (QICUT_BUTTON_ADD_SEQUENCE, "New sequence"),
+            (QICUT_BUTTON_DELETE_SEQUENCE, "Delete current sequence"),
             (QICUT_BUTTON_SEQUENCE_SETTINGS, "Sequence settings"),
             (QICUT_BUTTON_ADD_VIDEO_TRACK, "Add video track"),
             (QICUT_BUTTON_ADD_AUDIO_TRACK, "Add audio track"),
@@ -6593,6 +6613,7 @@ fn qicut_show_workspace_menu(hwnd: HWND, index: usize) -> Result<(), String> {
             (QICUT_BUTTON_PREVIEW, "Preview frame"),
             (QICUT_BUTTON_TOGGLE_SNAP, "Toggle snapping"),
             (QICUT_BUTTON_TOGGLE_MAGNET, "Toggle magnetic timeline"),
+            (QICUT_BUTTON_TOGGLE_LINKAGE, "Toggle linked clip movement"),
         ],
         5 => &[
             (QICUT_BUTTON_CANVAS, "Canvas"),
@@ -6888,6 +6909,17 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
         }
         QICUT_BUTTON_UNDO => qicut_editor::qicut_undo(),
         QICUT_BUTTON_REDO => qicut_editor::qicut_redo(),
+        QICUT_BUTTON_TIMELINE_SELECT => {
+            qicut_editor::qicut_set_timeline_hand_tool(false);
+            Ok(())
+        }
+        QICUT_BUTTON_TIMELINE_HAND => {
+            qicut_editor::qicut_set_timeline_hand_tool(
+                !qicut_editor::qicut_timeline_hand_tool_active(),
+            );
+            Ok(())
+        }
+        QICUT_BUTTON_TIMELINE_TEXT => qicut_add_title_at_playhead(hwnd),
         QICUT_BUTTON_MORE_COMMANDS => qicut_show_toolbar_commands(hwnd),
         QICUT_BUTTON_NEW => unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::SaveProject) }
             .map(qicut_editor::qicut_create_project)
@@ -10993,13 +11025,7 @@ unsafe fn qicut_handle_library_tabs(hwnd: HWND, lparam: LPARAM) -> bool {
     let result = match index {
         1 => qicut_show_library_effects(hwnd),
         2 => qicut_show_transition_menu(hwnd),
-        3 => qicut_editor::qicut_create_title_composition_at_playhead()
-            .and_then(|()| {
-                qicut_editor::qicut_add_selected_composition_layer(
-                    qicut_editor::QiCutDesktopCompositionLayerKind::Text,
-                )
-            })
-            .and_then(|()| unsafe { qicut_composition_workspace::qicut_open_text_editor(hwnd) }),
+        3 => qicut_add_title_at_playhead(hwnd),
         4 => qicut_show_sound_library_menu(hwnd),
         _ => unreachable!(),
     };
@@ -11011,6 +11037,16 @@ unsafe fn qicut_handle_library_tabs(hwnd: HWND, lparam: LPARAM) -> bool {
         InvalidateRect(hwnd, null(), 0);
     }
     true
+}
+
+fn qicut_add_title_at_playhead(hwnd: HWND) -> Result<(), String> {
+    qicut_editor::qicut_create_title_composition_at_playhead()
+        .and_then(|()| {
+            qicut_editor::qicut_add_selected_composition_layer(
+                qicut_editor::QiCutDesktopCompositionLayerKind::Text,
+            )
+        })
+        .and_then(|()| unsafe { qicut_composition_workspace::qicut_open_text_editor(hwnd) })
 }
 
 fn qicut_show_library_effects(hwnd: HWND) -> Result<(), String> {
@@ -12283,6 +12319,26 @@ unsafe fn qicut_handle_timeline_transition_click(hwnd: HWND, lparam: LPARAM) -> 
     true
 }
 
+unsafe fn qicut_begin_timeline_hand_pan_at(hwnd: HWND, lparam: LPARAM) -> bool {
+    if !qicut_editor::qicut_timeline_hand_tool_active() {
+        return false;
+    }
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let x = (lparam as i16) as i32;
+    let y = ((lparam >> 16) as i16) as i32;
+    let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
+    if !(timeline_top + 26..client.bottom - 25).contains(&y)
+        || !(QICUT_TIMELINE_CONTENT_LEFT..client.right - 12).contains(&x)
+    {
+        return false;
+    }
+    qicut_editor::qicut_begin_timeline_hand_pan(
+        x,
+        (client.right - QICUT_TIMELINE_CONTENT_LEFT - 12).max(1),
+    )
+}
+
 unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
@@ -12296,6 +12352,16 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let Some(mut state) = qicut_editor::qicut_lock_state() else {
         return false;
     };
+    if state.timeline_hand_tool_active
+        && (timeline_top + 26..client.bottom - 25).contains(&y)
+        && (QICUT_TIMELINE_CONTENT_LEFT..client.right - 12).contains(&x)
+    {
+        drop(state);
+        return qicut_editor::qicut_begin_timeline_hand_pan(
+            x,
+            (client.right - QICUT_TIMELINE_CONTENT_LEFT - 12).max(1),
+        );
+    }
     if x >= QICUT_TIMELINE_CONTENT_LEFT && y >= track_area_top {
         state.selected_timeline_transition_id = None;
     }
