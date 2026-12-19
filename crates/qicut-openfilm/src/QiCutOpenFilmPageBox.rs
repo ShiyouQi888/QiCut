@@ -154,7 +154,11 @@ pub(super) fn qicut_page_resolve_box(
         let b = qicut_page_position_value(style, end)
             .filter(|value| !value.eq_ignore_ascii_case("auto"))
             .and_then(|value| qicut_page_css_length(&value, total, viewport, font_size).ok())?;
-        let size = f64::from(total) - a - b;
+        let start_margin =
+            qicut_page_margin_edge_length(style, start, containing.0, viewport, font_size).ok()?;
+        let end_margin =
+            qicut_page_margin_edge_length(style, end, containing.0, viewport, font_size).ok()?;
+        let size = f64::from(total) - a - b - start_margin - end_margin;
         (1.0..=16_384.0)
             .contains(&size)
             .then_some(size.round() as u32)
@@ -175,28 +179,22 @@ pub(super) fn qicut_page_resolve_box(
         if let Some(value) = qicut_page_position_value(style, start)
             .filter(|value| !value.eq_ignore_ascii_case("auto"))
         {
-            qicut_page_css_length(&value, total, viewport, font_size)
+            Ok(qicut_page_css_length(&value, total, viewport, font_size)?
+                + qicut_page_margin_edge_length(style, start, containing.0, viewport, font_size)?)
         } else if let Some(value) = qicut_page_position_value(style, end)
             .filter(|value| !value.eq_ignore_ascii_case("auto"))
         {
             Ok(f64::from(total)
                 - f64::from(size)
-                - qicut_page_css_length(&value, total, viewport, font_size)?)
+                - qicut_page_css_length(&value, total, viewport, font_size)?
+                - qicut_page_margin_edge_length(style, end, containing.0, viewport, font_size)?)
         } else {
             Err(format!("page node is missing a supported {start} or {end}"))
         }
     };
-    let margin_left = qicut_page_margin_value(style, "left")
-        .map(|value| qicut_page_css_length(&value, containing.0, viewport, font_size))
-        .transpose()?
-        .unwrap_or(0.0);
-    let margin_top = qicut_page_margin_value(style, "top")
-        .map(|value| qicut_page_css_length(&value, containing.0, viewport, font_size))
-        .transpose()?
-        .unwrap_or(0.0);
     Ok((
-        coordinate("left", "right", containing.0, width)? + margin_left,
-        coordinate("top", "bottom", containing.1, height)? + margin_top,
+        coordinate("left", "right", containing.0, width)?,
+        coordinate("top", "bottom", containing.1, height)?,
         width,
         height,
     ))
@@ -539,4 +537,17 @@ pub(super) fn qicut_page_margin_value(style: &[(String, String)], edge: &str) ->
         _ => return None,
     };
     (expanded[index] != "auto").then(|| expanded[index].to_owned())
+}
+
+fn qicut_page_margin_edge_length(
+    style: &[(String, String)],
+    edge: &str,
+    percentage_reference_px: u32,
+    viewport: (u32, u32),
+    font_size: f64,
+) -> Result<f64, String> {
+    qicut_page_margin_value(style, edge)
+        .map(|value| qicut_page_css_length(&value, percentage_reference_px, viewport, font_size))
+        .transpose()
+        .map(|value| value.unwrap_or(0.0))
 }

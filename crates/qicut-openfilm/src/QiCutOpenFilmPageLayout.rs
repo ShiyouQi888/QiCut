@@ -1741,6 +1741,54 @@ pub(super) fn qicut_page_layout_property_is_supported(property: &str, value: &st
     }
 }
 
+pub(super) fn qicut_page_position_declaration_is_supported(
+    style: &[(String, String)],
+    layout_box_resolved: bool,
+    viewport: (u32, u32),
+    font_size: f64,
+) -> bool {
+    match qicut_page_css_value(style, "position")
+        .unwrap_or("static")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "static" | "absolute" | "fixed" => true,
+        "relative" => {
+            layout_box_resolved
+                && ["left", "right", "top", "bottom"].into_iter().all(|edge| {
+                    qicut_page_position_value(style, edge).is_none_or(|value| {
+                        value.eq_ignore_ascii_case("auto")
+                            || qicut_page_css_length(
+                                &value,
+                                if matches!(edge, "left" | "right") {
+                                    viewport.0
+                                } else {
+                                    viewport.1
+                                },
+                                viewport,
+                                font_size,
+                            )
+                            .is_ok_and(|offset| offset.abs() <= f64::EPSILON)
+                    })
+                })
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn qicut_page_margin_declarations_are_supported(
+    style: &[(String, String)],
+    layout_box_resolved: bool,
+    viewport: (u32, u32),
+    font_size: f64,
+) -> bool {
+    if !layout_box_resolved {
+        return false;
+    }
+    qicut_page_margin(style, font_size, viewport, viewport.0).is_ok()
+}
+
 fn qicut_page_layout_gap_is_supported(value: &str, allow_pair: bool) -> bool {
     let tokens = qicut_page_css_space_tokens(value);
     if tokens.is_empty() || tokens.len() > if allow_pair { 2 } else { 1 } {

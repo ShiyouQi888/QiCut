@@ -4215,6 +4215,32 @@ fn qicut_page_color_to_native(color: &str) -> Option<String> {
     qicut_openfilm_shadow::qicut_css_function_color_to_hex(color)
 }
 
+fn qicut_page_text_fill_color_is_supported(value: &str) -> bool {
+    ["currentcolor", "initial", "unset", "revert", "revert-layer"]
+        .iter()
+        .any(|keyword| value.trim().eq_ignore_ascii_case(keyword))
+        || qicut_page_color_is_valid(value)
+}
+
+fn qicut_page_text_gradient_is_supported(declarations: &[(String, String)]) -> bool {
+    let clips_text = ["background-clip", "-webkit-background-clip"]
+        .into_iter()
+        .any(|property| {
+            qicut_page_css_value(declarations, property)
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("text"))
+        });
+    clips_text
+        && ["background-image", "background"]
+            .into_iter()
+            .filter_map(|property| qicut_page_css_value(declarations, property))
+            .find(|value| {
+                let value = value.to_ascii_lowercase();
+                value.contains("linear-gradient(") || value.contains("radial-gradient(")
+            })
+            .and_then(qicut_parse_page_text_gradient)
+            .is_some()
+}
+
 fn qicut_resolve_page_text_fills(
     node_index: usize,
     nodes: &[QiCutOpenFilmNode],
@@ -4963,7 +4989,14 @@ fn qicut_parse_page_layer_visual(
             // importer resolves var() before interpreting visual properties. A variable by
             // itself has no rendered appearance and should not require partial-conversion consent.
             _ if property.starts_with("--") => false,
-            "position" => !matches!(value.as_str(), "absolute" | "fixed"),
+            "position" => {
+                !qicut_openfilm_page_layout::qicut_page_position_declaration_is_supported(
+                    declarations,
+                    flex_item_box.is_some(),
+                    stage_dimensions,
+                    text_font_size_px,
+                )
+            }
             "display" => !matches!(
                 value.to_ascii_lowercase().as_str(),
                 "none"
@@ -5037,10 +5070,24 @@ fn qicut_parse_page_layer_visual(
                 "normal" | "stroke fill"
             ),
             "text-shadow" => !qicut_page_text_shadow_syntax_is_supported(value),
+            "-webkit-text-fill-color" => !qicut_page_text_fill_color_is_supported(value),
+            "background-clip" | "-webkit-background-clip" => {
+                !(text.is_some()
+                    && value.trim().eq_ignore_ascii_case("text")
+                    && qicut_page_text_gradient_is_supported(declarations))
+            }
             "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
                 (element.tag == "img" || element.tag == "svg") || parsed_padding.is_err()
             }
-            "margin" | "border" | "overflow" | "font" | "background-image" => true,
+            "margin" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
+                !qicut_openfilm_page_layout::qicut_page_margin_declarations_are_supported(
+                    declarations,
+                    flex_item_box.is_some(),
+                    stage_dimensions,
+                    text_font_size_px,
+                )
+            }
+            "border" | "overflow" | "font" | "background-image" => true,
             "box-shadow" => box_shadow_error.is_some(),
             "right"
             | "bottom"
