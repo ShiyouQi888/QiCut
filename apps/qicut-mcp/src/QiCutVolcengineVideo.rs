@@ -13,6 +13,7 @@ pub const QICUT_VOLCENGINE_VIDEO_ORIGIN: &str = "https://ark.cn-beijing.volces.c
 pub const QICUT_VOLCENGINE_VIDEO_OUTPUT_LIMIT: u64 = 200 << 20;
 const QICUT_VOLCENGINE_VIDEO_JSON_LIMIT: u64 = 8 << 20;
 const QICUT_VOLCENGINE_VIDEO_IMAGE_LIMIT: u64 = 32 << 20;
+const QICUT_VOLCENGINE_VIDEO_AUDIO_LIMIT: usize = 15 << 20;
 const QICUT_VOLCENGINE_VIDEO_INLINE_BUDGET: usize = 48 << 20;
 const QICUT_VOLCENGINE_VIDEO_PROMPT_LIMIT: usize = 8192;
 
@@ -23,6 +24,10 @@ pub struct QiCutVolcengineVideoModel {
     pub minimum_duration_seconds: u32,
     pub maximum_duration_seconds: u32,
     pub reference_image_limit: u8,
+    pub reference_audio_limit: u8,
+    pub reference_audio_max_clip_duration_seconds: u32,
+    pub reference_audio_total_duration_seconds: u32,
+    pub reference_audio_requires_visual: bool,
     pub resolutions: &'static [&'static str],
     pub preserves_first_frame_ratio: bool,
 }
@@ -34,6 +39,10 @@ const QICUT_VOLCENGINE_VIDEO_MODELS: &[QiCutVolcengineVideoModel] = &[
         minimum_duration_seconds: 4,
         maximum_duration_seconds: 15,
         reference_image_limit: 9,
+        reference_audio_limit: 3,
+        reference_audio_max_clip_duration_seconds: 15,
+        reference_audio_total_duration_seconds: 15,
+        reference_audio_requires_visual: true,
         resolutions: &["480p", "720p"],
         preserves_first_frame_ratio: false,
     },
@@ -43,6 +52,10 @@ const QICUT_VOLCENGINE_VIDEO_MODELS: &[QiCutVolcengineVideoModel] = &[
         minimum_duration_seconds: 4,
         maximum_duration_seconds: 15,
         reference_image_limit: 9,
+        reference_audio_limit: 3,
+        reference_audio_max_clip_duration_seconds: 15,
+        reference_audio_total_duration_seconds: 15,
+        reference_audio_requires_visual: true,
         resolutions: &["480p", "720p"],
         preserves_first_frame_ratio: false,
     },
@@ -52,6 +65,10 @@ const QICUT_VOLCENGINE_VIDEO_MODELS: &[QiCutVolcengineVideoModel] = &[
         minimum_duration_seconds: 4,
         maximum_duration_seconds: 15,
         reference_image_limit: 9,
+        reference_audio_limit: 3,
+        reference_audio_max_clip_duration_seconds: 15,
+        reference_audio_total_duration_seconds: 15,
+        reference_audio_requires_visual: true,
         resolutions: &["480p", "720p", "1080p", "4K"],
         preserves_first_frame_ratio: false,
     },
@@ -61,6 +78,10 @@ const QICUT_VOLCENGINE_VIDEO_MODELS: &[QiCutVolcengineVideoModel] = &[
         minimum_duration_seconds: 4,
         maximum_duration_seconds: 30,
         reference_image_limit: 10,
+        reference_audio_limit: 5,
+        reference_audio_max_clip_duration_seconds: 15,
+        reference_audio_total_duration_seconds: 30,
+        reference_audio_requires_visual: false,
         resolutions: &["480p", "720p"],
         preserves_first_frame_ratio: true,
     },
@@ -70,6 +91,10 @@ const QICUT_VOLCENGINE_VIDEO_MODELS: &[QiCutVolcengineVideoModel] = &[
         minimum_duration_seconds: 4,
         maximum_duration_seconds: 30,
         reference_image_limit: 30,
+        reference_audio_limit: 10,
+        reference_audio_max_clip_duration_seconds: 15,
+        reference_audio_total_duration_seconds: 30,
+        reference_audio_requires_visual: false,
         resolutions: &["480p", "720p", "1080p"],
         preserves_first_frame_ratio: true,
     },
@@ -86,6 +111,8 @@ pub struct QiCutVolcengineVideoPlan {
     pub first_frame_asset_id: Option<String>,
     pub last_frame_asset_id: Option<String>,
     pub reference_image_asset_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_audio_asset_ids: Vec<String>,
     pub provider_notes: Vec<String>,
 }
 
@@ -99,6 +126,7 @@ pub struct QiCutVolcengineVideoPlanRequest<'a> {
     pub first_frame_asset_id: Option<&'a str>,
     pub last_frame_asset_id: Option<&'a str>,
     pub reference_image_asset_ids: &'a [String],
+    pub reference_audio_asset_ids: &'a [String],
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -129,22 +157,32 @@ pub fn qicut_volcengine_video_models() -> Value {
         "adaptive_aspect_ratio": "adaptive",
         "generates_audio": true,
         "supports_registered_image_frames_and_references": true,
-        "supports_reference_video_or_audio_assets": false,
+        "supports_registered_audio_references": true,
+        "supports_registered_video_references": false,
         "models": QICUT_VOLCENGINE_VIDEO_MODELS.iter().map(|model| json!({
             "id": model.id,
             "name": model.name,
             "duration_seconds": {"minimum": model.minimum_duration_seconds, "maximum": model.maximum_duration_seconds},
             "maximum_reference_images": model.reference_image_limit,
+            "maximum_reference_audio": model.reference_audio_limit,
+            "maximum_reference_audio_clip_duration_seconds": model.reference_audio_max_clip_duration_seconds,
+            "reference_audio_total_duration_seconds": {
+                "minimum_per_clip": 2,
+                "maximum_total": model.reference_audio_total_duration_seconds
+            },
+            "reference_audio_requires_image": model.reference_audio_requires_visual,
             "resolutions": model.resolutions,
             "first_frame_preserves_aspect_ratio": model.preserves_first_frame_ratio,
             "supports_first_and_last_frames": true,
-            "supports_audio_reference": false,
+            "supports_audio_reference": true,
             "supports_video_reference": false
         })).collect::<Vec<_>>(),
         "input_policy": {
             "prompt_characters": {"minimum": 1, "maximum": QICUT_VOLCENGINE_VIDEO_PROMPT_LIMIT},
             "reference_image_bytes_each": QICUT_VOLCENGINE_VIDEO_IMAGE_LIMIT,
+            "reference_audio_bytes_each": QICUT_VOLCENGINE_VIDEO_AUDIO_LIMIT,
             "encoded_image_budget_bytes": QICUT_VOLCENGINE_VIDEO_INLINE_BUDGET,
+            "encoded_reference_media_budget_bytes": QICUT_VOLCENGINE_VIDEO_INLINE_BUDGET,
             "automatic_submit_retry": false
         }
     })
@@ -163,6 +201,7 @@ pub fn qicut_volcengine_video_plan(
         first_frame_asset_id,
         last_frame_asset_id,
         reference_image_asset_ids,
+        reference_audio_asset_ids,
     } = request;
     if service_id.trim().is_empty()
         || service_id.len() > 64
@@ -188,18 +227,22 @@ pub fn qicut_volcengine_video_plan(
     if reference_image_asset_ids.len() > 30 {
         return Err("reference_image_asset_ids accepts at most 30 asset IDs".to_owned());
     }
+    if reference_audio_asset_ids.len() > 10 {
+        return Err("reference_audio_asset_ids accepts at most 10 asset IDs".to_owned());
+    }
     let mut seen = HashSet::new();
     for id in reference_image_asset_ids
         .iter()
         .map(String::as_str)
         .chain(first_frame_asset_id)
         .chain(last_frame_asset_id)
+        .chain(reference_audio_asset_ids.iter().map(String::as_str))
     {
         if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
-            return Err("image asset IDs must contain 1-128 printable characters".to_owned());
+            return Err("reference asset IDs must contain 1-128 printable characters".to_owned());
         }
         if !seen.insert(id) {
-            return Err(format!("duplicate image asset ID: {id}"));
+            return Err(format!("duplicate reference asset ID: {id}"));
         }
     }
     if last_frame_asset_id.is_some() && first_frame_asset_id.is_none() {
@@ -219,6 +262,22 @@ pub fn qicut_volcengine_video_plan(
         provider_notes.push(format!(
             "{} accepts at most {} reference images; excess references were omitted.",
             model.name, model.reference_image_limit
+        ));
+    }
+    if reference_audio_asset_ids.len() > model.reference_audio_limit as usize {
+        return Err(format!(
+            "{} accepts at most {} reference audio clips",
+            model.name, model.reference_audio_limit
+        ));
+    }
+    if model.reference_audio_requires_visual
+        && !reference_audio_asset_ids.is_empty()
+        && !frame_mode
+        && references.is_empty()
+    {
+        return Err(format!(
+            "{} requires at least one image frame or reference image alongside reference audio",
+            model.name
         ));
     }
 
@@ -284,6 +343,7 @@ pub fn qicut_volcengine_video_plan(
         first_frame_asset_id: first_frame_asset_id.map(str::to_owned),
         last_frame_asset_id: last_frame_asset_id.map(str::to_owned),
         reference_image_asset_ids: references,
+        reference_audio_asset_ids: reference_audio_asset_ids.to_vec(),
         provider_notes,
     })
 }
@@ -328,6 +388,19 @@ pub fn qicut_volcengine_video_submit(
             "role": role
         }));
     }
+    let audio_data_uris = qicut_volcengine_video_audio_data_uris(
+        store,
+        project,
+        plan,
+        QICUT_VOLCENGINE_VIDEO_INLINE_BUDGET.saturating_sub(inline_bytes),
+    )?;
+    for data_uri in audio_data_uris {
+        content.push(json!({
+            "type": "audio_url",
+            "audio_url": {"url": data_uri},
+            "role": "reference_audio"
+        }));
+    }
     let provider_resolution = if plan.resolution == "4K" {
         "4k"
     } else {
@@ -345,7 +418,9 @@ pub fn qicut_volcengine_video_submit(
     let body = serde_json::to_vec(&body)
         .map_err(|error| format!("Seedance request could not be serialized: {error}"))?;
     if body.len() > QICUT_VOLCENGINE_VIDEO_INLINE_BUDGET + (16 << 10) {
-        return Err("Seedance request exceeds QiCut's bounded request size".to_owned());
+        return Err(
+            "Seedance request exceeds QiCut's bounded reference-media request size".to_owned(),
+        );
     }
     let headers = [
         ("Accept".to_owned(), "application/json".to_owned()),
@@ -424,7 +499,102 @@ pub fn qicut_volcengine_video_validate_assets(
             );
         }
     }
+    qicut_volcengine_video_audio_data_uris(
+        store,
+        project,
+        plan,
+        QICUT_VOLCENGINE_VIDEO_INLINE_BUDGET.saturating_sub(inline_bytes),
+    )?;
     Ok(())
+}
+
+fn qicut_volcengine_video_audio_data_uris(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    plan: &QiCutVolcengineVideoPlan,
+    mut remaining_budget: usize,
+) -> Result<Vec<String>, String> {
+    let model = QICUT_VOLCENGINE_VIDEO_MODELS
+        .iter()
+        .find(|model| model.id == plan.model)
+        .ok_or_else(|| format!("unsupported Volcengine Seedance model: {}", plan.model))?;
+    if plan.reference_audio_asset_ids.len() > model.reference_audio_limit as usize {
+        return Err(format!(
+            "{} accepts at most {} reference audio clips",
+            model.name, model.reference_audio_limit
+        ));
+    }
+    let max_clip_duration_us = u64::from(model.reference_audio_max_clip_duration_seconds)
+        .checked_mul(1_000_000)
+        .ok_or_else(|| "Seedance reference audio duration limit overflow".to_owned())?;
+    let max_total_duration_us = u64::from(model.reference_audio_total_duration_seconds)
+        .checked_mul(1_000_000)
+        .ok_or_else(|| "Seedance reference audio duration limit overflow".to_owned())?;
+    let mut total_duration_us = 0u64;
+    for asset_id in &plan.reference_audio_asset_ids {
+        let asset = project
+            .assets
+            .iter()
+            .find(|asset| asset.id == *asset_id)
+            .ok_or_else(|| {
+                format!("reference audio {asset_id} is not registered in this project")
+            })?;
+        let duration_us = asset.duration_us.ok_or_else(|| {
+            format!(
+                "reference audio {asset_id} must have a known duration; refresh its media probe"
+            )
+        })?;
+        if !(2_000_000..=max_clip_duration_us).contains(&duration_us) {
+            return Err(format!(
+                "reference audio {asset_id} must be 2-{} seconds long",
+                model.reference_audio_max_clip_duration_seconds
+            ));
+        }
+        total_duration_us = total_duration_us
+            .checked_add(duration_us)
+            .ok_or_else(|| "Seedance reference audio duration overflow".to_owned())?;
+        if total_duration_us > max_total_duration_us {
+            return Err(format!(
+                "{} reference audio clips may total no more than {} seconds",
+                model.name, model.reference_audio_total_duration_seconds
+            ));
+        }
+    }
+    if model.reference_audio_requires_visual
+        && !plan.reference_audio_asset_ids.is_empty()
+        && plan.first_frame_asset_id.is_none()
+        && plan.reference_image_asset_ids.is_empty()
+    {
+        return Err(format!(
+            "{} requires at least one image frame or reference image alongside reference audio",
+            model.name
+        ));
+    }
+
+    let mut data_uris = Vec::with_capacity(plan.reference_audio_asset_ids.len());
+    for asset_id in &plan.reference_audio_asset_ids {
+        let data_uri = super::qicut_video_references::qicut_prepare_registered_audio_reference(
+            store,
+            project,
+            asset_id,
+            QICUT_VOLCENGINE_VIDEO_AUDIO_LIMIT,
+            remaining_budget,
+        )?;
+        if !data_uri.starts_with("data:audio/wav;base64,")
+            && !data_uri.starts_with("data:audio/mpeg;base64,")
+        {
+            return Err(format!(
+                "Seedance reference audio {asset_id} must be WAV or MP3"
+            ));
+        }
+        remaining_budget = remaining_budget
+            .checked_sub(data_uri.len())
+            .ok_or_else(|| {
+                "Seedance reference audio exceeds the encoded request budget".to_owned()
+            })?;
+        data_uris.push(data_uri);
+    }
+    Ok(data_uris)
 }
 
 pub fn qicut_volcengine_video_status(
@@ -669,12 +839,27 @@ pub fn qicut_volcengine_video_plan_is_valid(plan: &QiCutVolcengineVideoPlan) -> 
         && (plan.last_frame_asset_id.is_none() || frame_mode)
         && (!frame_mode || plan.reference_image_asset_ids.is_empty())
         && plan.reference_image_asset_ids.len() <= model.reference_image_limit as usize
+        && plan.reference_audio_asset_ids.len() <= model.reference_audio_limit as usize
         && plan
             .first_frame_asset_id
             .iter()
             .chain(plan.last_frame_asset_id.iter())
             .chain(plan.reference_image_asset_ids.iter())
+            .chain(plan.reference_audio_asset_ids.iter())
             .all(|id| valid_id(id, 128))
+        && (!model.reference_audio_requires_visual
+            || plan.reference_audio_asset_ids.is_empty()
+            || frame_mode
+            || !plan.reference_image_asset_ids.is_empty())
+        && {
+            let mut references = HashSet::new();
+            plan.first_frame_asset_id
+                .iter()
+                .chain(plan.last_frame_asset_id.iter())
+                .chain(plan.reference_image_asset_ids.iter())
+                .chain(plan.reference_audio_asset_ids.iter())
+                .all(|asset_id| references.insert(asset_id))
+        }
         && plan.provider_notes.len() <= 8
         && plan
             .provider_notes

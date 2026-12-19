@@ -144,7 +144,7 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
             })?;
         match &source.kind {
             QiCutCanvasNodeKind::Asset { asset_id, .. } => {
-                qicut_add_canvas_fal_video_input(
+                qicut_add_canvas_audio_video_input(
                     project,
                     asset_id,
                     &mut seen_assets,
@@ -163,7 +163,7 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
                         ),
                     )
                 })?;
-                qicut_add_canvas_fal_video_input(
+                qicut_add_canvas_audio_video_input(
                     project,
                     asset_id,
                     &mut seen_assets,
@@ -754,6 +754,7 @@ pub(super) fn qicut_prepare_canvas_volcengine_video_plan(
 
     let mut image_asset_ids = Vec::new();
     let mut video_asset_ids = Vec::new();
+    let mut reference_audio_asset_ids = Vec::new();
     let mut seen_assets = HashSet::new();
     let mut note_context = Vec::new();
     let mut incoming_edges = board
@@ -776,12 +777,13 @@ pub(super) fn qicut_prepare_canvas_volcengine_video_plan(
             })?;
         match &source.kind {
             QiCutCanvasNodeKind::Asset { asset_id, .. } => {
-                qicut_add_canvas_video_input(
+                qicut_add_canvas_audio_video_input(
                     project,
                     asset_id,
                     &mut seen_assets,
                     &mut image_asset_ids,
                     &mut video_asset_ids,
+                    &mut reference_audio_asset_ids,
                 )?;
             }
             QiCutCanvasNodeKind::Generation { task: source_task } => {
@@ -794,12 +796,13 @@ pub(super) fn qicut_prepare_canvas_volcengine_video_plan(
                         ),
                     )
                 })?;
-                qicut_add_canvas_video_input(
+                qicut_add_canvas_audio_video_input(
                     project,
                     asset_id,
                     &mut seen_assets,
                     &mut image_asset_ids,
                     &mut video_asset_ids,
+                    &mut reference_audio_asset_ids,
                 )?;
             }
             QiCutCanvasNodeKind::Note { text, title, .. } => {
@@ -811,7 +814,7 @@ pub(super) fn qicut_prepare_canvas_volcengine_video_plan(
             QiCutCanvasNodeKind::Group { .. } | QiCutCanvasNodeKind::Cut => {
                 return Err(qicut_error(
                     "INVALID_CANVAS_INPUT",
-                    "Volcengine video inputs must come from registered images or notes",
+                    "Volcengine video inputs must come from registered images, audio, or notes",
                 ));
             }
         }
@@ -819,11 +822,12 @@ pub(super) fn qicut_prepare_canvas_volcengine_video_plan(
     if !video_asset_ids.is_empty() {
         return Err(qicut_error(
             "UNSUPPORTED_CANVAS_INPUT",
-            "Volcengine Seedance does not accept registered video or audio references through this provider route",
+            "Volcengine Seedance video references need a public media relay or Ark asset ID; QiCut currently accepts registered audio references only",
         ));
     }
 
     let inferred_mode = match image_asset_ids.len() {
+        0 if !reference_audio_asset_ids.is_empty() => "audio_reference",
         0 => "text",
         1 => "first",
         2 => "first_last",
@@ -832,7 +836,14 @@ pub(super) fn qicut_prepare_canvas_volcengine_video_plan(
     let mode = options.mode.as_deref().unwrap_or(inferred_mode);
     let (first_frame_asset_id, last_frame_asset_id, reference_image_asset_ids, input_mode) =
         match mode {
-            "text" if image_asset_ids.is_empty() => (None, None, Vec::new(), "text_prompt"),
+            "text" if image_asset_ids.is_empty() && reference_audio_asset_ids.is_empty() => {
+                (None, None, Vec::new(), "text_prompt")
+            }
+            "audio_reference"
+                if image_asset_ids.is_empty() && !reference_audio_asset_ids.is_empty() =>
+            {
+                (None, None, Vec::new(), "audio_reference")
+            }
             "first" if image_asset_ids.len() == 1 => (
                 image_asset_ids.first().cloned(),
                 None,
@@ -848,18 +859,18 @@ pub(super) fn qicut_prepare_canvas_volcengine_video_plan(
             "references" if !image_asset_ids.is_empty() => {
                 (None, None, image_asset_ids.clone(), "reference_images")
             }
-            "text" | "first" | "first_last" | "references" => {
+            "text" | "audio_reference" | "first" | "first_last" | "references" => {
                 return Err(qicut_error(
                     "INVALID_CANVAS_INPUT_MODE",
                     format!(
-                        "Canvas mode {mode} does not match connected image inputs; connect the required images or select a matching mode"
+                        "Canvas mode {mode} does not match connected inputs; connect the required images or audio references, or select a matching mode"
                     ),
                 ));
             }
             _ => {
                 return Err(qicut_error(
                     "INVALID_CANVAS_INPUT_MODE",
-                    "Volcengine Canvas mode must be text, first, first_last, or references",
+                    "Volcengine Canvas mode must be text, first, first_last, references, or audio_reference",
                 ));
             }
         };
@@ -895,6 +906,7 @@ pub(super) fn qicut_prepare_canvas_volcengine_video_plan(
             first_frame_asset_id: first_frame_asset_id.as_deref(),
             last_frame_asset_id: last_frame_asset_id.as_deref(),
             reference_image_asset_ids: &reference_image_asset_ids,
+            reference_audio_asset_ids: &reference_audio_asset_ids,
         },
     )
     .map_err(|message| qicut_error("INVALID_VOLCENGINE_VIDEO_REQUEST", message))?;
@@ -973,6 +985,13 @@ pub(super) fn qicut_canvas_volcengine_video_asset_matches(
     if reference_keys.len() != plan.plan.reference_image_asset_ids.len() {
         return false;
     }
+    let audio_reference_keys = parameters
+        .keys()
+        .filter(|key| key.starts_with("reference_audio_asset_id_"))
+        .collect::<Vec<_>>();
+    if audio_reference_keys.len() != plan.plan.reference_audio_asset_ids.len() {
+        return false;
+    }
     plan.plan
         .reference_image_asset_ids
         .iter()
@@ -980,6 +999,14 @@ pub(super) fn qicut_canvas_volcengine_video_asset_matches(
         .all(|(index, asset_id)| {
             parameters.get(&format!("reference_image_asset_id_{}", index + 1)) == Some(asset_id)
         })
+        && plan
+            .plan
+            .reference_audio_asset_ids
+            .iter()
+            .enumerate()
+            .all(|(index, asset_id)| {
+                parameters.get(&format!("reference_audio_asset_id_{}", index + 1)) == Some(asset_id)
+            })
 }
 pub(super) fn qicut_prepare_canvas_video_plan(
     project: &QiCutProject,
@@ -1393,7 +1420,7 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
             })?;
         match &source.kind {
             QiCutCanvasNodeKind::Asset { asset_id, .. } => {
-                qicut_add_canvas_fal_video_input(
+                qicut_add_canvas_audio_video_input(
                     project,
                     asset_id,
                     &mut seen_assets,
@@ -1412,7 +1439,7 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
                         ),
                     )
                 })?;
-                qicut_add_canvas_fal_video_input(
+                qicut_add_canvas_audio_video_input(
                     project,
                     asset_id,
                     &mut seen_assets,
@@ -1989,7 +2016,7 @@ fn qicut_add_canvas_video_input(
     Ok(())
 }
 
-fn qicut_add_canvas_fal_video_input(
+fn qicut_add_canvas_audio_video_input(
     project: &QiCutProject,
     asset_id: &str,
     seen_assets: &mut HashSet<String>,

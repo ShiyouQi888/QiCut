@@ -988,6 +988,10 @@ Standalone Google Gemini, OpenRouter, Fal, and Volcengine Seedance video submiss
 
 `canvas.generate_video` now routes the Volcengine Seedance catalog through the direct provider journal. The Canvas planner maps text, first-frame, first/last-frame, and ordered registered-image inputs, rejects unsupported inputs/options, and records the board/node/operation/stable output-asset binding before submission. Repeated calls poll without resubmission, require no new cost approval for the saved operation, revalidate the current revision and brief before import, verify registered provenance, and link the MP4 with an undoable Canvas edit. The provider capability map and MCP/README/architecture/system-prompt documentation describe the route. Offline `cargo check --workspace --locked`, strict Clippy, formatting, and diff checks are run; no tests or live Volcengine request are run.
 
+## 2026-12-19 Volcengine Seedance audio references
+
+Standalone `media.volcengine_video_submit` and Canvas `canvas.generate_video` now accept ordered registered WAV/MP3 references. The offline model catalog reports per-model audio-count and aggregate-duration limits; each reference is capped at 15 MiB and 2–15 seconds, with a 48 MiB combined encoded-media budget. Seedance 2.0 requires an image alongside audio; Seedance 2.5 allows audio-only generation. Canvas infers `audio_reference` when audio is connected without images and includes audio IDs in durable task provenance. The project journal stores IDs and request metadata only, never inline media bytes. Registered video references still require a public relay or Ark asset-library ID. MCP/API, README, and architecture capability descriptions were updated. `cargo fmt --all -- --check`, offline `cargo check -p qicut-mcp --locked`, strict Clippy, the QiCut source-naming check, and `git diff --check` passed; tests and live Ark calls were not run.
+
 
 ## 2026-12-14 Native OpenAI Whisper transcription
 
