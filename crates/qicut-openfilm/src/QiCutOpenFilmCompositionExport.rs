@@ -3,7 +3,7 @@
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutComposition, QiCutEffect, QiCutFontStyle,
     QiCutLayerContent, QiCutObjectFit, QiCutProject, QiCutShape, QiCutTextAlign,
-    QiCutTextTransform, QiCutVectorSvgTrimTemplate, qicut_validate_vector_svg,
+    QiCutTextTransform, QiCutTextWhiteSpace, QiCutVectorSvgTrimTemplate, qicut_validate_vector_svg,
     qicut_vector_svg_stroke_trim_dash_length,
 };
 
@@ -123,6 +123,7 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                 text_fill_color,
                 text_gradient_fill,
                 text_align: _,
+                white_space: _,
                 text_transform: _,
             } if text.len() <= 16_384
                 && !text.contains('\0')
@@ -420,6 +421,7 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 text_fill_color,
                 text_gradient_fill,
                 text_align,
+                white_space,
                 text_transform,
             } => {
                 if visual.text_insets_px != [0.0; 4] {
@@ -544,12 +546,17 @@ pub(super) fn qicut_openfilm_static_composition_page(
                     QiCutTextTransform::Lowercase => "lowercase",
                 };
                 styles.push(format!("text-transform:{text_transform}"));
-                styles.push("white-space:pre-wrap".to_owned());
+                styles.push(format!("white-space:{}", white_space.css_name()));
                 let paragraph_spacing = paragraph_spacing_px.unwrap_or(0.0);
                 let (paragraph_markup, paragraph_attributes) = if paragraph_spacing > 0.0 {
                     let line_height = line_height_px.unwrap_or(*font_size_px * 1.2);
                     (
-                        qicut_openfilm_text_paragraph_markup(text, line_height, paragraph_spacing),
+                        qicut_openfilm_text_paragraph_markup(
+                            text,
+                            line_height,
+                            paragraph_spacing,
+                            *white_space,
+                        ),
                         format!(
                             " data-qicut-text=\"{}\" data-qicut-paragraph-spacing-px=\"{}\"{}",
                             qicut_openfilm_page_escape_attribute(text),
@@ -875,6 +882,7 @@ fn qicut_openfilm_text_paragraph_markup(
     text: &str,
     line_height_px: f64,
     paragraph_spacing_px: f64,
+    white_space: QiCutTextWhiteSpace,
 ) -> String {
     let lines = text.split('\n').collect::<Vec<_>>();
     let mut paragraphs = Vec::<Vec<&str>>::new();
@@ -916,7 +924,7 @@ fn qicut_openfilm_text_paragraph_markup(
                 format!("0 0 {}px", qicut_openfilm_page_number(paragraph_margin_px))
             };
             let body = qicut_openfilm_page_escape_text(&paragraph.join("\n"));
-            format!("<p style=\"all:unset;display:block;margin:{margin};font:inherit;color:inherit;letter-spacing:inherit;text-align:inherit;text-transform:inherit;text-shadow:inherit;-webkit-text-stroke:inherit;-webkit-text-fill-color:inherit;white-space:pre-wrap\">{body}</p>")
+            format!("<p style=\"all:unset;display:block;margin:{margin};font:inherit;color:inherit;letter-spacing:inherit;text-align:inherit;text-transform:inherit;text-shadow:inherit;-webkit-text-stroke:inherit;-webkit-text-fill-color:inherit;white-space:{}\">{body}</p>", white_space.css_name())
         })
         .collect()
 }

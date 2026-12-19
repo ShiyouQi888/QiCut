@@ -132,7 +132,7 @@ use qicut_project::{
     QiCutCornerRadii, QiCutCrop, QiCutEffect, QiCutFontStyle, QiCutHueCurves, QiCutLayer,
     QiCutLayerContent, QiCutMask, QiCutObjectFit, QiCutObjectPosition, QiCutProject, QiCutRational,
     QiCutSequence, QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextGradientFill,
-    QiCutTextPreset, QiCutTextShadow, QiCutTextSplit, QiCutTextTransform, QiCutTextUnit,
+    QiCutTextPreset, QiCutTextShadow, QiCutTextTransform, QiCutTextUnit, QiCutTextWhiteSpace,
     QiCutTrack, QiCutTrackKind, QiCutTransform3d, QiCutTransformAnchor, QiCutTransformProjection,
     QiCutValue, QiCutVideoCutoutModel, QiCutWebVttDocument, qicut_builtin_input_transform,
     qicut_builtin_output_transform, qicut_color_adjust_acescct_luts, qicut_convert_ctf_lut_to_cube,
@@ -7869,6 +7869,7 @@ fn qicut_text_layer_filter(
         text_fill_color,
         text_gradient_fill,
         text_align,
+        white_space,
         text_transform,
     } = &layer.content
     else {
@@ -7909,6 +7910,7 @@ fn qicut_text_layer_filter(
             font_style: *font_style,
             color: text_fill_color.as_deref().unwrap_or(color),
             text_align: *text_align,
+            white_space: *white_space,
             text_transform: *text_transform,
             size: (width, height),
             text_insets_px: layer.visual.text_insets_px,
@@ -7964,21 +7966,16 @@ fn qicut_text_layer_filter(
             continue;
         }
         let segment_text = text_transform.apply(&segment_text);
+        let segment_text = white_space.normalize_text(&segment_text);
         let enable = format!(
             ":enable='gte(t\\,{})*lt(t\\,{})'",
             qicut_seconds(start_us),
             qicut_seconds(end_us)
         );
         let line_height = line_height_px.unwrap_or(*font_size_px * 1.2);
-        let lines = segment_text.split('\n').collect::<Vec<_>>();
-        let mut line_y_positions =
-            qicut_text_line_y_positions(&lines, line_height, paragraph_spacing_px.unwrap_or(0.0));
-        for y_position in &mut line_y_positions {
-            *y_position += padding_top_px;
-        }
         let spacing = letter_spacing_px.unwrap_or(0.0);
         let content_width_px = (f64::from(width) - padding_left_px - padding_right_px).max(1.0);
-        let metrics = if spacing != 0.0 {
+        let metrics = if spacing != 0.0 || white_space.wraps() {
             Some(
                 qicut_text_font_metrics(
                     font_family,
@@ -7993,18 +7990,48 @@ fn qicut_text_layer_filter(
                 .ok_or_else(|| QiCutRenderError::InvalidEffect {
                     clip_id: layer.id.clone(),
                     message: format!(
-                        "the system font database could not measure spaced text in `{font_family}`"
+                        "the system font database could not measure text in `{font_family}`"
                     ),
                 })?,
             )
         } else {
             None
         };
+        let mut lines = Vec::new();
+        for line in segment_text.split('\n') {
+            let line = line.trim_end_matches('\r');
+            if white_space.wraps() {
+                let metrics = metrics
+                    .as_ref()
+                    .expect("wrapped text has measured font metrics");
+                let wrapped = qicut_wrap_text_line(
+                    line,
+                    content_width_px,
+                    metrics,
+                    white_space.preserves_whitespace(),
+                );
+                if wrapped.is_empty() {
+                    lines.push(String::new());
+                } else {
+                    lines.extend(wrapped);
+                }
+            } else {
+                lines.push(line.to_owned());
+            }
+        }
+        let line_refs = lines.iter().map(String::as_str).collect::<Vec<_>>();
+        let mut line_y_positions = qicut_text_line_y_positions(
+            &line_refs,
+            line_height,
+            paragraph_spacing_px.unwrap_or(0.0),
+        );
+        for y_position in &mut line_y_positions {
+            *y_position += padding_top_px;
+        }
         let mut runs = Vec::new();
         for (line_index, line) in lines.into_iter().enumerate() {
-            let line = line.trim_end_matches('\r');
             if let Some(metrics) = &metrics {
-                let glyphs = qicut_project::qicut_text_graphemes(line);
+                let glyphs = qicut_project::qicut_text_graphemes(&line);
                 let widths = glyphs
                     .iter()
                     .map(|glyph| {
@@ -8225,6 +8252,14 @@ struct QiCutTextDrawPart {
     animation_index: usize,
 }
 
+struct QiCutTextLayoutOptions {
+    max_width_px: f64,
+    text_align: QiCutTextAlign,
+    white_space: QiCutTextWhiteSpace,
+    line_height_override_px: Option<f64>,
+    paragraph_spacing_override_px: Option<f64>,
+}
+
 fn qicut_text_shadow_color_opacity(color: &str) -> f64 {
     if color.eq_ignore_ascii_case("transparent") {
         return 0.0;
@@ -8322,6 +8357,7 @@ struct QiCutTextAnimationRenderContext<'a> {
     font_style: QiCutFontStyle,
     color: &'a str,
     text_align: QiCutTextAlign,
+    white_space: QiCutTextWhiteSpace,
     text_transform: QiCutTextTransform,
     size: (u32, u32),
     text_insets_px: [f64; 4],
@@ -8387,6 +8423,7 @@ fn qicut_text_split_animation_filter(
                 font_style: context.font_style,
                 color: context.color,
                 text_align: context.text_align,
+                white_space: context.white_space,
                 text_transform: context.text_transform,
                 size: context.size,
                 text_insets_px: context.text_insets_px,
@@ -8445,6 +8482,7 @@ fn qicut_text_split_animation_segment_filter(
         font_style,
         color,
         text_align,
+        white_space,
         text_transform,
         size,
         text_insets_px,
@@ -8456,6 +8494,7 @@ fn qicut_text_split_animation_segment_filter(
         segment_index: _,
     } = context;
     let transformed_text = text_transform.apply(text);
+    let transformed_text = white_space.normalize_text(&transformed_text);
     let units = animation.split_units(&transformed_text);
     let unit_count = animation.unit_count(&transformed_text);
     let output_label = format!("qicut_layer_source_{graph_key}");
@@ -8493,12 +8532,14 @@ fn qicut_text_split_animation_segment_filter(
     let content_width_px = (f64::from(size.0) - padding_left_px - padding_right_px).max(1.0);
     let mut parts = qicut_layout_text_units(
         &units,
-        animation.split,
         &metrics,
-        content_width_px,
-        text_align,
-        line_height_px,
-        paragraph_spacing_px,
+        QiCutTextLayoutOptions {
+            max_width_px: content_width_px,
+            text_align,
+            white_space,
+            line_height_override_px: line_height_px,
+            paragraph_spacing_override_px: paragraph_spacing_px,
+        },
     );
     for part in &mut parts {
         part.x_px += padding_left_px;
@@ -9010,13 +9051,16 @@ fn qicut_text_line_y_positions(
 
 fn qicut_layout_text_units(
     units: &[QiCutTextUnit],
-    split: QiCutTextSplit,
     metrics: &QiCutTextFontMetrics,
-    max_width_px: f64,
-    text_align: QiCutTextAlign,
-    line_height_override_px: Option<f64>,
-    paragraph_spacing_override_px: Option<f64>,
+    options: QiCutTextLayoutOptions,
 ) -> Vec<QiCutTextDrawPart> {
+    let QiCutTextLayoutOptions {
+        max_width_px,
+        text_align,
+        white_space,
+        line_height_override_px,
+        paragraph_spacing_override_px,
+    } = options;
     let max_width_px = max_width_px.max(1.0);
     let line_height_px = line_height_override_px.unwrap_or(metrics.font_size_px * 1.2);
     let paragraph_spacing_px = paragraph_spacing_override_px.unwrap_or(0.0);
@@ -9029,8 +9073,13 @@ fn qicut_layout_text_units(
     let mut paragraph_gap_pending = false;
     for unit in units {
         if let Some(animation_index) = unit.animation_index {
-            let display_lines = if split == QiCutTextSplit::Line {
-                qicut_wrap_text_line(&unit.text, max_width_px, metrics)
+            let display_lines = if white_space.wraps() {
+                qicut_wrap_text_line(
+                    &unit.text,
+                    max_width_px,
+                    metrics,
+                    white_space.preserves_whitespace(),
+                )
             } else {
                 vec![unit.text.clone()]
             };
@@ -9047,7 +9096,7 @@ fn qicut_layout_text_units(
                 if line_has_content {
                     x_px += metrics.letter_spacing_px;
                 }
-                if line_has_content && x_px + width_px > max_width_px {
+                if white_space.wraps() && line_has_content && x_px + width_px > max_width_px {
                     x_px = 0.0;
                     y_px += line_height_px;
                     consecutive_newlines = 0;
@@ -9089,7 +9138,7 @@ fn qicut_layout_text_units(
             if line_has_content {
                 x_px += metrics.letter_spacing_px;
             }
-            if line_has_content && x_px + character_width_px > max_width_px {
+            if white_space.wraps() && line_has_content && x_px + character_width_px > max_width_px {
                 x_px = 0.0;
                 y_px += line_height_px;
                 consecutive_newlines = 0;
@@ -9128,6 +9177,7 @@ fn qicut_wrap_text_line(
     text: &str,
     max_width_px: f64,
     metrics: &QiCutTextFontMetrics,
+    preserve_whitespace: bool,
 ) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
@@ -9137,16 +9187,20 @@ fn qicut_wrap_text_line(
         if word.is_empty() {
             return;
         }
-        let separator = if line.is_empty() {
+        let separator = if line.is_empty() && !preserve_whitespace {
             String::new()
         } else {
             std::mem::take(pending_space)
         };
-        let candidate_width =
-            metrics.measure(line) + metrics.measure(&separator) + metrics.measure(word);
-        if !line.is_empty() && candidate_width > max_width_px {
+        let mut candidate = String::with_capacity(line.len() + separator.len() + word.len());
+        candidate.push_str(line);
+        candidate.push_str(&separator);
+        candidate.push_str(word);
+        if !line.is_empty() && metrics.measure(&candidate) > max_width_px {
+            if preserve_whitespace {
+                line.push_str(&separator);
+            }
             lines.push(std::mem::take(line));
-            pending_space.clear();
             line.push_str(word);
         } else {
             line.push_str(&separator);
@@ -9155,20 +9209,42 @@ fn qicut_wrap_text_line(
         }
         word.clear();
     };
-    for character in text.chars() {
-        if character.is_whitespace() {
+    for grapheme in qicut_project::qicut_text_graphemes(text) {
+        if grapheme.chars().all(qicut_is_css_collapsible_whitespace) {
             flush_word(&mut word, &mut pending_space, &mut line);
-            pending_space.push(character);
+            pending_space.push_str(&grapheme);
+        } else if grapheme.chars().any(qicut_text_character_allows_cjk_break) {
+            flush_word(&mut word, &mut pending_space, &mut line);
+            word.push_str(&grapheme);
+            flush_word(&mut word, &mut pending_space, &mut line);
         } else {
-            word.push(character);
+            word.push_str(&grapheme);
         }
     }
     flush_word(&mut word, &mut pending_space, &mut line);
-    if !line.is_empty() {
+    if preserve_whitespace {
         line.push_str(&pending_space);
+    }
+    if !line.is_empty() {
         lines.push(line);
     }
     lines
+}
+
+fn qicut_text_character_allows_cjk_break(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x2E80..=0xA4CF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF01..=0xFF60
+            | 0x20000..=0x3134F
+    )
+}
+
+fn qicut_is_css_collapsible_whitespace(character: char) -> bool {
+    matches!(character, ' ' | '\t' | '\n' | '\r' | '\u{000c}')
 }
 
 fn qicut_text_entry_expression(

@@ -26048,6 +26048,7 @@ pub(super) struct QiCutDesktopCompositionTextStyle {
     pub(super) text_fill_color: Option<String>,
     pub(super) text_gradient_fill: Option<qicut_project::QiCutTextGradientFill>,
     pub(super) text_align: QiCutTextAlign,
+    pub(super) white_space: qicut_project::QiCutTextWhiteSpace,
     pub(super) text_transform: QiCutTextTransform,
 }
 
@@ -26094,6 +26095,7 @@ pub(super) fn qicut_selected_composition_text_style()
         text_fill_color,
         text_gradient_fill,
         text_align,
+        white_space,
         text_transform,
         ..
     } = &layer.content
@@ -26120,6 +26122,7 @@ pub(super) fn qicut_selected_composition_text_style()
             text_fill_color: text_fill_color.clone(),
             text_gradient_fill: text_gradient_fill.as_deref().cloned(),
             text_align: *text_align,
+            white_space: *white_space,
             text_transform: *text_transform,
         },
     })
@@ -26195,6 +26198,7 @@ fn qicut_add_selected_composition_layer_with_text_animation(
                 text_fill_color: None,
                 text_gradient_fill: None,
                 text_align: qicut_project::QiCutTextAlign::Left,
+                white_space: qicut_project::QiCutTextWhiteSpace::PreWrap,
                 text_transform: qicut_project::QiCutTextTransform::None,
             },
             QiCutDesktopCompositionLayerKind::Rectangle => {
@@ -26358,6 +26362,7 @@ pub(super) fn qicut_set_composition_layer_text_style(
         text_fill_color: current_text_fill_color,
         text_gradient_fill: current_text_gradient_fill,
         text_align: current_text_align,
+        white_space: current_white_space,
         text_transform: current_text_transform,
         ..
     } = &mut content
@@ -26380,6 +26385,7 @@ pub(super) fn qicut_set_composition_layer_text_style(
             style.text_fill_color
         };
         *current_text_align = style.text_align;
+        *current_white_space = style.white_space;
         *current_text_transform = style.text_transform;
     }
     qicut_apply_command_at_revision(

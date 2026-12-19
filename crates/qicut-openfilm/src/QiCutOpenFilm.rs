@@ -154,8 +154,8 @@ use qicut_project::{
     QiCutRational, QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextDirection,
     QiCutTextGradientFill, QiCutTextGradientKind, QiCutTextGradientRadialShape,
     QiCutTextGradientStop, QiCutTextOrder, QiCutTextPreset, QiCutTextSplit, QiCutTextTransform,
-    QiCutTrack, QiCutTrackKind, QiCutTransform3d, QiCutTransformProjection, QiCutValue,
-    qicut_animated_property_value_is_valid, qicut_parse_webvtt_document,
+    QiCutTextWhiteSpace, QiCutTrack, QiCutTrackKind, QiCutTransform3d, QiCutTransformProjection,
+    QiCutValue, qicut_animated_property_value_is_valid, qicut_parse_webvtt_document,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -2443,15 +2443,17 @@ impl QiCutOpenFilmImporter {
                     .as_deref()
                     .or(custom_qicut_text.map(String::as_str))
                     .unwrap_or(node.text.as_str());
-                let mut text_value = if qicut_page_css_value(declarations, "white-space")
-                    .is_some_and(|value| {
-                        value.trim().eq_ignore_ascii_case("pre")
-                            || value.trim().eq_ignore_ascii_case("pre-wrap")
-                    }) {
-                    page_text.replace("\r\n", "\n").replace('\r', "\n")
-                } else {
-                    page_text.split_whitespace().collect::<Vec<_>>().join(" ")
-                };
+                let white_space = qicut_page_inherited_css_value(
+                    node_index,
+                    &page.nodes,
+                    &css_node_styles,
+                    declarations,
+                    "white-space",
+                )
+                .as_deref()
+                .and_then(qicut_parse_page_text_white_space)
+                .unwrap_or(QiCutTextWhiteSpace::Normal);
+                let mut text_value = white_space.normalize_text(page_text);
                 let replacement_animation = node.text_animation.clone();
                 if has_background {
                     let fill = qicut_page_css_value(declarations, "background-color")
@@ -2742,6 +2744,7 @@ impl QiCutOpenFilmImporter {
                                 text_fill_color,
                                 text_gradient_fill: text_gradient_fill.map(Box::new),
                                 text_align,
+                                white_space,
                                 text_transform,
                             },
                             visual: text_layer_visual,
@@ -3946,6 +3949,16 @@ fn qicut_parse_page_text_align(value: &str) -> Option<QiCutTextAlign> {
     }
 }
 
+fn qicut_parse_page_text_white_space(value: &str) -> Option<QiCutTextWhiteSpace> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "normal" => Some(QiCutTextWhiteSpace::Normal),
+        "nowrap" => Some(QiCutTextWhiteSpace::NoWrap),
+        "pre" => Some(QiCutTextWhiteSpace::Pre),
+        "pre-wrap" => Some(QiCutTextWhiteSpace::PreWrap),
+        _ => None,
+    }
+}
+
 fn qicut_parse_page_text_transform(value: &str) -> Option<QiCutTextTransform> {
     match value.trim().to_ascii_lowercase().as_str() {
         "none" => Some(QiCutTextTransform::None),
@@ -5075,10 +5088,7 @@ fn qicut_parse_page_layer_visual(
             "z-index" => {
                 !value.eq_ignore_ascii_case("auto") && qicut_parse_page_z_index(value).is_none()
             }
-            "white-space" => {
-                !value.trim().eq_ignore_ascii_case("pre")
-                    && !value.trim().eq_ignore_ascii_case("pre-wrap")
-            }
+            "white-space" => qicut_parse_page_text_white_space(value).is_none(),
             "box-sizing" => !matches!(
                 value.trim().to_ascii_lowercase().as_str(),
                 "content-box" | "border-box"
@@ -12895,6 +12905,16 @@ fn qicut_append_static_page_pseudo_layers(
             .as_deref()
             .and_then(qicut_parse_page_text_align)
             .unwrap_or_default();
+            let white_space = qicut_page_inherited_css_value(
+                node_index,
+                nodes,
+                node_styles,
+                &declarations,
+                "white-space",
+            )
+            .as_deref()
+            .and_then(qicut_parse_page_text_white_space)
+            .unwrap_or(QiCutTextWhiteSpace::Normal);
             let text_transform = qicut_page_inherited_css_value(
                 node_index,
                 nodes,
@@ -12974,6 +12994,7 @@ fn qicut_append_static_page_pseudo_layers(
                         text_fill_color,
                         text_gradient_fill: text_gradient_fill.map(Box::new),
                         text_align,
+                        white_space,
                         text_transform,
                     },
                     visual: text_layer_visual,

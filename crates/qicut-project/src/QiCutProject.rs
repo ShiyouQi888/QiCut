@@ -2537,6 +2537,9 @@ pub enum QiCutLayerContent {
         /// Horizontal line alignment inside the layer's visual box.
         #[serde(default)]
         text_align: QiCutTextAlign,
+        /// CSS `white-space` behavior used to preserve explicit breaks and wrap to the layer box.
+        #[serde(default, skip_serializing_if = "QiCutTextWhiteSpace::is_default")]
+        white_space: QiCutTextWhiteSpace,
         /// CSS text transformation applied after timeline text keyframes are sampled.
         #[serde(default, skip_serializing_if = "QiCutTextTransform::is_default")]
         text_transform: QiCutTextTransform,
@@ -2569,6 +2572,67 @@ pub enum QiCutTextAlign {
     Left,
     Center,
     Right,
+}
+
+/// Bounded CSS whitespace modes supported by native text import, layout, and rendering.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub enum QiCutTextWhiteSpace {
+    Normal,
+    #[serde(rename = "nowrap")]
+    NoWrap,
+    #[default]
+    Pre,
+    #[serde(rename = "pre-wrap")]
+    PreWrap,
+}
+
+impl QiCutTextWhiteSpace {
+    pub fn is_default(&self) -> bool {
+        *self == Self::Pre
+    }
+
+    pub fn wraps(self) -> bool {
+        matches!(self, Self::Normal | Self::PreWrap)
+    }
+
+    pub fn preserves_whitespace(self) -> bool {
+        matches!(self, Self::Pre | Self::PreWrap)
+    }
+
+    pub fn css_name(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::NoWrap => "nowrap",
+            Self::Pre => "pre",
+            Self::PreWrap => "pre-wrap",
+        }
+    }
+
+    /// Normalize CSS-collapsible whitespace while preserving preformatted content and line ends.
+    pub fn normalize_text(self, text: &str) -> String {
+        let line_endings = text.replace("\r\n", "\n").replace('\r', "\n");
+        if self.preserves_whitespace() {
+            return line_endings;
+        }
+        let mut normalized = String::with_capacity(line_endings.len());
+        let mut pending_space = false;
+        for character in line_endings.chars() {
+            if qicut_is_css_collapsible_whitespace(character) {
+                pending_space = !normalized.is_empty();
+                continue;
+            }
+            if pending_space {
+                normalized.push(' ');
+                pending_space = false;
+            }
+            normalized.push(character);
+        }
+        normalized
+    }
+}
+
+fn qicut_is_css_collapsible_whitespace(character: char) -> bool {
+    matches!(character, ' ' | '\t' | '\n' | '\r' | '\u{000c}')
 }
 
 /// Typeface slant for native composition text.
@@ -5864,6 +5928,7 @@ fn validate_layer_content(
             text_fill_color,
             text_gradient_fill,
             text_align: _,
+            white_space: _,
             font_style: _,
             text_transform: _,
         } => {

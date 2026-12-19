@@ -76,6 +76,8 @@ const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_REMOVE: u16 = 4489;
 const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_LABEL: u16 = 4490;
 const QICUT_CONTROL_COMPOSITION_PARAGRAPH_SPACING_LABEL: u16 = 4491;
 const QICUT_CONTROL_COMPOSITION_PARAGRAPH_SPACING: u16 = 4492;
+const QICUT_CONTROL_COMPOSITION_TEXT_WHITE_SPACE_LABEL: u16 = 4493;
+const QICUT_CONTROL_COMPOSITION_TEXT_WHITE_SPACE: u16 = 4494;
 const QICUT_TEXT_SHADOW_LIMIT: usize = 8;
 
 const QICUT_MENU_LAYER_TEXT: i32 = 1;
@@ -208,6 +210,10 @@ pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
             QICUT_CONTROL_COMPOSITION_PARAGRAPH_SPACING_LABEL,
             "Para gap (px)",
         ),
+        (
+            QICUT_CONTROL_COMPOSITION_TEXT_WHITE_SPACE_LABEL,
+            "Text wrap",
+        ),
     ] {
         let caption = super::qicut_wide(label);
         unsafe {
@@ -281,6 +287,11 @@ pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
             hwnd,
             QICUT_CONTROL_COMPOSITION_TEXT_TRANSFORM,
             &["None", "Capitalize", "Uppercase", "Lowercase"],
+        );
+        qicut_create_composition_dropdown(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_TEXT_WHITE_SPACE,
+            &["Normal", "No wrap", "Pre", "Pre wrap"],
         );
         qicut_create_composition_dropdown(hwnd, QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_INDEX, &[]);
     }
@@ -486,6 +497,14 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
     };
     let paragraph_spacing_edit =
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_PARAGRAPH_SPACING)) };
+    let white_space_label = unsafe {
+        GetDlgItem(
+            hwnd,
+            i32::from(QICUT_CONTROL_COMPOSITION_TEXT_WHITE_SPACE_LABEL),
+        )
+    };
+    let white_space_combo =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_WHITE_SPACE)) };
     let button_width = ((available_width - 6) / 2).max(1);
     let text_edit_height = (timeline_top - 552).max(48);
     let action_button_top = timeline_top - 28;
@@ -603,6 +622,23 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             shadow_action_left + shadow_action_width + 6,
             shadow_picker_row_top,
             shadow_action_width,
+            18,
+            1,
+        );
+        let white_space_row_top = style_top + style_row_height * 6;
+        MoveWindow(
+            white_space_label,
+            left + 16,
+            white_space_row_top + 1,
+            label_width,
+            18,
+            1,
+        );
+        MoveWindow(
+            white_space_combo,
+            left + 16 + label_width,
+            white_space_row_top,
+            style_edit_width,
             18,
             1,
         );
@@ -759,6 +795,7 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             text_fill_color_label,
             text_gradient_label,
             paragraph_spacing_label,
+            white_space_label,
             family_edit,
             size_edit,
             color_edit,
@@ -778,6 +815,7 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             text_fill_color_edit,
             text_gradient_edit,
             paragraph_spacing_edit,
+            white_space_combo,
         ] {
             ShowWindow(
                 control,
@@ -1181,6 +1219,15 @@ unsafe fn qicut_open_text_style_editor(hwnd: HWND) -> Result<(), String> {
     let text_transform_combo =
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_TRANSFORM)) };
     unsafe { SendMessageW(text_transform_combo, CB_SETCURSEL, text_transform_index, 0) };
+    let white_space_index = match target.style.white_space {
+        qicut_project::QiCutTextWhiteSpace::Normal => 0,
+        qicut_project::QiCutTextWhiteSpace::NoWrap => 1,
+        qicut_project::QiCutTextWhiteSpace::Pre => 2,
+        qicut_project::QiCutTextWhiteSpace::PreWrap => 3,
+    };
+    let white_space_combo =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_WHITE_SPACE)) };
+    unsafe { SendMessageW(white_space_combo, CB_SETCURSEL, white_space_index, 0) };
     unsafe { qicut_sync_text_shadow_controls(hwnd) };
     qicut_set_text_editor_target((target.project_id, target.expected_revision, target.layer_id));
     QICUT_TEXT_EDITOR_OPEN.store(false, Ordering::Relaxed);
@@ -1714,6 +1761,15 @@ unsafe fn qicut_read_text_style(
             3 => qicut_project::QiCutTextTransform::Lowercase,
             _ => return Err("Choose a supported text case transformation".to_owned()),
         };
+    let white_space_combo =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_WHITE_SPACE)) };
+    let white_space = match unsafe { SendMessageW(white_space_combo, CB_GETCURSEL, 0, 0) } as i32 {
+        0 => qicut_project::QiCutTextWhiteSpace::Normal,
+        1 => qicut_project::QiCutTextWhiteSpace::NoWrap,
+        2 => qicut_project::QiCutTextWhiteSpace::Pre,
+        3 => qicut_project::QiCutTextWhiteSpace::PreWrap,
+        _ => return Err("Choose normal, no wrap, pre, or pre-wrap text layout".to_owned()),
+    };
     Ok(qicut_editor::QiCutDesktopCompositionTextStyle {
         font_family,
         font_size_px,
@@ -1729,6 +1785,7 @@ unsafe fn qicut_read_text_style(
         text_fill_color,
         text_gradient_fill,
         text_align,
+        white_space,
         text_transform,
     })
 }
