@@ -653,31 +653,7 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 };
                 styles.push(format!("font-style:{font_style}"));
                 if let Some(gradient) = text_gradient_fill {
-                    let stops = gradient
-                        .stops
-                        .iter()
-                        .map(|stop| {
-                            format!(
-                                "{} {}%",
-                                stop.color,
-                                qicut_openfilm_page_number(stop.offset * 100.0)
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let image = match gradient.kind {
-                        qicut_project::QiCutTextGradientKind::Linear => format!(
-                            "linear-gradient({}deg, {stops})",
-                            qicut_openfilm_page_number(gradient.angle_deg)
-                        ),
-                        qicut_project::QiCutTextGradientKind::Radial => {
-                            let shape = match gradient.radial_shape {
-                                qicut_project::QiCutTextGradientRadialShape::Circle => "circle",
-                                qicut_project::QiCutTextGradientRadialShape::Ellipse => "ellipse",
-                            };
-                            format!("radial-gradient({shape} farthest-corner at center, {stops})")
-                        }
-                    };
+                    let image = qicut_openfilm_page_gradient_image(gradient)?;
                     styles.push(format!("background-image:{image}"));
                     if gradient.size_width_percent != 100.0 || gradient.size_height_percent != 100.0
                     {
@@ -866,6 +842,7 @@ fn qicut_openfilm_page_gradient_fill_is_supported(
 ) -> bool {
     (0.0..=360.0).contains(&gradient.angle_deg)
         && gradient.angle_deg.is_finite()
+        && (!gradient.repeating || gradient.kind == qicut_project::QiCutTextGradientKind::Conic)
         && (0.01..=10_000.0).contains(&gradient.size_width_percent)
         && gradient.size_width_percent.is_finite()
         && (0.01..=10_000.0).contains(&gradient.size_height_percent)
@@ -884,6 +861,12 @@ fn qicut_openfilm_page_gradient_fill_is_supported(
             .stops
             .windows(2)
             .all(|pair| pair[0].offset <= pair[1].offset)
+        && (!gradient.repeating
+            || gradient
+                .stops
+                .first()
+                .zip(gradient.stops.last())
+                .is_some_and(|(first, last)| last.offset > first.offset))
 }
 
 fn qicut_openfilm_page_gradient_image(
@@ -896,10 +879,16 @@ fn qicut_openfilm_page_gradient_image(
         .stops
         .iter()
         .map(|stop| {
+            let (offset, unit) = if gradient.kind == qicut_project::QiCutTextGradientKind::Conic {
+                (stop.offset * 360.0, "deg")
+            } else {
+                (stop.offset * 100.0, "%")
+            };
             format!(
-                "{} {}%",
+                "{} {}{}",
                 stop.color,
-                qicut_openfilm_page_number(stop.offset * 100.0)
+                qicut_openfilm_page_number(offset),
+                unit
             )
         })
         .collect::<Vec<_>>()
@@ -916,6 +905,15 @@ fn qicut_openfilm_page_gradient_image(
             };
             format!("radial-gradient({shape} farthest-corner at center, {stops})")
         }
+        qicut_project::QiCutTextGradientKind::Conic => format!(
+            "{}(from {}deg at center, {stops})",
+            if gradient.repeating {
+                "repeating-conic-gradient"
+            } else {
+                "conic-gradient"
+            },
+            qicut_openfilm_page_number(gradient.angle_deg)
+        ),
     })
 }
 

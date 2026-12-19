@@ -1,6 +1,6 @@
 //! Bounded validation policy for static, native QiCut SVG composition layers.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fmt::Write as _};
 
 use super::{QiCutTextGradientFill, QiCutTextGradientKind, QiCutTextGradientRadialShape};
 
@@ -128,6 +128,13 @@ pub fn qicut_vector_svg_css_background_gradient(
     {
         return Err("CSS gradient background needs 2–16 ordered color stops".to_owned());
     }
+    if !fill.angle_deg.is_finite() || (fill.repeating && fill.kind != QiCutTextGradientKind::Conic)
+    {
+        return Err("CSS gradient geometry or repeat mode is invalid".to_owned());
+    }
+    if fill.kind == QiCutTextGradientKind::Conic {
+        return qicut_vector_svg_conic_background_gradient(fill, width, height);
+    }
 
     let gradient = match fill.kind {
         QiCutTextGradientKind::Linear => {
@@ -185,6 +192,11 @@ pub fn qicut_vector_svg_css_background_gradient(
                 qicut_svg_gradient_number(origin_y + center_y),
             )
         }
+        QiCutTextGradientKind::Conic => {
+            return Err(
+                "conic gradient vectorization must use its bounded sector renderer".to_owned(),
+            );
+        }
     };
 
     let mut svg = format!(
@@ -202,12 +214,177 @@ pub fn qicut_vector_svg_css_background_gradient(
     svg.push_str(match fill.kind {
         QiCutTextGradientKind::Linear => "</linearGradient>",
         QiCutTextGradientKind::Radial => "</radialGradient>",
+        QiCutTextGradientKind::Conic => "</linearGradient>",
     });
     svg.push_str(
         "</defs><rect x=\"0\" y=\"0\" width=\"100%\" height=\"100%\" fill=\"url(#qicut_background_gradient)\" /></svg>",
     );
     qicut_validate_vector_svg(&svg)?;
     Ok(svg)
+}
+
+const QICUT_SVG_CONIC_GRADIENT_SECTORS: usize = 4096;
+const QICUT_SVG_CONIC_GRADIENT_EXTRA_STOP_BOUNDARIES: usize = 2048;
+
+fn qicut_vector_svg_conic_background_gradient(
+    fill: &QiCutTextGradientFill,
+    width: u32,
+    height: u32,
+) -> Result<String, String> {
+    let box_width = f64::from(width);
+    let box_height = f64::from(height);
+    let gradient_width = box_width * fill.size_width_percent / 100.0;
+    let gradient_height = box_height * fill.size_height_percent / 100.0;
+    let center_x =
+        (box_width - gradient_width) * fill.position_x_percent / 100.0 + gradient_width / 2.0;
+    let center_y =
+        (box_height - gradient_height) * fill.position_y_percent / 100.0 + gradient_height / 2.0;
+    let radius = [
+        (center_x * center_x + center_y * center_y).sqrt(),
+        ((box_width - center_x).powi(2) + center_y.powi(2)).sqrt(),
+        (center_x.powi(2) + (box_height - center_y).powi(2)).sqrt(),
+        ((box_width - center_x).powi(2) + (box_height - center_y).powi(2)).sqrt(),
+    ]
+    .into_iter()
+    .fold(0.0_f64, f64::max)
+        * 1.000_001;
+    if !center_x.is_finite() || !center_y.is_finite() || !radius.is_finite() || radius <= 0.0 {
+        return Err("CSS conic gradient geometry must be finite".to_owned());
+    }
+
+    let mut boundaries = (0..=QICUT_SVG_CONIC_GRADIENT_SECTORS)
+        .map(|index| index as f64 / QICUT_SVG_CONIC_GRADIENT_SECTORS as f64)
+        .collect::<Vec<_>>();
+    if fill.repeating {
+        let first = fill.stops.first().map_or(0.0, |stop| stop.offset);
+        let last = fill.stops.last().map_or(1.0, |stop| stop.offset);
+        let period = last - first;
+        let cycle_count = (1.0 / period).ceil();
+        let extra_boundaries = cycle_count * fill.stops.len() as f64;
+        if extra_boundaries.is_finite()
+            && extra_boundaries <= QICUT_SVG_CONIC_GRADIENT_EXTRA_STOP_BOUNDARIES as f64
+        {
+            let cycle_count = cycle_count as i32;
+            for cycle in -1..=cycle_count + 1 {
+                for stop in &fill.stops {
+                    let position = stop.offset + f64::from(cycle) * period;
+                    if (0.0..=1.0).contains(&position) {
+                        boundaries.push(position);
+                    }
+                }
+            }
+        }
+    } else {
+        boundaries.extend(fill.stops.iter().map(|stop| stop.offset));
+    }
+    boundaries.sort_by(f64::total_cmp);
+    boundaries.dedup_by(|left, right| left == right);
+
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" preserveAspectRatio=\"none\">"
+    );
+    for boundary_pair in boundaries.windows(2) {
+        let start = boundary_pair[0];
+        let end = boundary_pair[1];
+        let angle_start = (fill.angle_deg + start * 360.0 - 90.0).to_radians();
+        let angle_end = (fill.angle_deg + end * 360.0 - 90.0).to_radians();
+        let start_x = center_x + radius * angle_start.cos();
+        let start_y = center_y + radius * angle_start.sin();
+        let end_x = center_x + radius * angle_end.cos();
+        let end_y = center_y + radius * angle_end.sin();
+        let (color, alpha) = qicut_svg_conic_gradient_sample(fill, (start + end) / 2.0)?;
+        write!(
+            svg,
+            "<path d=\"M{} {}L{} {}A{} {} 0 0 1 {} {}Z\" fill=\"{}\"",
+            qicut_svg_gradient_number(center_x),
+            qicut_svg_gradient_number(center_y),
+            qicut_svg_gradient_number(start_x),
+            qicut_svg_gradient_number(start_y),
+            qicut_svg_gradient_number(radius),
+            qicut_svg_gradient_number(radius),
+            qicut_svg_gradient_number(end_x),
+            qicut_svg_gradient_number(end_y),
+            color,
+        )
+        .map_err(|_| "CSS conic gradient SVG could not be formatted".to_owned())?;
+        if alpha < u8::MAX {
+            write!(
+                svg,
+                " fill-opacity=\"{}\"",
+                qicut_svg_gradient_number(f64::from(alpha) / 255.0)
+            )
+            .map_err(|_| "CSS conic gradient SVG could not be formatted".to_owned())?;
+        }
+        svg.push_str(" />");
+    }
+    svg.push_str("</svg>");
+    qicut_validate_vector_svg(&svg)?;
+    Ok(svg)
+}
+
+fn qicut_svg_conic_gradient_sample(
+    fill: &QiCutTextGradientFill,
+    position: f64,
+) -> Result<(String, u8), String> {
+    let first = fill
+        .stops
+        .first()
+        .ok_or_else(|| "CSS conic gradient needs color stops".to_owned())?;
+    let last = fill
+        .stops
+        .last()
+        .ok_or_else(|| "CSS conic gradient needs color stops".to_owned())?;
+    let position = if fill.repeating {
+        let period = last.offset - first.offset;
+        if period <= 0.0 {
+            return Err("repeating conic gradients need a positive stop interval".to_owned());
+        }
+        (position - first.offset).rem_euclid(period) + first.offset
+    } else {
+        position
+    };
+    let mut left = first;
+    let mut right = last;
+    for pair in fill.stops.windows(2) {
+        if position < pair[1].offset {
+            left = &pair[0];
+            right = &pair[1];
+            break;
+        }
+        left = &pair[1];
+    }
+    let (left_rgb, left_alpha) = qicut_vector_css_gradient_stop_color(&left.color)
+        .ok_or_else(|| format!("unsupported CSS gradient stop color `{}`", left.color))?;
+    if left.offset == right.offset || position >= right.offset {
+        return Ok((left_rgb, left_alpha));
+    }
+    let (right_rgb, right_alpha) = qicut_vector_css_gradient_stop_color(&right.color)
+        .ok_or_else(|| format!("unsupported CSS gradient stop color `{}`", right.color))?;
+    let progress = ((position - left.offset) / (right.offset - left.offset)).clamp(0.0, 1.0);
+    let left_channels = qicut_svg_gradient_rgb_channels(&left_rgb)?;
+    let right_channels = qicut_svg_gradient_rgb_channels(&right_rgb)?;
+    let alpha = f64::from(left_alpha) + (f64::from(right_alpha) - f64::from(left_alpha)) * progress;
+    let channels = std::array::from_fn::<_, 3, _>(|channel| {
+        let start = f64::from(left_channels[channel]) * f64::from(left_alpha) / 255.0;
+        let end = f64::from(right_channels[channel]) * f64::from(right_alpha) / 255.0;
+        if alpha <= 0.0 {
+            0
+        } else {
+            ((start + (end - start) * progress) * 255.0 / alpha)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        }
+    });
+    Ok((
+        format!("#{:02X}{:02X}{:02X}", channels[0], channels[1], channels[2]),
+        alpha.round().clamp(0.0, 255.0) as u8,
+    ))
+}
+
+fn qicut_svg_gradient_rgb_channels(color: &str) -> Result<[u8; 3], String> {
+    let rgba = super::qicut_css_color_rgba(color)
+        .ok_or_else(|| format!("unsupported normalized CSS gradient color `{color}`"))?;
+    Ok([rgba[0], rgba[1], rgba[2]])
 }
 
 /// Check that editable gradient metadata still matches its canonical SVG layer.

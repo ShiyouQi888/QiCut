@@ -136,6 +136,26 @@ fn qicut_text_gradient_position(filter: &QiCutTextGradientFilter<'_>) -> String 
                 "max(0,min(1,sqrt(pow({center_x}/({radius_x}),2)+pow({center_y}/({radius_y}),2))))"
             )
         }
+        QiCutTextGradientKind::Conic => {
+            let center_x = format!("((X+({origin_x}))-({width}/2))");
+            let center_y = format!("((Y+({origin_y}))-({height}/2))");
+            let cycle = qicut_text_gradient_decimal(std::f64::consts::TAU);
+            let angle = qicut_text_gradient_decimal(filter.fill.angle_deg.to_radians());
+            let position = format!(
+                "mod(mod(atan2({center_y},{center_x})+{}-{angle}+{cycle},{cycle})+{cycle},{cycle})/{cycle}",
+                qicut_text_gradient_decimal(std::f64::consts::FRAC_PI_2)
+            );
+            if filter.fill.repeating {
+                let first = filter.fill.stops.first().map_or(0.0, |stop| stop.offset);
+                let last = filter.fill.stops.last().map_or(1.0, |stop| stop.offset);
+                let period = last - first;
+                let first = qicut_text_gradient_decimal(first);
+                let period = qicut_text_gradient_decimal(period);
+                format!("(mod(mod(({position})-{first},{period})+{period},{period})+{first})")
+            } else {
+                position
+            }
+        }
     }
 }
 

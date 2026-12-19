@@ -1825,6 +1825,11 @@ fn qicut_format_composition_text_gradient(
     let direction = match gradient.kind {
         qicut_project::QiCutTextGradientKind::Linear => gradient.angle_deg.to_string(),
         qicut_project::QiCutTextGradientKind::Radial => format!("radial {shape}"),
+        qicut_project::QiCutTextGradientKind::Conic => format!(
+            "{}conic {}",
+            if gradient.repeating { "repeating " } else { "" },
+            gradient.angle_deg
+        ),
     };
     let mut parts = vec![direction, stops];
     if gradient.size_width_percent != 100.0 || gradient.size_height_percent != 100.0 {
@@ -1857,7 +1862,7 @@ fn qicut_parse_composition_text_gradient(
         "Gradient format is angle | color@offset; color@offset (for example: 90 | #FF6B35@0; #7B61FF@1)".to_owned()
     })?;
     let direction = angle_text.trim();
-    let (kind, radial_shape, angle_deg) =
+    let (kind, radial_shape, angle_deg, repeating) =
         if let Some(shape) = direction.strip_prefix("radial ").map(str::trim) {
             let radial_shape = match shape.to_ascii_lowercase().as_str() {
                 "circle" => qicut_project::QiCutTextGradientRadialShape::Circle,
@@ -1868,6 +1873,43 @@ fn qicut_parse_composition_text_gradient(
                 qicut_project::QiCutTextGradientKind::Radial,
                 radial_shape,
                 180.0,
+                false,
+            )
+        } else if let Some(conic) = direction.strip_prefix("repeating conic ") {
+            let angle_deg = conic
+                .trim()
+                .strip_prefix("from ")
+                .unwrap_or(conic.trim())
+                .parse::<f64>()
+                .map_err(|_| {
+                    "Conic gradient angle must be a number from 0 to 360 degrees".to_owned()
+                })?;
+            if !angle_deg.is_finite() || !(0.0..=360.0).contains(&angle_deg) {
+                return Err("Conic gradient angle must be from 0 to 360 degrees".to_owned());
+            }
+            (
+                qicut_project::QiCutTextGradientKind::Conic,
+                qicut_project::QiCutTextGradientRadialShape::Ellipse,
+                angle_deg,
+                true,
+            )
+        } else if let Some(conic) = direction.strip_prefix("conic ") {
+            let angle_deg = conic
+                .trim()
+                .strip_prefix("from ")
+                .unwrap_or(conic.trim())
+                .parse::<f64>()
+                .map_err(|_| {
+                    "Conic gradient angle must be a number from 0 to 360 degrees".to_owned()
+                })?;
+            if !angle_deg.is_finite() || !(0.0..=360.0).contains(&angle_deg) {
+                return Err("Conic gradient angle must be from 0 to 360 degrees".to_owned());
+            }
+            (
+                qicut_project::QiCutTextGradientKind::Conic,
+                qicut_project::QiCutTextGradientRadialShape::Ellipse,
+                angle_deg,
+                false,
             )
         } else {
             let angle_text = direction.strip_prefix("linear ").unwrap_or(direction);
@@ -1882,6 +1924,7 @@ fn qicut_parse_composition_text_gradient(
                 qicut_project::QiCutTextGradientKind::Linear,
                 qicut_project::QiCutTextGradientRadialShape::Ellipse,
                 angle_deg,
+                false,
             )
         };
     let entries = stops_text
@@ -1918,9 +1961,19 @@ fn qicut_parse_composition_text_gradient(
     if stops.windows(2).any(|pair| pair[0].offset > pair[1].offset) {
         return Err("Gradient stop offsets must be in ascending order".to_owned());
     }
+    if repeating
+        && stops
+            .last()
+            .is_none_or(|last| last.offset <= stops[0].offset)
+    {
+        return Err(
+            "A repeating conic gradient needs a positive first-to-last stop interval".to_owned(),
+        );
+    }
     let mut gradient = qicut_project::QiCutTextGradientFill {
         kind,
         radial_shape,
+        repeating,
         angle_deg,
         size_width_percent: 100.0,
         size_height_percent: 100.0,

@@ -2406,6 +2406,7 @@ pub enum QiCutTextGradientKind {
     #[default]
     Linear,
     Radial,
+    Conic,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -2437,7 +2438,7 @@ pub struct QiCutTextGradientStop {
     pub color: String,
 }
 
-/// Alpha-aware linear or centered radial color fill clipped to composition text glyphs.
+/// Alpha-aware CSS color gradient clipped to composition text glyphs or an SVG paint layer.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct QiCutTextGradientFill {
     /// Older project files omit this and retain the original linear-gradient behavior.
@@ -2446,6 +2447,9 @@ pub struct QiCutTextGradientFill {
     /// Radial gradients use the centered farthest-corner extent.
     #[serde(default)]
     pub radial_shape: QiCutTextGradientRadialShape,
+    /// Repeats the conic gradient's first-to-last stop interval around the full turn.
+    #[serde(default)]
+    pub repeating: bool,
     /// CSS angle convention: zero points up and ninety points right.
     #[serde(default = "qicut_default_text_gradient_angle")]
     #[schemars(range(min = 0.0, max = 360.0))]
@@ -6209,6 +6213,13 @@ fn qicut_face_retouch_color_is_valid(color: &str) -> bool {
 fn qicut_text_gradient_fill_is_valid(gradient: &QiCutTextGradientFill) -> bool {
     (0.0..=360.0).contains(&gradient.angle_deg)
         && gradient.angle_deg.is_finite()
+        && (!gradient.repeating || gradient.kind == QiCutTextGradientKind::Conic)
+        && (!gradient.repeating
+            || gradient
+                .stops
+                .first()
+                .zip(gradient.stops.last())
+                .is_some_and(|(first, last)| last.offset > first.offset))
         && (0.01..=10_000.0).contains(&gradient.size_width_percent)
         && gradient.size_width_percent.is_finite()
         && (0.01..=10_000.0).contains(&gradient.size_height_percent)
