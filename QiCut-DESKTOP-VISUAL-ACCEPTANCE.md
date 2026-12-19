@@ -34,7 +34,7 @@
 - 2026-12-18 对照 OpenFilm `BlockWaveform.tsx` 后，音频峰值改为在轨道底部向上绘制，并随片段增益变化；1440 × 900 原生截图 `target\QiCut-Workspace-Waveform-v6.png` 确认音频轨有底部波形。smoke 音频是近似稳定音调，动态形状、语音和音乐素材的视觉验收仍未完成。
 - 2026-12-18 Effects 标签截图 `target\QiCut-Workspace-Effects-v5.png` 显示 66 个可搜索效果目录和类别色板；Transitions 截图 `target\QiCut-Workspace-Transitions-v3.png` 显示 26 个可搜索运动预设与双剪辑提示。两页共用左侧搜索框及卡片布局，页眉 More… 保留完整命令菜单。五轨验收工程无可渲染片段，因此节目监视器为空；滚轮分页、搜索结果和实际效果/转场应用仍待桌面交互验收。
 - 2026-12-18 Audio 标签截图 `target\QiCut-Workspace-Audio-v2.png` 显示 20 个内置 CC0 音效卡片、英文/中文名称、集合、时长、搜索框及 More… 菜单入口。点击卡片预听内置音效；预听条显示播放进度并复用全局暂停/停止控件；Add 按钮复用现有音效导入与播放头放置工程事务。截图未展示活动预听条；预听、搜索、分页、插入和撤销尚未进行桌面交互验收。
-- 2026-12-19 标题目录的原生交互 smoke 验收通过：在临时空工程中切换 Titles 并点选首个 “Leader line callout” 卡片后，项目从两条轨道变为三条，生成 Overlay 片段与含 3 个原生图层的合成；时间线、卡片目录和 Program 预览同时显示。预览帧由同一原生 FFmpeg 管线成功渲染。截图 `target\QiCut-Workspace-Title-Apply-Final.png`；CLI 预览 PNG 为 1920 × 1080。此结果只验证一个模板的插入与首帧渲染，转换报告仍有 61 条说明，其他 75 个模板、细节还原、动画时序及撤销仍需逐项验收。MCP `title.template.catalog/preview/apply` 复用相同目录与转换器；`New title` 保留 Basic/Fade/Rise/Pop/Blur/Typewriter/Drop 快速入口。
+- 2026-12-19 标题目录的原生交互 smoke 验收通过：在临时空工程中切换 Titles 并点选首个 “Leader line callout” 卡片后，项目从两条轨道变为三条，生成 Overlay 片段与含 3 个原生图层的合成；时间线、卡片目录和 Program 预览同时显示。预览帧由同一原生 FFmpeg 管线成功渲染。截图 `target\QiCut-Workspace-Title-Apply-Final-v3.png`；标题文本和副标题均可见，首模板的空初始 `clip-path` 以可见终态导入，擦入动画时序仍以诊断说明为准。CLI 预览 PNG 为 1920 × 1080。此结果只验证一个模板的插入与首帧渲染，转换报告仍有 61 条说明，其他 75 个模板、细节还原、动画时序及撤销仍需逐项验收。MCP `title.template.catalog/preview/apply` 复用相同目录与转换器；`New title` 保留 Basic/Fade/Rise/Pop/Blur/Typewriter/Drop 快速入口。
 - 截图使用 QiCut-Capture-Desktop.ps1。脚本只检查空白图像，不能自动判断按钮功能或布局是否正确。
 
 ## 尚未通过的项目

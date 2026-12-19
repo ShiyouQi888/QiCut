@@ -354,6 +354,7 @@ struct QiCutCssKeyframes {
     tracks: Vec<QiCutCssPropertyKeyframes>,
     mask_tracks: Vec<QiCutCssMaskKeyTrack>,
     orthographic_rotation: bool,
+    clip_path_final_crop: Option<QiCutCrop>,
 }
 
 #[derive(Clone, Copy)]
@@ -1870,6 +1871,20 @@ impl QiCutOpenFilmImporter {
             if layer_animation_result.orthographic_rotation {
                 layer_visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
                 clip_visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
+            }
+            if let Some(crop) = qicut_css_visible_clip_path_animation_end_crop(
+                declarations,
+                &css_keyframes,
+                clip_visual.crop,
+            ) {
+                layer_visual.crop = crop;
+                clip_visual.crop = crop;
+                qicut_css_approximation_warning(
+                    &mut page.diagnostics,
+                    element,
+                    "clip-path",
+                    "the empty initial crop is flattened to the visible final state; wipe timing is not represented by the native layer animation",
+                );
             }
             let mut layer_animations = layer_animation_result.tracks;
             let mut script_tracks = qicut_openfilm_motion::qicut_script_tracks(
@@ -5965,6 +5980,7 @@ fn qicut_parse_css_keyframes(
         let mut tracks = Vec::<QiCutCssPropertyKeyframes>::new();
         let mut keyframe_timings = Vec::<(f64, QiCutCssAnimationTiming)>::new();
         let mut invalid_properties = Vec::<QiCutAnimatedProperty>::new();
+        let mut clip_path_final_crop = None;
         if filter_signature_conflict {
             invalid_properties.extend(filter_properties.iter().copied());
             qicut_push_diagnostic(
@@ -5981,6 +5997,33 @@ fn qicut_parse_css_keyframes(
             let mut declarations = root_custom_properties.to_vec();
             declarations.extend(keyframe_declarations.iter().cloned());
             qicut_resolve_css_custom_properties(&mut declarations);
+            let has_final_selector = qicut_css_split_top_level(selectors, ',')
+                .iter()
+                .any(|selector| qicut_parse_css_keyframe_progress(selector) == Some(1.0));
+            if has_final_selector
+                && keyframe_declarations
+                    .iter()
+                    .any(|(property, _)| property == "clip-path")
+            {
+                clip_path_final_crop = declarations
+                    .iter()
+                    .rev()
+                    .find(|(property, _)| property == "clip-path")
+                    .and_then(|(_, value)| {
+                        match qicut_parse_openfilm_clip_path(
+                            value,
+                            (stage_width.max(1), stage_height.max(1)),
+                        )
+                        .ok()?
+                        {
+                            QiCutOpenFilmClipPath::None => Some(QiCutCrop::default()),
+                            QiCutOpenFilmClipPath::Crop(crop)
+                            | QiCutOpenFilmClipPath::RoundedCrop(crop, _) => Some(crop),
+                            QiCutOpenFilmClipPath::Mask(_)
+                            | QiCutOpenFilmClipPath::ApproximatedPath(_) => None,
+                        }
+                    });
+            }
             for (property, _) in declarations.iter().filter(|(property, _)| {
                 !matches!(
                     property.as_str(),
@@ -6171,12 +6214,13 @@ fn qicut_parse_css_keyframes(
             }
             !track.frames.is_empty()
         });
-        if !tracks.is_empty() || !mask_tracks.is_empty() {
+        if !tracks.is_empty() || !mask_tracks.is_empty() || clip_path_final_crop.is_some() {
             parsed_keyframes.push(QiCutCssKeyframes {
                 name: name.to_owned(),
                 tracks,
                 mask_tracks,
                 orthographic_rotation,
+                clip_path_final_crop,
             });
         }
     }
@@ -7537,6 +7581,40 @@ fn qicut_parse_css_visual_animations(
             )
         });
     parsed
+}
+
+fn qicut_css_visible_clip_path_animation_end_crop(
+    declarations: &[(String, String)],
+    keyframes: &[QiCutCssKeyframes],
+    initial_crop: QiCutCrop,
+) -> Option<QiCutCrop> {
+    if !qicut_css_crop_is_fully_clipped(initial_crop) {
+        return None;
+    }
+    let animation = declarations
+        .iter()
+        .rev()
+        .find(|(property, _)| property == "animation")
+        .map(|(_, value)| value.as_str())?;
+    let animation_list = qicut_css_split_top_level(animation, ',');
+    if animation_list.len() != 1 {
+        return None;
+    }
+    let animation_tokens = qicut_css_whitespace_tokens(animation_list[0]);
+    let crop = keyframes
+        .iter()
+        .find(|keyframe| {
+            animation_tokens
+                .iter()
+                .any(|token| token.trim_matches(['"', '\'']) == keyframe.name)
+        })?
+        .clip_path_final_crop?;
+    (!qicut_css_crop_is_fully_clipped(crop)).then_some(crop)
+}
+
+fn qicut_css_crop_is_fully_clipped(crop: QiCutCrop) -> bool {
+    crop.left_percent + crop.right_percent >= 100.0 - f64::EPSILON
+        || crop.top_percent + crop.bottom_percent >= 100.0 - f64::EPSILON
 }
 
 fn qicut_is_css_filter_animation(property: QiCutAnimatedProperty) -> bool {
