@@ -82,6 +82,17 @@ pub struct QiCutOpenFilmTitleImport {
     pub created_font_files: Vec<PathBuf>,
 }
 
+pub(crate) struct QiCutOpenFilmPageTemplateSource<'a> {
+    pub kind: &'a str,
+    pub id: &'a str,
+    pub category: &'a str,
+    pub name: &'a str,
+    pub duration_us: u64,
+    pub source_html: &'a str,
+    pub resources: &'a [(PathBuf, Vec<u8>)],
+    pub editable_fields: &'a [QiCutOpenFilmTitleField],
+}
+
 static QICUT_OPENFILM_TITLE_LIBRARY: OnceLock<Result<Vec<QiCutOpenFilmTitleTemplate>, String>> =
     OnceLock::new();
 
@@ -296,21 +307,61 @@ pub async fn qicut_openfilm_import_title_template(
 ) -> Result<QiCutOpenFilmTitleImport, String> {
     let template = qicut_openfilm_title_template_info(id)?
         .ok_or_else(|| format!("Unknown bundled OpenFilm title template: {id}"))?;
+    qicut_openfilm_import_bundled_page_template(
+        QiCutOpenFilmPageTemplateSource {
+            kind: "title",
+            id: &template.id,
+            category: &template.category,
+            name: &template.name,
+            duration_us: template.duration_us,
+            source_html: &template.source_html,
+            resources: &template.resources,
+            editable_fields: &template.editable_fields,
+        },
+        text_overrides,
+        composition_id,
+        project_root,
+    )
+    .await
+}
+
+pub(crate) async fn qicut_openfilm_import_bundled_page_template(
+    source: QiCutOpenFilmPageTemplateSource<'_>,
+    text_overrides: &BTreeMap<String, String>,
+    composition_id: &str,
+    project_root: &Path,
+) -> Result<QiCutOpenFilmTitleImport, String> {
+    let QiCutOpenFilmPageTemplateSource {
+        kind,
+        id,
+        category,
+        name,
+        duration_us,
+        source_html,
+        resources,
+        editable_fields,
+    } = source;
+    if !matches!(kind, "title" | "effect") {
+        return Err("QiCut bundled page template kind is invalid".to_owned());
+    }
     if composition_id.trim().is_empty() || composition_id.len() > 160 {
-        return Err("QiCut title composition ID must contain 1 through 160 bytes".to_owned());
+        return Err(
+            "QiCut page-template composition ID must contain 1 through 160 bytes".to_owned(),
+        );
     }
     let mut total_override_chars = 0_usize;
-    for (name, value) in text_overrides {
-        if name.trim().is_empty() || name.chars().count() > 128 {
+    for (field_name, value) in text_overrides {
+        if field_name.trim().is_empty() || field_name.chars().count() > 128 {
             return Err(
-                "QiCut title text override names must contain 1 through 128 characters".to_owned(),
+                "QiCut page-template text override names must contain 1 through 128 characters"
+                    .to_owned(),
             );
         }
         if value.trim().is_empty()
             || value.chars().count() > QICUT_OPENFILM_TITLE_MAX_OVERRIDE_CHARS
         {
             return Err(format!(
-                "QiCut title text override '{name}' must contain 1 through {QICUT_OPENFILM_TITLE_MAX_OVERRIDE_CHARS} characters"
+                "QiCut page-template text override '{field_name}' must contain 1 through {QICUT_OPENFILM_TITLE_MAX_OVERRIDE_CHARS} characters"
             ));
         }
         if value
@@ -318,72 +369,69 @@ pub async fn qicut_openfilm_import_title_template(
             .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
         {
             return Err(format!(
-                "QiCut title text override '{name}' contains a control character"
+                "QiCut page-template text override '{field_name}' contains a control character"
             ));
         }
         total_override_chars = total_override_chars
             .checked_add(value.chars().count())
-            .ok_or_else(|| "QiCut title text override size overflowed".to_owned())?;
+            .ok_or_else(|| "QiCut page-template text override size overflowed".to_owned())?;
     }
     if total_override_chars > QICUT_OPENFILM_TITLE_MAX_OVERRIDE_TOTAL_CHARS {
         return Err(format!(
-            "QiCut title text overrides exceed {} characters in total",
+            "QiCut page-template text overrides exceed {} characters in total",
             QICUT_OPENFILM_TITLE_MAX_OVERRIDE_TOTAL_CHARS
         ));
     }
-    let text_fields: Vec<_> = template
-        .editable_fields
+    let text_fields: Vec<_> = editable_fields
         .iter()
         .filter(|field| field.kind == "text")
         .collect();
-    for name in text_overrides.keys() {
-        if !text_fields.iter().any(|field| &field.name == name) {
+    for field_name in text_overrides.keys() {
+        if !text_fields.iter().any(|field| &field.name == field_name) {
             return Err(format!(
-                "Unknown OpenFilm title text field '{name}' for template '{}'",
-                template.id
+                "Unknown OpenFilm page-template text field '{field_name}' for template '{id}'"
             ));
         }
     }
 
     let temporary = tempfile::Builder::new()
-        .prefix("QiCut-OpenFilm-Title-")
+        .prefix(&format!("QiCut-OpenFilm-{kind}-"))
         .tempdir()
-        .map_err(|error| format!("Could not stage QiCut title template: {error}"))?;
+        .map_err(|error| format!("Could not stage QiCut OpenFilm {kind} template: {error}"))?;
     let files_directory = temporary.path().join("files");
-    fs::create_dir_all(&files_directory)
-        .map_err(|error| format!("Could not create QiCut title staging folder: {error}"))?;
-    let source_name = format!("QiCut-Title-{}.html", template.id);
-    fs::write(files_directory.join(&source_name), &template.source_html)
-        .map_err(|error| format!("Could not stage QiCut title source: {error}"))?;
-    for (relative_path, bytes) in &template.resources {
+    fs::create_dir_all(&files_directory).map_err(|error| {
+        format!("Could not create QiCut OpenFilm {kind} staging folder: {error}")
+    })?;
+    let source_name = format!("QiCut-{kind}-{}.html", id);
+    fs::write(files_directory.join(&source_name), source_html)
+        .map_err(|error| format!("Could not stage QiCut OpenFilm {kind} source: {error}"))?;
+    for (relative_path, bytes) in resources {
         let destination = files_directory.join(relative_path);
         let parent = destination
             .parent()
-            .ok_or_else(|| "QiCut title resource has no staging directory".to_owned())?;
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("Could not create QiCut title resource folder: {error}"))?;
+            .ok_or_else(|| "QiCut page-template resource has no staging directory".to_owned())?;
+        fs::create_dir_all(parent).map_err(|error| {
+            format!("Could not create QiCut page-template resource folder: {error}")
+        })?;
         fs::write(destination, bytes)
-            .map_err(|error| format!("Could not stage QiCut title resource: {error}"))?;
+            .map_err(|error| format!("Could not stage QiCut page-template resource: {error}"))?;
     }
-    let duration_seconds = format!("{:.3}", template.duration_us as f64 / 1_000_000.0);
+    let duration_seconds = format!("{:.3}", duration_us as f64 / 1_000_000.0);
     let wrapper = format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=1920,height=1080\"></head><body><section><iframe src=\"files/{source_name}#t=0,{duration_seconds}\"></iframe></section></body></html>"
     );
     let film_path = temporary.path().join("film.html");
     fs::write(&film_path, wrapper)
-        .map_err(|error| format!("Could not prepare QiCut title composition wrapper: {error}"))?;
+        .map_err(|error| format!("Could not prepare QiCut OpenFilm {kind} wrapper: {error}"))?;
     let imported = QiCutOpenFilmImporter::from_environment()
         .import_file(
             &film_path,
-            format!("qicut_openfilm_title_{}", template.id),
-            format!("OpenFilm title: {}", template.name),
+            format!("qicut_openfilm_{kind}_{id}"),
+            format!("OpenFilm {kind}: {name}"),
         )
         .await
         .map_err(|error| {
-            format!(
-                "Could not convert OpenFilm title '{}' to native QiCut layers: {error}",
-                template.name
-            )
+            format!("Could not convert OpenFilm {kind} '{name}' to native QiCut layers: {error}")
         })?;
     if imported.imported_clip_count != 1 || imported.project.compositions.len() != 1 {
         qicut_remove_title_import_sidecars(
@@ -391,8 +439,7 @@ pub async fn qicut_openfilm_import_title_template(
             &imported.created_font_files,
         );
         return Err(format!(
-            "OpenFilm title '{}' did not convert to exactly one native composition",
-            template.name
+            "OpenFilm {kind} '{name}' did not convert to exactly one native composition"
         ));
     }
     if !imported.created_lut_files.is_empty()
@@ -404,8 +451,7 @@ pub async fn qicut_openfilm_import_title_template(
             &imported.created_font_files,
         );
         return Err(format!(
-            "OpenFilm title '{}' requires a media, font, or LUT sidecar outside the self-contained QiCut title library",
-            template.name
+            "OpenFilm {kind} '{name}' requires a media or LUT sidecar outside the self-contained QiCut library"
         ));
     }
     let mut composition = imported
@@ -413,12 +459,7 @@ pub async fn qicut_openfilm_import_title_template(
         .compositions
         .into_iter()
         .next()
-        .ok_or_else(|| {
-            format!(
-                "OpenFilm title '{}' has no native composition",
-                template.name
-            )
-        })?;
+        .ok_or_else(|| format!("OpenFilm {kind} '{name}' has no native composition"))?;
     if composition.layers.is_empty() {
         qicut_remove_title_import_sidecars(
             &imported.created_lut_files,
@@ -441,8 +482,7 @@ pub async fn qicut_openfilm_import_title_template(
             .collect::<Vec<_>>()
             .join(", ");
         return Err(format!(
-            "OpenFilm title '{}' has no elements supported by the native QiCut renderer ({} skipped; layout diagnostics: {})",
-            template.name,
+            "OpenFilm {kind} '{name}' has no elements supported by the native QiCut renderer ({} skipped; layout diagnostics: {})",
             imported.skipped_element_count,
             if layout_diagnostics.is_empty() {
                 "none"
@@ -452,8 +492,8 @@ pub async fn qicut_openfilm_import_title_template(
         ));
     }
     if let Err(error) = qicut_name_and_override_title_layers(
-        &template.source_html,
-        &template.editable_fields,
+        source_html,
+        editable_fields,
         text_overrides,
         &mut composition,
     ) {
@@ -479,13 +519,13 @@ pub async fn qicut_openfilm_import_title_template(
         }
     };
     composition.id = composition_id.to_owned();
-    composition.name = format!("OpenFilm {}: {}", template.category, template.name);
-    composition.duration_us = template.duration_us;
+    composition.name = format!("OpenFilm {category}: {name}");
+    composition.duration_us = duration_us;
     composition.source_document_path = None;
     composition.provenance = Some(QiCutAssetProvenance {
-        source: format!("qicut://library/openfilm/title/{}", template.id),
+        source: format!("qicut://library/openfilm/{kind}/{id}"),
         license: Some("CC0 1.0".to_owned()),
-        attribution: Some("OpenFilm built-in text library (CC0 1.0)".to_owned()),
+        attribution: Some(format!("OpenFilm built-in {kind} library (CC0 1.0)")),
         generation: None,
     });
     Ok(QiCutOpenFilmTitleImport {
@@ -497,7 +537,6 @@ pub async fn qicut_openfilm_import_title_template(
         created_font_files,
     })
 }
-
 pub fn qicut_openfilm_discard_title_template_files(font_files: &[PathBuf]) {
     for path in font_files {
         let _ = fs::remove_file(path);

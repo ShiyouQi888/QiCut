@@ -14,6 +14,7 @@
 ## 修改规则
 
 - **OpenFilm 图形标题**：先调用 `title.template.catalog` 搜索内置 CC0 标题；需要视觉确认时用 `title.template.preview` 查看海报。根据返回的准确 `template_id`、`editable_fields`、当前序列/未锁定 Overlay 轨道、最新 revision 和唯一 operation/clip/composition ID 调用 `title.template.apply`，可按目录中的文本字段名提供 `text_overrides`。正常情况下保持 `allow_partial` 省略；只有用户接受缺失/近似元素后才设置为 true。应用结果是可编辑原生合成和时间线片段，项目字体与工程一起保存。该转换静态解析，不执行标题页 JavaScript。
+- **OpenFilm 页面效果**：先调用 `effect.template.catalog` 搜索 70 个内置 CC0 效果页；需要选择视觉内容时用 `effect.template.preview` 查看原始海报。用精确 `template_id`、当前序列/未锁定 Overlay 轨道、最新 revision 和唯一 operation/clip/composition ID 调用 `effect.template.apply`，从 `start_us` 插入可编辑原生合成。正常情况下省略 `allow_partial`；只有用户接受转换诊断时才设为 true。该转换静态解析，不执行效果页 JavaScript。
 
 - **更改序列画幅**：用户指定 OpenFilm 常用画幅时先调用只读 `sequence.frame_presets`，它会按当前短边解析 11 种比例并报告可用的 Original；然后把选中宽高和最新 revision 传给 `sequence.reframe`。也可对自定义尺寸直接调用 `sequence.reframe`，宽高每边限制 1–16384 px。它会在一个可撤销核心事务中适配画面片段及位置/锚点动画；声音片段不变。只想修改名称、帧率、音频采样率或尺寸但保留现有几何时，使用 `sequence.update`。完成后重新检查时间线并用 `preview.render_frame` 查看主体画面。
 

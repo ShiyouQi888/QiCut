@@ -1147,29 +1147,10 @@ pub(super) fn qicut_update_library_search(search: String) {
     }
 }
 
-pub(super) fn qicut_library_effects(query: &str) -> Vec<&'static QiCutOpenFilmFilterSearchResult> {
-    let query = query.trim().to_lowercase();
-    qicut_color_style_catalog()
-        .iter()
-        .filter(|filter| {
-            query.is_empty()
-                || filter.id.to_lowercase().contains(query.as_str())
-                || filter.group.to_lowercase().contains(query.as_str())
-                || filter.kind.to_lowercase().contains(query.as_str())
-                || filter
-                    .names
-                    .values()
-                    .any(|name| name.to_lowercase().contains(query.as_str()))
-                || filter
-                    .tags
-                    .iter()
-                    .any(|tag| tag.to_lowercase().contains(query.as_str()))
-                || filter
-                    .about
-                    .as_ref()
-                    .is_some_and(|about| about.to_lowercase().contains(query.as_str()))
-        })
-        .collect()
+pub(super) fn qicut_library_effects(
+    query: &str,
+) -> Result<Vec<&'static qicut_openfilm::QiCutOpenFilmEffectTemplate>, String> {
+    qicut_openfilm::qicut_openfilm_search_effect_templates(query)
 }
 
 pub(super) fn qicut_library_transitions(
@@ -29299,6 +29280,51 @@ pub(super) fn qicut_spawn_openfilm_title_apply(
     hwnd: HWND,
     template_id: String,
 ) -> Result<(), String> {
+    qicut_spawn_openfilm_page_template_apply(
+        hwnd,
+        template_id,
+        QiCutOpenFilmPageTemplateKind::Title,
+    )
+}
+
+pub(super) fn qicut_spawn_openfilm_effect_apply(
+    hwnd: HWND,
+    template_id: String,
+) -> Result<(), String> {
+    qicut_spawn_openfilm_page_template_apply(
+        hwnd,
+        template_id,
+        QiCutOpenFilmPageTemplateKind::Effect,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum QiCutOpenFilmPageTemplateKind {
+    Title,
+    Effect,
+}
+
+impl QiCutOpenFilmPageTemplateKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Effect => "effect",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Effect => "effect",
+        }
+    }
+}
+
+fn qicut_spawn_openfilm_page_template_apply(
+    hwnd: HWND,
+    template_id: String,
+    kind: QiCutOpenFilmPageTemplateKind,
+) -> Result<(), String> {
     let (store, project, sequence_id) = qicut_operation_context()?;
     let sequence = project
         .sequences
@@ -29316,23 +29342,40 @@ pub(super) fn qicut_spawn_openfilm_title_apply(
                 true,
             )
         });
-    let template_name = qicut_openfilm::qicut_openfilm_title_template_info(&template_id)?
-        .map(|template| template.name.clone())
-        .ok_or_else(|| format!("Unknown QiCut title template: {template_id}"))?;
+    let template_name = match kind {
+        QiCutOpenFilmPageTemplateKind::Title => {
+            qicut_openfilm::qicut_openfilm_title_template_info(&template_id)?
+                .map(|template| template.name.clone())
+        }
+        QiCutOpenFilmPageTemplateKind::Effect => {
+            qicut_openfilm::qicut_openfilm_effect_template_info(&template_id)?
+                .map(|template| template.name.clone())
+        }
+    }
+    .ok_or_else(|| {
+        format!(
+            "Unknown QiCut OpenFilm {} template: {template_id}",
+            kind.label()
+        )
+    })?;
     let expected_revision = project.revision;
     let playhead_us = qicut_current_playhead_us();
-    qicut_mark_busy(&format!("Converting OpenFilm title: {template_name}…"))?;
+    qicut_mark_busy(&format!(
+        "Converting OpenFilm {}: {template_name}…",
+        kind.label()
+    ))?;
     let stamp = qicut_timestamp();
     let hwnd_token = hwnd as usize;
     thread::spawn(move || {
-        let result = qicut_apply_openfilm_title(
+        let result = qicut_apply_openfilm_page_template(
             &store,
-            QiCutOpenFilmTitleApplyRequest {
+            QiCutOpenFilmPageTemplateApplyRequest {
                 expected_revision,
                 sequence_id,
                 track_id,
                 create_overlay_track,
                 template_id,
+                kind,
                 start_us: playhead_us,
                 stamp,
             },
@@ -29342,26 +29385,28 @@ pub(super) fn qicut_spawn_openfilm_title_apply(
     Ok(())
 }
 
-struct QiCutOpenFilmTitleApplyRequest {
+struct QiCutOpenFilmPageTemplateApplyRequest {
     expected_revision: u64,
     sequence_id: String,
     track_id: String,
     create_overlay_track: bool,
     template_id: String,
+    kind: QiCutOpenFilmPageTemplateKind,
     start_us: u64,
     stamp: u128,
 }
 
-fn qicut_apply_openfilm_title(
+fn qicut_apply_openfilm_page_template(
     store: &QiCutProjectStore,
-    request: QiCutOpenFilmTitleApplyRequest,
+    request: QiCutOpenFilmPageTemplateApplyRequest,
 ) -> Result<QiCutUiOperationResult, String> {
-    let QiCutOpenFilmTitleApplyRequest {
+    let QiCutOpenFilmPageTemplateApplyRequest {
         expected_revision,
         sequence_id,
         track_id,
         create_overlay_track,
         template_id,
+        kind,
         start_us,
         stamp,
     } = request;
@@ -29379,7 +29424,9 @@ fn qicut_apply_openfilm_title(
         .and_then(|sequence| sequence.tracks.iter().find(|track| track.id == track_id));
     if create_overlay_track {
         if track.is_some() {
-            return Err("A track with the new title overlay ID already exists".to_owned());
+            return Err(
+                "A track with the new OpenFilm template overlay ID already exists".to_owned(),
+            );
         }
     } else {
         let track =
@@ -29388,11 +29435,24 @@ fn qicut_apply_openfilm_title(
             return Err("The selected overlay track is locked or no longer available".to_owned());
         }
     }
-    let template = qicut_openfilm::qicut_openfilm_title_template_info(&template_id)?
-        .ok_or_else(|| format!("Unknown QiCut title template: {template_id}"))?;
-    let template_name = template.name.clone();
-    let composition_id = format!("qicut_openfilm_title_composition_{stamp:x}");
-    let clip_id = format!("qicut_openfilm_title_clip_{stamp:x}");
+    let template_name = match kind {
+        QiCutOpenFilmPageTemplateKind::Title => {
+            qicut_openfilm::qicut_openfilm_title_template_info(&template_id)?
+                .map(|template| template.name.clone())
+        }
+        QiCutOpenFilmPageTemplateKind::Effect => {
+            qicut_openfilm::qicut_openfilm_effect_template_info(&template_id)?
+                .map(|template| template.name.clone())
+        }
+    }
+    .ok_or_else(|| {
+        format!(
+            "Unknown QiCut OpenFilm {} template: {template_id}",
+            kind.label()
+        )
+    })?;
+    let composition_id = format!("qicut_openfilm_{}_composition_{stamp:x}", kind.as_str());
+    let clip_id = format!("qicut_openfilm_{}_clip_{stamp:x}", kind.as_str());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
@@ -29402,14 +29462,24 @@ fn qicut_apply_openfilm_title(
         .parent()
         .ok_or_else(|| "QiCut project manifest has no parent directory".to_owned())?
         .to_path_buf();
-    let imported = runtime
-        .block_on(qicut_openfilm::qicut_openfilm_import_title_template(
-            &template_id,
-            &composition_id,
-            &BTreeMap::new(),
-            &project_root,
-        ))
-        .map_err(|error| error.to_string())?;
+    let imported = match kind {
+        QiCutOpenFilmPageTemplateKind::Title => {
+            runtime.block_on(qicut_openfilm::qicut_openfilm_import_title_template(
+                &template_id,
+                &composition_id,
+                &BTreeMap::new(),
+                &project_root,
+            ))
+        }
+        QiCutOpenFilmPageTemplateKind::Effect => {
+            runtime.block_on(qicut_openfilm::qicut_openfilm_import_effect_template(
+                &template_id,
+                &composition_id,
+                &project_root,
+            ))
+        }
+    }
+    .map_err(|error| error.to_string())?;
     let imported_layer_count = imported.imported_layer_count;
     let skipped_element_count = imported.skipped_element_count;
     let diagnostics_count = imported.diagnostics.len();
@@ -29419,12 +29489,12 @@ fn qicut_apply_openfilm_title(
         .is_none()
     {
         qicut_openfilm::qicut_openfilm_discard_title_template_files(&font_files);
-        return Err("OpenFilm title clip end time exceeds the timeline range".to_owned());
+        return Err("OpenFilm template clip end time exceeds the timeline range".to_owned());
     }
     let mutation = store.apply(
-        &format!("desktop_openfilm_title_{stamp:x}"),
+        &format!("desktop_openfilm_{}_{stamp:x}", kind.as_str()),
         expected_revision,
-        QiCutEditCommand::ImportTitleTemplateClip {
+        QiCutEditCommand::ImportOpenFilmTemplateClip {
             sequence_id: sequence_id.to_owned(),
             track_id: track_id.to_owned(),
             create_overlay_track,
@@ -29461,7 +29531,8 @@ fn qicut_apply_openfilm_title(
     };
     Ok(QiCutUiOperationResult {
         status: format!(
-            "Added {template_name} at the playhead ({imported_layer_count} editable layers, one undo step){conversion_detail}{preview_detail}"
+            "Added OpenFilm {kind} {template_name} at the playhead ({imported_layer_count} editable layers, one undo step){conversion_detail}{preview_detail}",
+            kind = kind.label()
         ),
         project: Some(project),
         selected_track_id: Some(track_id.to_owned()),

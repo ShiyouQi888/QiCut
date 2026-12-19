@@ -11804,39 +11804,34 @@ unsafe fn qicut_handle_effect_library_card(hwnd: HWND, x: i32, y: i32) -> bool {
     } else {
         qicut_timeline::qicut_timeline_top(client.bottom)
     } - QICUT_MEDIA_BOTTOM_RESERVE;
-    let row_height = qicut_workspace_layout::QICUT_LIBRARY_CARD_HEIGHT
-        + qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
+    let card_height =
+        qicut_workspace_layout::qicut_page_template_card_height(qicut_media_panel_width());
+    let row_height = card_height + qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
     let visible_rows = ((content_bottom - qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP).max(0)
         / row_height) as usize;
     if !(qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP..content_bottom).contains(&y) {
         return false;
     }
     let first = scroll_rows * qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS;
-    let filters = qicut_editor::qicut_library_effects(&query);
+    let templates = match qicut_editor::qicut_library_effects(&query) {
+        Ok(templates) => templates,
+        Err(error) => {
+            qicut_set_status(format!("Could not load effect templates: {error}"));
+            return true;
+        }
+    };
     for slot in 0..visible_rows * qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS {
-        let bounds =
-            qicut_workspace_layout::qicut_library_card_bounds(qicut_media_panel_width(), slot);
+        let bounds = qicut_workspace_layout::qicut_page_template_card_bounds(
+            qicut_media_panel_width(),
+            slot,
+        );
         if (bounds.left..bounds.right).contains(&x)
             && (bounds.top..bounds.bottom).contains(&y)
-            && let Some(filter) = filters.get(first + slot)
+            && let Some(template) = templates.get(first + slot)
         {
-            let name = filter
-                .names
-                .get("en")
-                .or_else(|| filter.names.values().next())
-                .cloned()
-                .unwrap_or_else(|| filter.id.clone());
-            let result = qicut_openfilm_filter_effect(&filter.id, 1.0)
-                .map_err(|error| error.to_string())
-                .and_then(qicut_editor::qicut_add_selected_clip_effect);
-            match result {
-                Ok(()) => {
-                    qicut_editor::qicut_set_inspector_mode(
-                        qicut_editor::QiCutDesktopInspectorMode::Effects,
-                    );
-                    qicut_set_status(format!("Applied effect: {name}"));
-                }
-                Err(error) => qicut_set_status(format!("Could not apply effect: {error}")),
+            match qicut_editor::qicut_spawn_openfilm_effect_apply(hwnd, template.id.clone()) {
+                Ok(()) => qicut_set_status(format!("Adding effect: {}…", template.name)),
+                Err(error) => qicut_set_status(format!("Could not add effect: {error}")),
             }
             unsafe {
                 qicut_layout_timeline_dependent_controls(hwnd);
@@ -11924,7 +11919,7 @@ unsafe fn qicut_handle_title_library_card(hwnd: HWND, x: i32, y: i32) -> bool {
         qicut_timeline::qicut_timeline_top(client.bottom)
     } - QICUT_MEDIA_BOTTOM_RESERVE;
     let card_height =
-        qicut_workspace_layout::qicut_title_template_card_height(qicut_media_panel_width());
+        qicut_workspace_layout::qicut_page_template_card_height(qicut_media_panel_width());
     let row_height = card_height + qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
     let visible_rows = ((content_bottom - qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP).max(0)
         / row_height) as usize;
@@ -11940,7 +11935,7 @@ unsafe fn qicut_handle_title_library_card(hwnd: HWND, x: i32, y: i32) -> bool {
         }
     };
     for slot in 0..visible_rows * qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS {
-        let bounds = qicut_workspace_layout::qicut_title_template_card_bounds(
+        let bounds = qicut_workspace_layout::qicut_page_template_card_bounds(
             qicut_media_panel_width(),
             slot,
         );
@@ -12759,8 +12754,8 @@ unsafe fn qicut_handle_media_wheel(
         qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP
     };
     if matches!(library_tab, 1..=4) && point.y >= library_card_top {
-        let card_height = if library_tab == 3 {
-            qicut_workspace_layout::qicut_title_template_card_height(qicut_media_panel_width())
+        let card_height = if matches!(library_tab, 1 | 3) {
+            qicut_workspace_layout::qicut_page_template_card_height(qicut_media_panel_width())
         } else {
             qicut_workspace_layout::QICUT_LIBRARY_CARD_HEIGHT
         };
@@ -12769,7 +12764,8 @@ unsafe fn qicut_handle_media_wheel(
         if library_tab == 1 {
             let query = qicut_editor::qicut_lock_state()
                 .map_or_else(String::new, |state| state.library_catalog_search.clone());
-            let matching_count = qicut_editor::qicut_library_effects(&query).len();
+            let matching_count =
+                qicut_editor::qicut_library_effects(&query).map_or(0, |templates| templates.len());
             qicut_editor::qicut_scroll_effect_library(-steps, visible_rows, matching_count);
         } else if library_tab == 2 {
             qicut_editor::qicut_scroll_transition_library(-steps, visible_rows);

@@ -14,6 +14,8 @@ mod qicut_openfilm_clip_path;
 mod qicut_openfilm_composition_export;
 #[path = "QiCutOpenFilmCssLayout.rs"]
 mod qicut_openfilm_css_layout;
+#[path = "QiCutOpenFilmEffectLibrary.rs"]
+mod qicut_openfilm_effect_library;
 #[path = "QiCutOpenFilmPageBorder.rs"]
 mod qicut_openfilm_page_border;
 #[path = "QiCutOpenFilmPageBox.rs"]
@@ -30,6 +32,12 @@ mod qicut_openfilm_particles;
 mod qicut_openfilm_staggered_text;
 #[path = "QiCutOpenFilmTitleLibrary.rs"]
 mod qicut_openfilm_title_library;
+pub use qicut_openfilm_effect_library::{
+    QiCutOpenFilmEffectTemplate, qicut_openfilm_discard_effect_template_files,
+    qicut_openfilm_effect_template_catalog, qicut_openfilm_effect_template_info,
+    qicut_openfilm_effect_template_poster, qicut_openfilm_import_effect_template,
+    qicut_openfilm_search_effect_templates,
+};
 use qicut_openfilm_page_border::{
     QiCutOpenFilmPageBorder, qicut_page_border_svg, qicut_page_has_border_declaration,
     qicut_page_parse_border,

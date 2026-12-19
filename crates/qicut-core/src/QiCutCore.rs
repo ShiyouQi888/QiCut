@@ -1151,7 +1151,7 @@ pub enum QiCutEditCommand {
         clip_id: String,
         start_us: u64,
     },
-    ImportTitleTemplateClip {
+    ImportOpenFilmTemplateClip {
         sequence_id: String,
         track_id: String,
         /// Create the specified overlay lane in this same atomic operation if it does not exist.
@@ -9714,7 +9714,7 @@ fn apply_command(
             track.clips.insert(insertion_index, clip);
             Ok(vec![sequence_id, track_id, composition_id, clip_id])
         }
-        QiCutEditCommand::ImportTitleTemplateClip {
+        QiCutEditCommand::ImportOpenFilmTemplateClip {
             sequence_id,
             track_id,
             create_overlay_track,
@@ -9733,7 +9733,7 @@ fn apply_command(
             if create_overlay_track {
                 if track.is_some() || qicut_project_contains_id(project, &track_id) {
                     return Err(QiCutCoreError::InvalidOperation(format!(
-                        "new OpenFilm title overlay track ID is already in use: {track_id}"
+                        "new OpenFilm template overlay track ID is already in use: {track_id}"
                     )));
                 }
             } else {
@@ -9745,24 +9745,28 @@ fn apply_command(
                 }
                 if track.kind != QiCutTrackKind::Overlay {
                     return Err(QiCutCoreError::InvalidOperation(
-                        "OpenFilm title templates require an overlay track".to_owned(),
+                        "OpenFilm page templates require an overlay track".to_owned(),
                     ));
                 }
             }
-            let has_title_provenance = composition.provenance.as_ref().is_some_and(|provenance| {
-                provenance
-                    .source
-                    .starts_with("qicut://library/openfilm/title/")
-                    && provenance.license.as_deref() == Some("CC0 1.0")
-            });
+            let has_openfilm_template_provenance =
+                composition.provenance.as_ref().is_some_and(|provenance| {
+                    [
+                        "qicut://library/openfilm/title/",
+                        "qicut://library/openfilm/effect/",
+                    ]
+                    .iter()
+                    .any(|prefix| provenance.source.starts_with(prefix))
+                        && provenance.license.as_deref() == Some("CC0 1.0")
+                });
             if composition.timeline_sequence_id.is_some()
                 || !composition.timeline_track_origins.is_empty()
-                || !has_title_provenance
+                || !has_openfilm_template_provenance
                 || composition.duration_us == 0
                 || start_us.checked_add(composition.duration_us).is_none()
             {
                 return Err(QiCutCoreError::InvalidOperation(
-                    "OpenFilm title composition must be a bounded, CC0 native page".to_owned(),
+                    "OpenFilm template composition must be a bounded, CC0 native page".to_owned(),
                 ));
             }
             if composition.id == clip_id
@@ -9770,7 +9774,7 @@ fn apply_command(
                 || qicut_project_contains_id(project, &clip_id)
             {
                 return Err(QiCutCoreError::InvalidOperation(
-                    "OpenFilm title composition or clip ID is already in use".to_owned(),
+                    "OpenFilm template composition or clip ID is already in use".to_owned(),
                 ));
             }
             let mut incoming_font_ids = HashSet::with_capacity(fonts.len());
@@ -9778,7 +9782,7 @@ fn apply_command(
                 qicut_validate_project_asset_id(&font.id)?;
                 if !incoming_font_ids.insert(font.id.as_str()) {
                     return Err(QiCutCoreError::InvalidOperation(format!(
-                        "OpenFilm title font ID repeats in the import: {}",
+                        "OpenFilm template font ID repeats in the import: {}",
                         font.id
                     )));
                 }
@@ -9790,13 +9794,13 @@ fn apply_command(
                         || existing.style != font.style
                     {
                         return Err(QiCutCoreError::InvalidOperation(format!(
-                            "OpenFilm title font ID conflicts with a different project font: {}",
+                            "OpenFilm template font ID conflicts with a different project font: {}",
                             font.id
                         )));
                     }
                 } else if qicut_project_contains_id(project, &font.id) {
                     return Err(QiCutCoreError::InvalidOperation(format!(
-                        "OpenFilm title font ID conflicts with another project object: {}",
+                        "OpenFilm template font ID conflicts with another project object: {}",
                         font.id
                     )));
                 }
@@ -9857,14 +9861,14 @@ fn apply_command(
             reserved_ids.insert(clip_id.clone());
             for (layer_index, layer) in composition.layers.iter_mut().enumerate() {
                 let layer_id = (1..=1_000_000_u32)
-                    .map(|suffix| format!("qicut_title_layer_{layer_index}_{suffix}"))
+                    .map(|suffix| format!("qicut_openfilm_template_layer_{layer_index}_{suffix}"))
                     .find(|candidate| {
                         !reserved_ids.contains(candidate)
                             && !qicut_project_contains_id(project, candidate)
                     })
                     .ok_or_else(|| {
                         QiCutCoreError::InvalidOperation(
-                            "could not assign a unique OpenFilm title layer ID".to_owned(),
+                            "could not assign a unique OpenFilm template layer ID".to_owned(),
                         )
                     })?;
                 reserved_ids.insert(layer_id.clone());
