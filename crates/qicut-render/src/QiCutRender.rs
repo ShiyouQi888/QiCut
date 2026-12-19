@@ -144,7 +144,8 @@ use qicut_proxy::{
     qicut_generate_asset_proxy, qicut_inspect_asset_proxy, qicut_resolve_preview_proxy,
 };
 use qicut_svg::{
-    qicut_render_static_svg_file_png, qicut_render_static_svg_png, qicut_render_svg_trim_animation,
+    qicut_render_static_svg_file_png, qicut_render_static_svg_png,
+    qicut_render_svg_background_gradient_animation, qicut_render_svg_trim_animation,
 };
 use qicut_text_gradient::{QiCutTextGradientFilter, qicut_append_text_gradient_fill};
 use read_fonts::{FontRef, TableProvider};
@@ -5768,12 +5769,56 @@ impl QiCutRenderEngine {
                         ),
                     )
                 }
-                QiCutLayerContent::Svg { svg } => {
+                QiCutLayerContent::Svg {
+                    svg,
+                    background_gradient,
+                } => {
                     let trim_track = layer.animations.iter().find(|track| {
                         track.property == QiCutAnimatedProperty::StrokeTrimPercent
                             && !track.keyframes.is_empty()
                     });
-                    let (path, width, height) = if let Some(track) = trim_track {
+                    let background_gradient_tracks = layer
+                        .animations
+                        .iter()
+                        .filter(|track| {
+                            matches!(
+                                track.property,
+                                QiCutAnimatedProperty::BackgroundGradientPosition
+                                    | QiCutAnimatedProperty::BackgroundGradientSize
+                            ) && !track.keyframes.is_empty()
+                        })
+                        .collect::<Vec<_>>();
+                    let has_animation =
+                        trim_track.is_some() || !background_gradient_tracks.is_empty();
+                    let (path, width, height) = if let Some(fill) = background_gradient
+                        && !background_gradient_tracks.is_empty()
+                    {
+                        let rendered = Builder::new()
+                            .prefix(&format!("QiCut-svg-gradient-{index:04}-"))
+                            .suffix(".mov")
+                            .tempfile_in(workspace)?
+                            .into_temp_path();
+                        let (width, height) = timeout(
+                            self.timeout,
+                            qicut_render_svg_background_gradient_animation(
+                                svg,
+                                fill,
+                                &background_gradient_tracks,
+                                composition.duration_us,
+                                frame_rate,
+                                &self.ffmpeg_executable,
+                                &rendered,
+                            ),
+                        )
+                        .await
+                        .map_err(|_| QiCutRenderError::Timeout {
+                            timeout_ms: self.timeout.as_millis().try_into().unwrap_or(u64::MAX),
+                        })?
+                        .map_err(QiCutRenderError::Media)?;
+                        let path = rendered.to_path_buf();
+                        rendered_svg_layers.push(rendered);
+                        (path, width, height)
+                    } else if let Some(track) = trim_track {
                         let rendered = Builder::new()
                             .prefix(&format!("QiCut-svg-trim-{index:04}-"))
                             .suffix(".mov")
@@ -5806,7 +5851,7 @@ impl QiCutRenderEngine {
                     };
                     let input_index = next_input_index;
                     next_input_index += 1;
-                    if trim_track.is_none() {
+                    if !has_animation {
                         input_args.extend([
                             OsString::from("-loop"),
                             OsString::from("1"),

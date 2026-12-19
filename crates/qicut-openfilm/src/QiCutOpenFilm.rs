@@ -569,6 +569,7 @@ impl QiCutOpenFilmImporter {
                 scan.height.unwrap_or(1080),
                 &css_root_custom_properties,
                 false,
+                false,
                 &mut scan.diagnostics,
             )
         });
@@ -724,6 +725,7 @@ impl QiCutOpenFilmImporter {
                             scan.width.unwrap_or(1920),
                             scan.height.unwrap_or(1080),
                             &variable_scope,
+                            false,
                             false,
                             &mut scan.diagnostics,
                         );
@@ -1739,6 +1741,7 @@ impl QiCutOpenFilmImporter {
             page_height,
             &page_root_custom_properties,
             true,
+            true,
             &mut page.diagnostics,
         );
         let mut layers = Vec::new();
@@ -2368,7 +2371,10 @@ impl QiCutOpenFilmImporter {
                             .get("id")
                             .cloned()
                             .unwrap_or_else(|| "SVG circle".to_owned()),
-                        content: QiCutLayerContent::Svg { svg: split.circle },
+                        content: QiCutLayerContent::Svg {
+                            svg: split.circle,
+                            background_gradient: None,
+                        },
                         visual: layer_visual.clone(),
                         animations,
                         text_animation: None,
@@ -2381,7 +2387,10 @@ impl QiCutOpenFilmImporter {
                         .get("id")
                         .cloned()
                         .unwrap_or_else(|| "Page SVG".to_owned()),
-                    content: QiCutLayerContent::Svg { svg },
+                    content: QiCutLayerContent::Svg {
+                        svg,
+                        background_gradient: None,
+                    },
                     visual: layer_visual,
                     animations: layer_animations,
                     text_animation: None,
@@ -2882,7 +2891,10 @@ impl QiCutOpenFilmImporter {
                     .get("id")
                     .cloned()
                     .unwrap_or_else(|| format!("{} border", element.tag)),
-                content: QiCutLayerContent::Svg { svg },
+                content: QiCutLayerContent::Svg {
+                    svg,
+                    background_gradient: None,
+                },
                 visual,
                 animations,
                 text_animation: None,
@@ -4367,6 +4379,41 @@ fn qicut_page_text_gradient_is_supported(declarations: &[(String, String)]) -> b
             .is_some()
 }
 
+fn qicut_page_standalone_gradient_geometry_is_supported(declarations: &[(String, String)]) -> bool {
+    if qicut_page_text_gradient_is_supported(declarations) {
+        return false;
+    }
+    let (paints, unsupported) = qicut_page_background_paints(declarations, false);
+    unsupported.is_none()
+        && paints
+            .iter()
+            .any(|paint| matches!(paint, QiCutOpenFilmPageBackgroundPaint::Gradient(_)))
+}
+
+fn qicut_resolve_css_gradient_animation_property(
+    property: QiCutAnimatedProperty,
+    declarations: &[(String, String)],
+) -> Option<QiCutAnimatedProperty> {
+    let text_gradient = qicut_page_text_gradient_is_supported(declarations);
+    let standalone_gradient =
+        !text_gradient && qicut_page_standalone_gradient_geometry_is_supported(declarations);
+    Some(match property {
+        QiCutAnimatedProperty::BackgroundGradientPosition if text_gradient => {
+            QiCutAnimatedProperty::TextGradientPosition
+        }
+        QiCutAnimatedProperty::BackgroundGradientSize if text_gradient => {
+            QiCutAnimatedProperty::TextGradientSize
+        }
+        QiCutAnimatedProperty::BackgroundGradientPosition if standalone_gradient => {
+            QiCutAnimatedProperty::BackgroundGradientPosition
+        }
+        QiCutAnimatedProperty::BackgroundGradientSize if standalone_gradient => {
+            QiCutAnimatedProperty::BackgroundGradientSize
+        }
+        _ => return None,
+    })
+}
+
 fn qicut_resolve_page_text_fills(
     node_index: usize,
     nodes: &[QiCutOpenFilmNode],
@@ -5620,6 +5667,16 @@ fn qicut_page_has_background(declarations: &[(String, String)], has_text: bool) 
             })
 }
 
+fn qicut_page_background_gradient_fill(
+    declarations: &[(String, String)],
+) -> Option<QiCutTextGradientFill> {
+    let (paints, _) = qicut_page_background_paints(declarations, false);
+    paints.into_iter().find_map(|paint| match paint {
+        QiCutOpenFilmPageBackgroundPaint::Gradient(fill) => Some(fill),
+        QiCutOpenFilmPageBackgroundPaint::Solid(_) => None,
+    })
+}
+
 fn qicut_page_background_paint_is_opaque(paint: &QiCutOpenFilmPageBackgroundPaint) -> bool {
     match paint {
         QiCutOpenFilmPageBackgroundPaint::Solid(fill) => qicut_page_color_has_opaque_alpha(fill),
@@ -5690,18 +5747,53 @@ fn qicut_page_push_background_layers(
         );
         return;
     }
+    let background_gradient_animations = animations
+        .iter()
+        .filter(|track| {
+            matches!(
+                track.property,
+                QiCutAnimatedProperty::BackgroundGradientPosition
+                    | QiCutAnimatedProperty::BackgroundGradientSize
+            )
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let element_animations = animations
+        .iter()
+        .filter(|track| {
+            !matches!(
+                track.property,
+                QiCutAnimatedProperty::BackgroundGradientPosition
+                    | QiCutAnimatedProperty::BackgroundGradientSize
+            )
+        })
+        .cloned()
+        .collect::<Vec<_>>();
     let mut layer_contents = Vec::with_capacity(paints.len());
     for paint in paints {
-        let content = match paint {
-            QiCutOpenFilmPageBackgroundPaint::Solid(fill) => QiCutLayerContent::Shape {
-                shape: QiCutShape::Rectangle,
-                fill: fill.clone(),
-            },
+        let (content, layer_animations) = match paint {
+            QiCutOpenFilmPageBackgroundPaint::Solid(fill) => (
+                QiCutLayerContent::Shape {
+                    shape: QiCutShape::Rectangle,
+                    fill: fill.clone(),
+                },
+                element_animations.clone(),
+            ),
             QiCutOpenFilmPageBackgroundPaint::Gradient(fill) => {
                 let width = visual.width_px.unwrap_or(viewport_dimensions.0).max(1);
                 let height = visual.height_px.unwrap_or(viewport_dimensions.1).max(1);
                 match qicut_page_background_gradient_svg(fill, width, height) {
-                    Ok(svg) => QiCutLayerContent::Svg { svg },
+                    Ok(svg) => {
+                        let mut layer_animations = element_animations.clone();
+                        layer_animations.extend(background_gradient_animations.iter().cloned());
+                        (
+                            QiCutLayerContent::Svg {
+                                svg,
+                                background_gradient: Some(Box::new(fill.clone())),
+                            },
+                            layer_animations,
+                        )
+                    }
                     Err(message) => {
                         qicut_push_diagnostic(
                             diagnostics,
@@ -5714,7 +5806,7 @@ fn qicut_page_push_background_layers(
                 }
             }
         };
-        layer_contents.push(content);
+        layer_contents.push((content, layer_animations));
     }
     if layer_contents.is_empty() {
         return;
@@ -5748,12 +5840,12 @@ fn qicut_page_push_background_layers(
                 fill: "#FFFFFF".to_owned(),
             },
             visual: qicut_page_background_visual(visual, Some(&shadow_effects[index])),
-            animations: animations.to_vec(),
+            animations: element_animations.clone(),
             text_animation: None,
         });
         layer_node_indexes.push((node_index, paint_slot));
     }
-    for (index, content) in layer_contents.into_iter().enumerate() {
+    for (index, (content, layer_animations)) in layer_contents.into_iter().enumerate() {
         let id_hint = if index == 0 {
             id_prefix.to_owned()
         } else {
@@ -5769,7 +5861,7 @@ fn qicut_page_push_background_layers(
             },
             content,
             visual: visual.clone(),
-            animations: animations.to_vec(),
+            animations: layer_animations,
             text_animation: None,
         });
         layer_node_indexes.push((node_index, paint_slot));
@@ -7302,6 +7394,7 @@ fn qicut_parse_css_keyframes(
     stage_height: u32,
     root_custom_properties: &[(String, String)],
     allow_stroke_trim: bool,
+    allow_background_gradient_geometry: bool,
     diagnostics: &mut Vec<QiCutDiagnostic>,
 ) -> Vec<QiCutCssKeyframes> {
     let mut parsed_keyframes = Vec::new();
@@ -7544,6 +7637,7 @@ fn qicut_parse_css_keyframes(
                     incompatible_3d_transform_keyframes,
                     filter_properties: &filter_properties,
                     allow_stroke_trim,
+                    allow_background_gradient_geometry,
                 },
                 diagnostics,
             );
@@ -7769,6 +7863,7 @@ struct QiCutCssKeyframeParseOptions<'a> {
     incompatible_3d_transform_keyframes: bool,
     filter_properties: &'a [QiCutAnimatedProperty],
     allow_stroke_trim: bool,
+    allow_background_gradient_geometry: bool,
 }
 
 fn qicut_css_filter_keyframe_property(
@@ -7963,6 +8058,7 @@ fn qicut_parse_css_keyframe_values(
         incompatible_3d_transform_keyframes,
         filter_properties,
         allow_stroke_trim,
+        allow_background_gradient_geometry,
     } = options;
     let declaration = |property: &str| {
         declarations
@@ -8094,59 +8190,67 @@ fn qicut_parse_css_keyframe_values(
             }
         }
     }
-    for (css_property, property) in [
-        (
-            "background-position",
-            QiCutAnimatedProperty::TextGradientPosition,
-        ),
-        ("background-size", QiCutAnimatedProperty::TextGradientSize),
-    ] {
-        if !keyframe_declarations
-            .iter()
-            .any(|(name, _)| name == css_property)
-        {
-            continue;
-        }
-        let Some(value) = declaration(css_property) else {
-            continue;
-        };
-        let parsed = if property == QiCutAnimatedProperty::TextGradientPosition {
-            qicut_page_parse_background_position(value)
-                .map(|(x, y)| QiCutValue::Vector2 { x, y })
-                .ok_or_else(|| {
-                    "background-position supports one or two percentages, zero values, or standard position keywords".to_owned()
-                })
-        } else {
-            let tokens = qicut_page_css_space_tokens(value);
-            if !(1..=2).contains(&tokens.len()) {
-                Err("background-size supports one or two percentage or auto dimensions".to_owned())
-            } else {
-                qicut_page_parse_background_size_component(tokens[0])
-                    .ok_or_else(|| {
-                        "background-size width must be auto or a percentage from 0.01% to 10000%".to_owned()
-                    })
-                    .and_then(|x| {
-                        let y = tokens.get(1).map_or(Some(100.0), |component| {
-                            qicut_page_parse_background_size_component(component)
-                        });
-                        y.map(|y| QiCutValue::Vector2 { x, y }).ok_or_else(|| {
-                            "background-size height must be auto or a percentage from 0.01% to 10000%".to_owned()
-                        })
-                    })
+    if allow_background_gradient_geometry {
+        for (css_property, property) in [
+            (
+                "background-position",
+                QiCutAnimatedProperty::BackgroundGradientPosition,
+            ),
+            (
+                "background-size",
+                QiCutAnimatedProperty::BackgroundGradientSize,
+            ),
+        ] {
+            if !keyframe_declarations
+                .iter()
+                .any(|(name, _)| name == css_property)
+            {
+                continue;
             }
-        };
-        match parsed {
-            Ok(value) => values.push((property, false, value)),
-            Err(message) => {
-                invalid.push(property);
-                qicut_push_diagnostic(
-                    diagnostics,
-                    "invalid_css_keyframe_value",
-                    1,
-                    format!(
-                        "@keyframes {animation_name} has an invalid {css_property} value: {message}."
-                    ),
-                );
+            let Some(value) = declaration(css_property) else {
+                continue;
+            };
+            let parsed = if property == QiCutAnimatedProperty::BackgroundGradientPosition {
+                qicut_page_parse_background_position(value)
+                    .map(|(x, y)| QiCutValue::Vector2 { x, y })
+                    .ok_or_else(|| {
+                        "background-position supports one or two percentages, zero values, or standard position keywords".to_owned()
+                    })
+            } else {
+                let tokens = qicut_page_css_space_tokens(value);
+                if !(1..=2).contains(&tokens.len()) {
+                    Err(
+                        "background-size supports one or two percentage or auto dimensions"
+                            .to_owned(),
+                    )
+                } else {
+                    qicut_page_parse_background_size_component(tokens[0])
+                        .ok_or_else(|| {
+                            "background-size width must be auto or a percentage from 0.01% to 10000%".to_owned()
+                        })
+                        .and_then(|x| {
+                            let y = tokens.get(1).map_or(Some(100.0), |component| {
+                                qicut_page_parse_background_size_component(component)
+                            });
+                            y.map(|y| QiCutValue::Vector2 { x, y }).ok_or_else(|| {
+                                "background-size height must be auto or a percentage from 0.01% to 10000%".to_owned()
+                            })
+                        })
+                }
+            };
+            match parsed {
+                Ok(value) => values.push((property, false, value)),
+                Err(message) => {
+                    invalid.push(property);
+                    qicut_push_diagnostic(
+                        diagnostics,
+                        "invalid_css_keyframe_value",
+                        1,
+                        format!(
+                            "@keyframes {animation_name} has an invalid {css_property} value: {message}."
+                        ),
+                    );
+                }
             }
         }
     }
@@ -9984,6 +10088,24 @@ fn qicut_parse_css_visual_animation_from_declarations(
         .map(|track| (track, false))
         .chain(clip_path_visual_tracks.iter().map(|track| (track, true)))
     {
+        let mut css_track = css_track.clone();
+        if matches!(
+            css_track.property,
+            QiCutAnimatedProperty::BackgroundGradientPosition
+                | QiCutAnimatedProperty::BackgroundGradientSize
+        ) {
+            let Some(property) =
+                qicut_resolve_css_gradient_animation_property(css_track.property, declarations)
+            else {
+                qicut_css_animation_warning(
+                    element,
+                    diagnostics,
+                    "animated background geometry requires a supported standalone gradient background or a supported background-clip:text gradient",
+                );
+                continue;
+            };
+            css_track.property = property;
+        }
         let is_transform_component = matches!(
             css_track.property,
             QiCutAnimatedProperty::Position
@@ -11391,6 +11513,28 @@ fn qicut_css_visual_animation_baseline(
             QiCutValue::Vector2 {
                 x: mask.width_percent,
                 y: mask.height_percent,
+            }
+        }
+        QiCutAnimatedProperty::BackgroundGradientPosition => {
+            let fill = qicut_page_background_gradient_fill(declarations);
+            QiCutValue::Vector2 {
+                x: fill
+                    .as_ref()
+                    .map_or(0.0, |gradient| gradient.position_x_percent),
+                y: fill
+                    .as_ref()
+                    .map_or(0.0, |gradient| gradient.position_y_percent),
+            }
+        }
+        QiCutAnimatedProperty::BackgroundGradientSize => {
+            let fill = qicut_page_background_gradient_fill(declarations);
+            QiCutValue::Vector2 {
+                x: fill
+                    .as_ref()
+                    .map_or(100.0, |gradient| gradient.size_width_percent),
+                y: fill
+                    .as_ref()
+                    .map_or(100.0, |gradient| gradient.size_height_percent),
             }
         }
         QiCutAnimatedProperty::TextGradientPosition => {
@@ -13761,7 +13905,10 @@ fn qicut_append_static_page_pseudo_layers(
                         layers.push(QiCutLayer {
                             id,
                             name: format!("{} ::{label} border", node.element.tag),
-                            content: QiCutLayerContent::Svg { svg },
+                            content: QiCutLayerContent::Svg {
+                                svg,
+                                background_gradient: None,
+                            },
                             visual,
                             animations: animations
                                 .into_iter()

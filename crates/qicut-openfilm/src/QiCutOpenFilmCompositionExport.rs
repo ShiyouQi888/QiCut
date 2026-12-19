@@ -4,11 +4,12 @@ use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutComposition, QiCutEffect, QiCutFontStyle,
     QiCutLayerContent, QiCutObjectFit, QiCutProject, QiCutShape, QiCutTextAlign,
     QiCutTextTransform, QiCutTextWhiteSpace, QiCutVectorSvgTrimTemplate, qicut_validate_vector_svg,
-    qicut_vector_svg_stroke_trim_dash_length,
+    qicut_vector_svg_css_background_gradient_matches, qicut_vector_svg_stroke_trim_dash_length,
 };
 
 use super::qicut_openfilm_animation_export::{
-    qicut_serialize_openfilm_svg_trim_animation, qicut_serialize_openfilm_text_gradient_animations,
+    qicut_serialize_openfilm_gradient_geometry_animations,
+    qicut_serialize_openfilm_svg_trim_animation,
 };
 use super::qicut_openfilm_export::{qicut_openfilm_append_custom_mask_css, qicut_openfilm_number};
 use super::qicut_openfilm_svg::{
@@ -55,13 +56,33 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                     | QiCutAnimatedProperty::TextGradientSize
             )
         }) {
-            let animation = qicut_serialize_openfilm_text_gradient_animations(
+            let animation = qicut_serialize_openfilm_gradient_geometry_animations(
                 &layer.animations,
                 0,
                 composition.duration_us,
             );
             animation.shorthand.is_some() && animation.diagnostics.is_empty()
-        } else if let QiCutLayerContent::Svg { svg } = &layer.content {
+        } else if let QiCutLayerContent::Svg {
+            svg,
+            background_gradient: Some(_),
+        } = &layer.content
+            && layer.animations.iter().all(|track| {
+                matches!(
+                    track.property,
+                    QiCutAnimatedProperty::BackgroundGradientPosition
+                        | QiCutAnimatedProperty::BackgroundGradientSize
+                )
+            })
+        {
+            let animation = qicut_serialize_openfilm_gradient_geometry_animations(
+                &layer.animations,
+                0,
+                composition.duration_us,
+            );
+            qicut_validate_vector_svg(svg).is_ok()
+                && animation.shorthand.is_some()
+                && animation.diagnostics.is_empty()
+        } else if let QiCutLayerContent::Svg { svg, .. } = &layer.content {
             if layer.animations.len() != 1
                 || layer.animations[0].property != QiCutAnimatedProperty::StrokeTrimPercent
             {
@@ -198,13 +219,25 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                 }
                 asset_ids.push(asset_id.clone());
             }
-            QiCutLayerContent::Svg { svg } => {
+            QiCutLayerContent::Svg { svg, .. } => {
                 qicut_validate_vector_svg(svg).ok()?;
                 if visual.fit != QiCutObjectFit::Contain
                     || visual.object_position != Default::default()
                     || !qicut_openfilm_svg_page_geometry_supported(svg)
                 {
                     return None;
+                }
+                if let QiCutLayerContent::Svg {
+                    background_gradient: Some(fill),
+                    ..
+                } = &layer.content
+                {
+                    if !qicut_openfilm_page_gradient_fill_is_supported(fill) {
+                        return None;
+                    }
+                    if !qicut_vector_svg_css_background_gradient_matches(svg, fill) {
+                        return None;
+                    }
                 }
                 if layer.animations.is_empty() {
                     continue;
@@ -257,11 +290,43 @@ pub(super) fn qicut_openfilm_static_composition_page_estimated_bytes(
             }
             QiCutLayerContent::Shape { fill, .. } => fill.len().saturating_mul(6),
             QiCutLayerContent::Asset { .. } => 512,
-            QiCutLayerContent::Svg { svg } => {
+            QiCutLayerContent::Svg {
+                svg,
+                background_gradient,
+            } => {
                 let mut bytes = qicut_openfilm_svg_prepare_page_markup(svg, 0, "")
                     .ok()?
                     .len();
-                if let Some(track) = layer.animations.first() {
+                if let Some(fill) = background_gradient {
+                    bytes = bytes.saturating_add(qicut_openfilm_page_gradient_image(fill)?.len());
+                    let tracks = layer
+                        .animations
+                        .iter()
+                        .filter(|track| {
+                            matches!(
+                                track.property,
+                                QiCutAnimatedProperty::BackgroundGradientPosition
+                                    | QiCutAnimatedProperty::BackgroundGradientSize
+                            )
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    if !tracks.is_empty() {
+                        let animation = qicut_serialize_openfilm_gradient_geometry_animations(
+                            &tracks,
+                            0,
+                            composition.duration_us,
+                        );
+                        if !animation.diagnostics.is_empty() {
+                            return None;
+                        }
+                        bytes = bytes
+                            .saturating_add(animation.shorthand.as_deref()?.len())
+                            .saturating_add(
+                                animation.keyframes.iter().map(String::len).sum::<usize>(),
+                            );
+                    }
+                } else if let Some(track) = layer.animations.first() {
                     let animation = qicut_serialize_openfilm_svg_trim_animation(
                         track,
                         0,
@@ -400,24 +465,70 @@ pub(super) fn qicut_openfilm_static_composition_page(
             qicut_openfilm_append_custom_mask_css(&mut mask_declarations, custom_mask_css);
             styles.extend(mask_declarations);
         }
-        if let QiCutLayerContent::Svg { svg } = &layer.content
-            && let Some(track) = layer.animations.first()
+        if let QiCutLayerContent::Svg {
+            svg,
+            background_gradient,
+        } = &layer.content
         {
-            let trim = QiCutVectorSvgTrimTemplate::new(svg).ok()?;
-            let dash_length = trim.shared_dash_length()?;
-            let trim_percent = trim.current_trim_percent()?;
-            let animation =
-                qicut_serialize_openfilm_svg_trim_animation(track, index, composition.duration_us);
-            if !animation.diagnostics.is_empty() {
-                return None;
+            if let Some(fill) = background_gradient {
+                styles.push(format!(
+                    "background-image:{}",
+                    qicut_openfilm_page_gradient_image(fill)?
+                ));
+                styles.push(format!(
+                    "background-size:{}% {}%",
+                    qicut_openfilm_page_number(fill.size_width_percent),
+                    qicut_openfilm_page_number(fill.size_height_percent)
+                ));
+                styles.push(format!(
+                    "background-position:{}% {}%",
+                    qicut_openfilm_page_number(fill.position_x_percent),
+                    qicut_openfilm_page_number(fill.position_y_percent)
+                ));
+                let gradient_tracks = layer
+                    .animations
+                    .iter()
+                    .filter(|track| {
+                        matches!(
+                            track.property,
+                            QiCutAnimatedProperty::BackgroundGradientPosition
+                                | QiCutAnimatedProperty::BackgroundGradientSize
+                        )
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if !gradient_tracks.is_empty() {
+                    let animation = qicut_serialize_openfilm_gradient_geometry_animations(
+                        &gradient_tracks,
+                        index,
+                        composition.duration_us,
+                    );
+                    if !animation.diagnostics.is_empty() {
+                        return None;
+                    }
+                    styles.push(format!("animation:{}", animation.shorthand.as_deref()?));
+                    animation_styles.extend(animation.keyframes);
+                }
+            } else if let Some(track) = layer.animations.first() {
+                let trim = QiCutVectorSvgTrimTemplate::new(svg).ok()?;
+                let dash_length = trim.shared_dash_length()?;
+                let trim_percent = trim.current_trim_percent()?;
+                let animation = qicut_serialize_openfilm_svg_trim_animation(
+                    track,
+                    index,
+                    composition.duration_us,
+                );
+                if !animation.diagnostics.is_empty() {
+                    return None;
+                }
+                styles.push(format!(
+                    "--fx-trim:{}",
+                    qicut_openfilm_page_number(trim_percent)
+                ));
+                styles.push(format!("animation:{}", animation.shorthand.as_deref()?));
+                animation_styles.push(qicut_openfilm_svg_trim_selector_css(index, dash_length));
+                animation_styles.extend(animation.keyframes);
             }
-            styles.push(format!(
-                "--fx-trim:{}",
-                qicut_openfilm_page_number(trim_percent)
-            ));
-            styles.push(format!("animation:{}", animation.shorthand.as_deref()?));
-            animation_styles.push(qicut_openfilm_svg_trim_selector_css(index, dash_length));
-            animation_styles.extend(animation.keyframes);
         }
         if let Some(custom_mask_css) = visual.custom_mask_css.as_ref() {
             let mut mask_declarations = Vec::new();
@@ -458,7 +569,7 @@ pub(super) fn qicut_openfilm_static_composition_page(
                     .cloned()
                     .collect::<Vec<_>>();
                 if !gradient_animation_tracks.is_empty() {
-                    let animation = qicut_serialize_openfilm_text_gradient_animations(
+                    let animation = qicut_serialize_openfilm_gradient_geometry_animations(
                         &gradient_animation_tracks,
                         index,
                         composition.duration_us,
@@ -699,11 +810,22 @@ else if(p.streak) {{ c.save(); c.translate(x,y); c.rotate(p.streak.rotation_deg*
 c.globalAlpha=1; c.filter="none"; }} }};</script>
 "#, composition.duration_us as f64 / 1_000_000.0, field.width, field.height, composition.duration_us as f64 / 1_000_000.0));
             }
-            QiCutLayerContent::Svg { svg } => {
-                let markup =
-                    qicut_openfilm_svg_prepare_page_markup(svg, index, &styles.join(";")).ok()?;
-                page.push_str(&markup);
-                page.push('\n');
+            QiCutLayerContent::Svg {
+                svg,
+                background_gradient,
+            } => {
+                if background_gradient.is_some() {
+                    page.push_str(&format!(
+                        "<div id=\"qicut-page-layer-{index:04}\" style=\"{}\"></div>\n",
+                        qicut_openfilm_page_escape_attribute(&styles.join(";"))
+                    ));
+                } else {
+                    let markup =
+                        qicut_openfilm_svg_prepare_page_markup(svg, index, &styles.join(";"))
+                            .ok()?;
+                    page.push_str(&markup);
+                    page.push('\n');
+                }
             }
             QiCutLayerContent::Composition { .. } => {
                 return None;
@@ -762,6 +884,39 @@ fn qicut_openfilm_page_gradient_fill_is_supported(
             .stops
             .windows(2)
             .all(|pair| pair[0].offset <= pair[1].offset)
+}
+
+fn qicut_openfilm_page_gradient_image(
+    gradient: &qicut_project::QiCutTextGradientFill,
+) -> Option<String> {
+    if !qicut_openfilm_page_gradient_fill_is_supported(gradient) {
+        return None;
+    }
+    let stops = gradient
+        .stops
+        .iter()
+        .map(|stop| {
+            format!(
+                "{} {}%",
+                stop.color,
+                qicut_openfilm_page_number(stop.offset * 100.0)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(match gradient.kind {
+        qicut_project::QiCutTextGradientKind::Linear => format!(
+            "linear-gradient({}deg, {stops})",
+            qicut_openfilm_page_number(gradient.angle_deg)
+        ),
+        qicut_project::QiCutTextGradientKind::Radial => {
+            let shape = match gradient.radial_shape {
+                qicut_project::QiCutTextGradientRadialShape::Circle => "circle",
+                qicut_project::QiCutTextGradientRadialShape::Ellipse => "ellipse",
+            };
+            format!("radial-gradient({shape} farthest-corner at center, {stops})")
+        }
+    })
 }
 
 fn qicut_openfilm_page_gradient_color_is_supported(color: &str) -> bool {

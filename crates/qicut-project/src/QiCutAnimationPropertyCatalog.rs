@@ -606,6 +606,34 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
             "Linear, Bezier, and Hold use the eased midpoint to switch discrete text values."
         ),
         descriptor!(
+            Property::BackgroundGradientPosition,
+            "background_gradient_position",
+            QICUT_LAYER_TARGET_ONLY,
+            "vector2",
+            "css_background_position_percent",
+            Rule::BoundedVector2 {
+                minimum: -10_000.0,
+                maximum: 10_000.0
+            },
+            r#"{"kind":"vector2","x":0,"y":0}"#,
+            "Composition SVG layer imported from a standalone CSS gradient background.",
+            "Linear and Bezier interpolate both background-position percentage axes; Hold keeps the prior value."
+        ),
+        descriptor!(
+            Property::BackgroundGradientSize,
+            "background_gradient_size",
+            QICUT_LAYER_TARGET_ONLY,
+            "vector2",
+            "css_background_size_percent",
+            Rule::PositiveBoundedVector2 {
+                minimum: 0.01,
+                maximum: 10_000.0
+            },
+            r#"{"kind":"vector2","x":100,"y":100}"#,
+            "Composition SVG layer imported from a standalone CSS gradient background.",
+            "Linear and Bezier interpolate both background-size percentage axes; Hold keeps the prior value."
+        ),
+        descriptor!(
             Property::TextGradientPosition,
             "text_gradient_position",
             QICUT_LAYER_TARGET_ONLY,

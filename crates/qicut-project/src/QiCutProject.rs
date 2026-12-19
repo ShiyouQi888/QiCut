@@ -121,7 +121,8 @@ pub use qicut_canvas_templates::{
 #[path = "QiCutSvg.rs"]
 mod qicut_svg;
 pub use qicut_svg::{
-    QiCutVectorSvgTrimTemplate, qicut_validate_vector_svg,
+    QiCutVectorSvgTrimTemplate, qicut_validate_vector_svg, qicut_vector_css_gradient_stop_color,
+    qicut_vector_svg_css_background_gradient, qicut_vector_svg_css_background_gradient_matches,
     qicut_vector_svg_stroke_trim_covers_all_strokes, qicut_vector_svg_stroke_trim_dash_length,
     qicut_vector_svg_stroke_trim_percent, qicut_vector_svg_supports_stroke_trim,
     qicut_vector_svg_with_stroke_trim,
@@ -2585,6 +2586,9 @@ pub enum QiCutLayerContent {
     /// Sanitized static SVG markup rasterized by the shared render engine.
     Svg {
         svg: String,
+        /// CSS background gradient metadata for editable geometry animation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background_gradient: Option<Box<QiCutTextGradientFill>>,
     },
 }
 
@@ -3334,6 +3338,8 @@ pub enum QiCutAnimatedProperty {
     MaskCornerRadiiPercent,
     BorderRadiusPercent,
     StrokeTrimPercent,
+    BackgroundGradientPosition,
+    BackgroundGradientSize,
     TextGradientPosition,
     TextGradientSize,
     CustomMaskCss,
@@ -5326,6 +5332,24 @@ impl QiCutProject {
                     }
                     if matches!(
                         animation.property,
+                        QiCutAnimatedProperty::BackgroundGradientPosition
+                            | QiCutAnimatedProperty::BackgroundGradientSize
+                    ) && !matches!(
+                        &layer.content,
+                        QiCutLayerContent::Svg {
+                            background_gradient: Some(_),
+                            ..
+                        }
+                    ) {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "background_gradient_animation_without_gradient",
+                            &animation_path,
+                            "Background gradient geometry keyframes require an imported gradient SVG layer.",
+                        );
+                    }
+                    if matches!(
+                        animation.property,
                         QiCutAnimatedProperty::TextGradientPosition
                             | QiCutAnimatedProperty::TextGradientSize
                     ) && !matches!(
@@ -5345,7 +5369,7 @@ impl QiCutProject {
                     if animation.property == QiCutAnimatedProperty::StrokeTrimPercent
                         && !matches!(
                             &layer.content,
-                            QiCutLayerContent::Svg { svg }
+                            QiCutLayerContent::Svg { svg, .. }
                                 if qicut_vector_svg_supports_stroke_trim(svg)
                         )
                     {
@@ -6108,13 +6132,35 @@ fn validate_layer_content(
                 );
             }
         }
-        QiCutLayerContent::Svg { svg } => {
+        QiCutLayerContent::Svg {
+            svg,
+            background_gradient,
+        } => {
             if let Err(message) = qicut_validate_vector_svg(svg) {
                 push_diagnostic(
                     diagnostics,
                     "invalid_static_svg",
                     &format!("{path}.content.svg"),
                     &message,
+                );
+            }
+            if let Some(gradient) = background_gradient.as_deref()
+                && !qicut_text_gradient_fill_is_valid(gradient)
+            {
+                push_diagnostic(
+                    diagnostics,
+                    "invalid_svg_background_gradient",
+                    &format!("{path}.content.background_gradient"),
+                    "Background gradient metadata must contain a valid bounded CSS gradient.",
+                );
+            } else if let Some(gradient) = background_gradient.as_deref()
+                && !qicut_vector_svg_css_background_gradient_matches(svg, gradient)
+            {
+                push_diagnostic(
+                    diagnostics,
+                    "stale_svg_background_gradient",
+                    &format!("{path}.content.background_gradient"),
+                    "Background gradient metadata must match the canonical SVG layer contents.",
                 );
             }
         }

@@ -4,8 +4,9 @@ use std::{fs, io::Read, path::Path, process::Stdio};
 
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 use qicut_project::{
-    QiCutAnimationTrack, QiCutRational, QiCutValue, QiCutVectorSvgTrimTemplate,
-    qicut_validate_vector_svg,
+    QiCutAnimatedProperty, QiCutAnimationTrack, QiCutRational, QiCutTextGradientFill, QiCutValue,
+    QiCutVectorSvgTrimTemplate, qicut_validate_vector_svg,
+    qicut_vector_svg_css_background_gradient,
 };
 use resvg::{tiny_skia, usvg};
 use tokio::{io::AsyncWriteExt, task::yield_now};
@@ -86,12 +87,91 @@ pub(super) async fn qicut_render_svg_trim_animation(
     ffmpeg_executable: &Path,
     output: &Path,
 ) -> Result<(u32, u32), String> {
+    let trim_template = QiCutVectorSvgTrimTemplate::new(svg)?;
+    qicut_render_svg_animation_frames(
+        svg,
+        duration_us,
+        frame_rate,
+        ffmpeg_executable,
+        output,
+        |time_us| {
+            let trim_percent = match track.sample(time_us) {
+                Some(QiCutValue::Scalar { value }) => value,
+                _ => {
+                    return Err("stroke trim keyframe track contains a non-scalar value".to_owned());
+                }
+            };
+            trim_template.with_trim_percent(trim_percent)
+        },
+    )
+    .await
+}
+
+pub(super) async fn qicut_render_svg_background_gradient_animation(
+    svg: &str,
+    fill: &QiCutTextGradientFill,
+    tracks: &[&QiCutAnimationTrack],
+    duration_us: u64,
+    frame_rate: QiCutRational,
+    ffmpeg_executable: &Path,
+    output: &Path,
+) -> Result<(u32, u32), String> {
+    let base_tree = usvg::Tree::from_str(svg, &usvg::Options::default())
+        .map_err(|error| format!("animated SVG could not be parsed: {error}"))?;
+    let width = base_tree.size().width().ceil() as u32;
+    let height = base_tree.size().height().ceil() as u32;
+    let mut current_fill = fill.clone();
+    qicut_render_svg_animation_frames(
+        svg,
+        duration_us,
+        frame_rate,
+        ffmpeg_executable,
+        output,
+        |time_us| {
+            current_fill = fill.clone();
+            for track in tracks {
+                let QiCutValue::Vector2 { x, y } = track
+                    .sample(time_us)
+                    .ok_or_else(|| "background gradient keyframe track has no value".to_owned())?
+                else {
+                    return Err("background gradient geometry keyframes must be vectors".to_owned());
+                };
+                match track.property {
+                    QiCutAnimatedProperty::BackgroundGradientPosition => {
+                        current_fill.position_x_percent = x;
+                        current_fill.position_y_percent = y;
+                    }
+                    QiCutAnimatedProperty::BackgroundGradientSize => {
+                        current_fill.size_width_percent = x;
+                        current_fill.size_height_percent = y;
+                    }
+                    _ => {
+                        return Err("unsupported background gradient animation property".to_owned());
+                    }
+                }
+            }
+            qicut_vector_svg_css_background_gradient(&current_fill, width, height)
+        },
+    )
+    .await
+}
+
+async fn qicut_render_svg_animation_frames<F>(
+    svg: &str,
+    duration_us: u64,
+    frame_rate: QiCutRational,
+    ffmpeg_executable: &Path,
+    output: &Path,
+    mut frame_svg: F,
+) -> Result<(u32, u32), String>
+where
+    F: FnMut(u64) -> Result<String, String>,
+{
     if !frame_rate.is_valid() {
-        return Err("SVG stroke trim needs a valid render frame rate".to_owned());
+        return Err("animated SVG needs a valid render frame rate".to_owned());
     }
     let base_tree = usvg::Tree::from_str(svg, &usvg::Options::default())
         .map_err(|error| format!("animated SVG could not be parsed: {error}"))?;
-    let trim_template = QiCutVectorSvgTrimTemplate::new(svg)?;
     let size = base_tree.size();
     let width = size.width().ceil() as u32;
     let height = size.height().ceil() as u32;
@@ -154,14 +234,13 @@ pub(super) async fn qicut_render_svg_trim_animation(
                 / u128::from(frame_rate.numerator),
         )
         .map_err(|_| "animated SVG frame timestamp overflowed".to_owned())?;
-        let trim_percent = match track.sample(time_us) {
-            Some(QiCutValue::Scalar { value }) => value,
-            _ => {
+        let frame_svg = match frame_svg(time_us) {
+            Ok(frame_svg) => frame_svg,
+            Err(error) => {
                 let _ = child.kill().await;
-                return Err("stroke trim keyframe track contains a non-scalar value".to_owned());
+                return Err(error);
             }
         };
-        let frame_svg = trim_template.with_trim_percent(trim_percent)?;
         let tree = usvg::Tree::from_str(&frame_svg, &usvg::Options::default())
             .map_err(|error| format!("trimmed SVG frame could not be parsed: {error}"))?;
         let mut pixmap = tiny_skia::Pixmap::new(width, height)

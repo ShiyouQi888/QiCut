@@ -19561,7 +19561,9 @@ pub(super) fn qicut_selected_clip_animation_value(
                 })
             }
             QiCutAnimatedProperty::TextGradientPosition
-            | QiCutAnimatedProperty::TextGradientSize => None,
+            | QiCutAnimatedProperty::TextGradientSize
+            | QiCutAnimatedProperty::BackgroundGradientPosition
+            | QiCutAnimatedProperty::BackgroundGradientSize => None,
             QiCutAnimatedProperty::MaskRotationDeg => Some(QiCutValue::Scalar {
                 value: clip.visual.mask.unwrap_or_default().rotation_deg,
             }),
@@ -19729,9 +19731,10 @@ pub(super) fn qicut_selected_clip_static_transform_value(
                 mask.width_percent, mask.height_percent
             ))
         }
-        QiCutAnimatedProperty::TextGradientPosition | QiCutAnimatedProperty::TextGradientSize => {
-            None
-        }
+        QiCutAnimatedProperty::TextGradientPosition
+        | QiCutAnimatedProperty::TextGradientSize
+        | QiCutAnimatedProperty::BackgroundGradientPosition
+        | QiCutAnimatedProperty::BackgroundGradientSize => None,
         QiCutAnimatedProperty::MaskRotationDeg => {
             Some(format!("{:.3}", clip.visual.mask?.rotation_deg))
         }
@@ -20710,7 +20713,9 @@ fn qicut_parse_clip_keyframe_value(
         | QiCutAnimatedProperty::MaskPosition
         | QiCutAnimatedProperty::MaskSize
         | QiCutAnimatedProperty::TextGradientPosition
-        | QiCutAnimatedProperty::TextGradientSize => {
+        | QiCutAnimatedProperty::TextGradientSize
+        | QiCutAnimatedProperty::BackgroundGradientPosition
+        | QiCutAnimatedProperty::BackgroundGradientSize => {
             let mut parts = value_text.split(',');
             let x = parse_number(parts.next().unwrap_or_default())?;
             let y = parse_number(parts.next().unwrap_or_default())?;
@@ -20748,6 +20753,20 @@ fn qicut_parse_clip_keyframe_value(
                 if !(0.01..=10_000.0).contains(&x) || !(0.01..=10_000.0).contains(&y) {
                     return Err(
                         "Text gradient size must be between 0.01 and 10000 percent".to_owned()
+                    );
+                }
+            } else if property == QiCutAnimatedProperty::BackgroundGradientPosition {
+                if !(-10_000.0..=10_000.0).contains(&x) || !(-10_000.0..=10_000.0).contains(&y) {
+                    return Err(
+                        "Background gradient position must be between -10000 and 10000 percent"
+                            .to_owned(),
+                    );
+                }
+            } else if property == QiCutAnimatedProperty::BackgroundGradientSize {
+                if !(0.01..=10_000.0).contains(&x) || !(0.01..=10_000.0).contains(&y) {
+                    return Err(
+                        "Background gradient size must be between 0.01 and 10000 percent"
+                            .to_owned(),
                     );
                 }
             } else if !(0.01..=32.0).contains(&x) || !(0.01..=32.0).contains(&y) {
@@ -26806,6 +26825,32 @@ fn qicut_composition_layer_animation_baseline(
                 y: gradient.size_height_percent,
             })
         }
+        QiCutAnimatedProperty::BackgroundGradientPosition => {
+            let qicut_project::QiCutLayerContent::Svg {
+                background_gradient: Some(gradient),
+                ..
+            } = &layer.content
+            else {
+                return None;
+            };
+            Some(QiCutValue::Vector2 {
+                x: gradient.position_x_percent,
+                y: gradient.position_y_percent,
+            })
+        }
+        QiCutAnimatedProperty::BackgroundGradientSize => {
+            let qicut_project::QiCutLayerContent::Svg {
+                background_gradient: Some(gradient),
+                ..
+            } = &layer.content
+            else {
+                return None;
+            };
+            Some(QiCutValue::Vector2 {
+                x: gradient.size_width_percent,
+                y: gradient.size_height_percent,
+            })
+        }
         QiCutAnimatedProperty::MaskRotationDeg => Some(QiCutValue::Scalar {
             value: visual.mask.unwrap_or_default().rotation_deg,
         }),
@@ -26822,7 +26867,7 @@ fn qicut_composition_layer_animation_baseline(
             value: visual.border_radius_percent.unwrap_or_default(),
         }),
         QiCutAnimatedProperty::StrokeTrimPercent => {
-            let qicut_project::QiCutLayerContent::Svg { svg } = &layer.content else {
+            let qicut_project::QiCutLayerContent::Svg { svg, .. } = &layer.content else {
                 return None;
             };
             Some(QiCutValue::Scalar {
@@ -26877,7 +26922,7 @@ fn qicut_composition_layer_static_transform_value(
         QiCutAnimatedProperty::AnchorX => Some(format!("{:.3}", visual.anchor.x_offset_px)),
         QiCutAnimatedProperty::AnchorY => Some(format!("{:.3}", visual.anchor.y_offset_px)),
         QiCutAnimatedProperty::StrokeTrimPercent => {
-            let qicut_project::QiCutLayerContent::Svg { svg } = &layer.content else {
+            let qicut_project::QiCutLayerContent::Svg { svg, .. } = &layer.content else {
                 return None;
             };
             Some(format!(
@@ -26923,6 +26968,32 @@ fn qicut_composition_layer_static_transform_value(
         QiCutAnimatedProperty::TextGradientSize => {
             let qicut_project::QiCutLayerContent::Text {
                 text_gradient_fill: Some(gradient),
+                ..
+            } = &layer.content
+            else {
+                return None;
+            };
+            Some(format!(
+                "{:.3}, {:.3}",
+                gradient.size_width_percent, gradient.size_height_percent
+            ))
+        }
+        QiCutAnimatedProperty::BackgroundGradientPosition => {
+            let qicut_project::QiCutLayerContent::Svg {
+                background_gradient: Some(gradient),
+                ..
+            } = &layer.content
+            else {
+                return None;
+            };
+            Some(format!(
+                "{:.3}, {:.3}",
+                gradient.position_x_percent, gradient.position_y_percent
+            ))
+        }
+        QiCutAnimatedProperty::BackgroundGradientSize => {
+            let qicut_project::QiCutLayerContent::Svg {
+                background_gradient: Some(gradient),
                 ..
             } = &layer.content
             else {
@@ -27054,8 +27125,13 @@ fn qicut_set_selected_composition_layer_static_transform(
     }
     let value = qicut_parse_clip_keyframe_value(property, value_text)?;
     if property == QiCutAnimatedProperty::StrokeTrimPercent {
-        let (qicut_project::QiCutLayerContent::Svg { svg }, QiCutValue::Scalar { value }) =
-            (&layer.content, value)
+        let (
+            qicut_project::QiCutLayerContent::Svg {
+                svg,
+                background_gradient,
+            },
+            QiCutValue::Scalar { value },
+        ) = (&layer.content, value)
         else {
             return Err("Stroke trim requires an SVG layer with a stroked path".to_owned());
         };
@@ -27063,7 +27139,10 @@ fn qicut_set_selected_composition_layer_static_transform(
         return qicut_apply_command(
             QiCutEditCommand::SetLayerContent {
                 layer_id,
-                content: qicut_project::QiCutLayerContent::Svg { svg },
+                content: qicut_project::QiCutLayerContent::Svg {
+                    svg,
+                    background_gradient: background_gradient.clone(),
+                },
             },
             format!("Set SVG stroke trim to {value:.3}% in composition {composition_id}"),
         );
@@ -27094,6 +27173,48 @@ fn qicut_set_selected_composition_layer_static_transform(
             gradient.size_width_percent = x;
             gradient.size_height_percent = y;
             format!("Set composition text gradient size to {x:.3}, {y:.3}%")
+        };
+        return qicut_apply_command(
+            QiCutEditCommand::SetLayerContent { layer_id, content },
+            status,
+        );
+    }
+    if matches!(
+        property,
+        QiCutAnimatedProperty::BackgroundGradientPosition
+            | QiCutAnimatedProperty::BackgroundGradientSize
+    ) {
+        let QiCutValue::Vector2 { x, y } = value else {
+            return Err("Background gradient geometry requires an x, y vector".to_owned());
+        };
+        let mut content = layer.content.clone();
+        let qicut_project::QiCutLayerContent::Svg {
+            background_gradient: Some(gradient),
+            ..
+        } = &mut content
+        else {
+            return Err(
+                "Background gradient geometry requires an imported CSS gradient layer".to_owned(),
+            );
+        };
+        let gradient = gradient.as_mut();
+        let status = if property == QiCutAnimatedProperty::BackgroundGradientPosition {
+            gradient.position_x_percent = x;
+            gradient.position_y_percent = y;
+            format!("Set composition background gradient position to {x:.3}, {y:.3}%")
+        } else {
+            gradient.size_width_percent = x;
+            gradient.size_height_percent = y;
+            format!("Set composition background gradient size to {x:.3}, {y:.3}%")
+        };
+        let svg_width = layer.visual.width_px.unwrap_or(width).max(1);
+        let svg_height = layer.visual.height_px.unwrap_or(height).max(1);
+        let svg = qicut_project::qicut_vector_svg_css_background_gradient(
+            gradient, svg_width, svg_height,
+        )?;
+        content = qicut_project::QiCutLayerContent::Svg {
+            svg,
+            background_gradient: Some(Box::new(gradient.clone())),
         };
         return qicut_apply_command(
             QiCutEditCommand::SetLayerContent { layer_id, content },
