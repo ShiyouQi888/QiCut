@@ -2,7 +2,6 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    ffi::c_void,
     ptr::{null, null_mut},
     sync::{
         Mutex, OnceLock,
@@ -14,24 +13,30 @@ use std::{
 use qicut_project::QiCutAssetKind;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+    Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute},
     Graphics::Gdi::{
-        BeginPaint, COLOR_BTNFACE, COLOR_HIGHLIGHT, COLOR_WINDOW, EndPaint, FillRect, FrameRect,
-        HBRUSH, HDC, PAINTSTRUCT, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+        BeginPaint, CreateFontIndirectW, CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS,
+        DT_SINGLELINE, DT_VCENTER, DrawFocusRect, DrawTextW, EndPaint, FillRect, FrameRect, HBRUSH,
+        HDC, HFONT, LOGFONTW, PAINTSTRUCT, SelectObject, SetBkColor, SetBkMode, SetTextColor,
+        TRANSPARENT, TextOutW,
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::{
+        Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED},
         Input::KeyboardAndMouse::{
             EnableWindow, SetFocus, VK_DOWN, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP,
         },
         WindowsAndMessaging::{
-            CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST,
-            CBS_HASSTRINGS, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
-            DefWindowProcW, DestroyWindow, GetClientRect, GetDlgItem, IDC_ARROW, LoadCursorW,
-            MoveWindow, PostMessageW, RegisterClassW, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP,
-            SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLINFO,
-            SIF_PAGE, SIF_POS, SIF_RANGE, SIF_TRACKPOS, SW_SHOW, SendMessageW, SetForegroundWindow,
-            ShowWindow, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_KEYDOWN, WM_LBUTTONDBLCLK,
-            WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SIZE, WM_VSCROLL, WNDCLASSW,
+            BS_OWNERDRAW, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE,
+            CBS_DROPDOWNLIST, CBS_HASSTRINGS, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetDlgCtrlID,
+            GetDlgItem, IDC_ARROW, LoadCursorW, MoveWindow, PostMessageW, RegisterClassW,
+            SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION,
+            SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SIF_TRACKPOS,
+            SW_SHOW, SendMessageW, SetForegroundWindow, ShowWindow, WM_CLOSE, WM_COMMAND,
+            WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+            WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+            WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SETFONT, WM_SIZE, WM_VSCROLL, WNDCLASSW,
             WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
             WS_VISIBLE, WS_VSCROLL,
         },
@@ -66,6 +71,17 @@ static QICUT_CANVAS_HISTORY_CONTEXT: OnceLock<Mutex<Option<QiCutCanvasHistorySta
 static QICUT_CANVAS_HISTORY_SESSION: AtomicUsize = AtomicUsize::new(1);
 static QICUT_CANVAS_HISTORY_THUMBNAIL_QUEUE: OnceLock<Mutex<QiCutCanvasHistoryThumbnailQueue>> =
     OnceLock::new();
+static QICUT_CANVAS_HISTORY_BRUSHES: OnceLock<QiCutCanvasHistoryBrushes> = OnceLock::new();
+static QICUT_CANVAS_HISTORY_FONT: OnceLock<isize> = OnceLock::new();
+
+struct QiCutCanvasHistoryBrushes {
+    canvas: isize,
+    panel: isize,
+    field: isize,
+    border: isize,
+    accent: isize,
+    accent_pressed: isize,
+}
 
 struct QiCutCanvasHistoryState {
     parent: isize,
@@ -172,6 +188,7 @@ pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
     }
     unsafe {
         EnableWindow(parent, 0);
+        qicut_enable_dark_title_bar(window);
         ShowWindow(window, SW_SHOW);
         SetForegroundWindow(window);
     }
@@ -193,7 +210,7 @@ fn qicut_register_window_class() -> Result<(), String> {
                 hInstance: instance,
                 hIcon: null_mut(),
                 hCursor: unsafe { LoadCursorW(null_mut(), IDC_ARROW) },
-                hbrBackground: (COLOR_BTNFACE + 1) as usize as *mut c_void,
+                hbrBackground: qicut_canvas_history_panel_brush(),
                 lpszMenuName: null(),
                 lpszClassName: QICUT_CANVAS_HISTORY_CLASS_NAME.as_ptr(),
             };
@@ -208,7 +225,7 @@ fn qicut_register_window_class() -> Result<(), String> {
                 hInstance: instance,
                 hIcon: null_mut(),
                 hCursor: unsafe { LoadCursorW(null_mut(), IDC_ARROW) },
-                hbrBackground: (COLOR_BTNFACE + 1) as usize as *mut c_void,
+                hbrBackground: qicut_canvas_history_canvas_brush(),
                 lpszMenuName: null(),
                 lpszClassName: QICUT_CANVAS_HISTORY_GRID_CLASS_NAME.as_ptr(),
             };
@@ -218,6 +235,56 @@ fn qicut_register_window_class() -> Result<(), String> {
             Ok(())
         })
         .clone()
+}
+
+fn qicut_canvas_history_brushes() -> &'static QiCutCanvasHistoryBrushes {
+    QICUT_CANVAS_HISTORY_BRUSHES.get_or_init(|| unsafe {
+        QiCutCanvasHistoryBrushes {
+            canvas: CreateSolidBrush(super::qicut_workspace_layout::QICUT_CANVAS) as isize,
+            panel: CreateSolidBrush(super::qicut_workspace_layout::QICUT_PANEL) as isize,
+            field: CreateSolidBrush(super::qicut_workspace_layout::QICUT_PANEL_ALT) as isize,
+            border: CreateSolidBrush(super::qicut_workspace_layout::QICUT_BORDER) as isize,
+            accent: CreateSolidBrush(super::qicut_workspace_layout::QICUT_ACCENT) as isize,
+            accent_pressed: CreateSolidBrush(super::qicut_workspace_layout::QICUT_ACCENT_PRESSED)
+                as isize,
+        }
+    })
+}
+
+fn qicut_canvas_history_canvas_brush() -> HBRUSH {
+    qicut_canvas_history_brushes().canvas as HBRUSH
+}
+
+fn qicut_canvas_history_panel_brush() -> HBRUSH {
+    qicut_canvas_history_brushes().panel as HBRUSH
+}
+
+fn qicut_canvas_history_field_brush() -> HBRUSH {
+    qicut_canvas_history_brushes().field as HBRUSH
+}
+
+fn qicut_canvas_history_font() -> HFONT {
+    *QICUT_CANVAS_HISTORY_FONT.get_or_init(|| {
+        let mut font = LOGFONTW {
+            lfHeight: super::qicut_workspace_layout::QICUT_WORKSPACE_FONT_HEIGHT,
+            lfWeight: 400,
+            ..LOGFONTW::default()
+        };
+        font.lfFaceName[..8].copy_from_slice(&[83, 101, 103, 111, 101, 32, 85, 73]);
+        unsafe { CreateFontIndirectW(&font) as isize }
+    }) as HFONT
+}
+
+unsafe fn qicut_enable_dark_title_bar(window: HWND) {
+    let enabled = 1i32;
+    unsafe {
+        DwmSetWindowAttribute(
+            window,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&enabled as *const i32).cast(),
+            std::mem::size_of_val(&enabled) as u32,
+        );
+    }
 }
 
 fn qicut_canvas_history_context() -> &'static Mutex<Option<QiCutCanvasHistoryState>> {
@@ -245,6 +312,46 @@ unsafe extern "system" fn qicut_canvas_history_window_proc(
             WM_SIZE => {
                 qicut_layout_controls(window);
                 0
+            }
+            WM_ERASEBKGND => {
+                let dc = wparam as HDC;
+                let mut client = RECT::default();
+                GetClientRect(window, &mut client);
+                FillRect(dc, &client, qicut_canvas_history_panel_brush());
+                1
+            }
+            WM_CTLCOLORSTATIC => {
+                let dc = wparam as HDC;
+                let control_id = GetDlgCtrlID(lparam as HWND) as u16;
+                SetTextColor(
+                    dc,
+                    if control_id == QICUT_CANVAS_HISTORY_STATUS {
+                        super::qicut_workspace_layout::QICUT_TEXT
+                    } else {
+                        super::qicut_workspace_layout::QICUT_TEXT_MUTED
+                    },
+                );
+                SetBkMode(dc, TRANSPARENT as i32);
+                qicut_canvas_history_panel_brush() as LRESULT
+            }
+            WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+                let dc = wparam as HDC;
+                SetTextColor(dc, super::qicut_workspace_layout::QICUT_TEXT);
+                SetBkColor(dc, super::qicut_workspace_layout::QICUT_PANEL_ALT);
+                qicut_canvas_history_field_brush() as LRESULT
+            }
+            WM_CTLCOLORBTN => {
+                let dc = wparam as HDC;
+                SetTextColor(dc, super::qicut_workspace_layout::QICUT_TEXT);
+                SetBkColor(dc, super::qicut_workspace_layout::QICUT_PANEL_ALT);
+                qicut_canvas_history_field_brush() as LRESULT
+            }
+            WM_DRAWITEM => {
+                if qicut_draw_action_button(lparam as *const DRAWITEMSTRUCT) {
+                    1
+                } else {
+                    DefWindowProcW(window, message, wparam, lparam)
+                }
             }
             WM_COMMAND => {
                 let control_id = (wparam & 0xffff) as u16;
@@ -313,6 +420,13 @@ unsafe extern "system" fn qicut_canvas_history_grid_window_proc(
 ) -> LRESULT {
     unsafe {
         match message {
+            WM_ERASEBKGND => {
+                let dc = wparam as HDC;
+                let mut client = RECT::default();
+                GetClientRect(window, &mut client);
+                FillRect(dc, &client, qicut_canvas_history_canvas_brush());
+                1
+            }
             WM_PAINT => {
                 qicut_paint_grid(window);
                 0
@@ -459,7 +573,7 @@ unsafe fn qicut_create_controls(window: HWND) {
                 0,
                 button_class.as_ptr(),
                 label.as_ptr(),
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
                 0,
                 0,
                 0,
@@ -474,7 +588,91 @@ unsafe fn qicut_create_controls(window: HWND) {
             qicut_set_status(window, "Windows could not create Canvas history actions");
         }
     }
+    let font = qicut_canvas_history_font();
+    if !font.is_null() {
+        for id in [
+            QICUT_CANVAS_HISTORY_SOURCE,
+            QICUT_CANVAS_HISTORY_SCOPE,
+            QICUT_CANVAS_HISTORY_FILTER,
+            QICUT_CANVAS_HISTORY_GRID,
+            QICUT_CANVAS_HISTORY_STATUS,
+            QICUT_CANVAS_HISTORY_ADD,
+            QICUT_CANVAS_HISTORY_CLOSE,
+        ] {
+            let control = unsafe { GetDlgItem(window, i32::from(id)) };
+            if !control.is_null() {
+                unsafe { SendMessageW(control, WM_SETFONT, font as WPARAM, 1) };
+            }
+        }
+    }
     unsafe { qicut_layout_controls(window) };
+}
+
+fn qicut_draw_action_button(draw_item: *const DRAWITEMSTRUCT) -> bool {
+    let Some(item) = (unsafe { draw_item.as_ref() }) else {
+        return false;
+    };
+    let id = item.CtlID as u16;
+    let primary = match id {
+        QICUT_CANVAS_HISTORY_ADD => true,
+        QICUT_CANVAS_HISTORY_CLOSE => false,
+        _ => return false,
+    };
+    let brushes = qicut_canvas_history_brushes();
+    let disabled = item.itemState & ODS_DISABLED != 0;
+    let pressed = item.itemState & ODS_SELECTED != 0;
+    let fill = if primary {
+        if pressed || disabled {
+            brushes.accent_pressed as HBRUSH
+        } else {
+            brushes.accent as HBRUSH
+        }
+    } else if pressed || disabled {
+        brushes.field as HBRUSH
+    } else {
+        brushes.panel as HBRUSH
+    };
+    let label = qicut_wide(if primary { "Add to Canvas" } else { "Close" });
+    let mut text = item.rcItem;
+    text.left += 8;
+    text.right -= 8;
+    unsafe {
+        FillRect(item.hDC, &item.rcItem, fill);
+        FrameRect(
+            item.hDC,
+            &item.rcItem,
+            if primary {
+                brushes.accent as HBRUSH
+            } else {
+                brushes.border as HBRUSH
+            },
+        );
+        SetBkMode(item.hDC, TRANSPARENT as i32);
+        SetTextColor(
+            item.hDC,
+            if disabled {
+                super::qicut_workspace_layout::QICUT_TEXT_MUTED
+            } else {
+                super::qicut_workspace_layout::QICUT_TEXT
+            },
+        );
+        DrawTextW(
+            item.hDC,
+            label.as_ptr(),
+            label.len().saturating_sub(1) as i32,
+            &mut text,
+            DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+        );
+        if item.itemState & ODS_FOCUS != 0 {
+            let mut focus = item.rcItem;
+            focus.left += 4;
+            focus.top += 3;
+            focus.right -= 4;
+            focus.bottom -= 3;
+            DrawFocusRect(item.hDC, &focus);
+        }
+    }
+    true
 }
 
 unsafe fn qicut_layout_controls(window: HWND) {
@@ -995,6 +1193,12 @@ fn qicut_run_thumbnail_worker() {
 fn qicut_paint_grid(grid: HWND) {
     let mut paint = PAINTSTRUCT::default();
     let hdc: HDC = unsafe { BeginPaint(grid, &mut paint) };
+    let font = qicut_canvas_history_font();
+    let previous_font = if font.is_null() {
+        std::ptr::null_mut()
+    } else {
+        unsafe { SelectObject(hdc, font.cast()) }
+    };
     let mut client = RECT::default();
     unsafe { GetClientRect(grid, &mut client) };
     let context = qicut_canvas_history_context().lock();
@@ -1046,23 +1250,34 @@ fn qicut_paint_grid(grid: HWND) {
                         right: card.right - 2,
                         bottom: card.top + layout.card_width - 2,
                     };
+                    let brushes = qicut_canvas_history_brushes();
                     unsafe {
-                        FillRect(hdc, &card, (COLOR_WINDOW + 1) as usize as HBRUSH);
-                        FillRect(hdc, &thumb, (COLOR_BTNFACE + 1) as usize as HBRUSH);
+                        FillRect(hdc, &card, brushes.panel as HBRUSH);
+                        FillRect(hdc, &thumb, brushes.field as HBRUSH);
                     }
                     if let Some(frame) = state.thumbnails.get(&entry_index) {
                         unsafe { super::qicut_paint::qicut_draw_frame(hdc, frame, &thumb) };
                     } else if entry.media_kind == QiCutAssetKind::Audio {
-                        qicut_draw_grid_centered_text(hdc, &thumb, "♫ AUDIO", 0x00404040);
+                        qicut_draw_grid_centered_text(
+                            hdc,
+                            &thumb,
+                            "♫ AUDIO",
+                            super::qicut_workspace_layout::QICUT_ACCENT,
+                        );
                     } else if state.thumbnail_errors.contains(&entry_index) {
                         qicut_draw_grid_centered_text(
                             hdc,
                             &thumb,
                             "Preview unavailable",
-                            0x00404040,
+                            super::qicut_workspace_layout::QICUT_TEXT_MUTED,
                         );
                     } else {
-                        qicut_draw_grid_centered_text(hdc, &thumb, "Rendering…", 0x00404040);
+                        qicut_draw_grid_centered_text(
+                            hdc,
+                            &thumb,
+                            "Rendering…",
+                            super::qicut_workspace_layout::QICUT_TEXT_MUTED,
+                        );
                     }
                     let media = match entry.media_kind {
                         QiCutAssetKind::Image => "IMAGE",
@@ -1075,14 +1290,24 @@ fn qicut_paint_grid(grid: HWND) {
                         right: card.right - 8,
                         bottom: card.top + layout.card_width + 19,
                     };
-                    qicut_draw_grid_text(hdc, &media_rect, media, 0x00606060);
+                    qicut_draw_grid_text(
+                        hdc,
+                        &media_rect,
+                        media,
+                        super::qicut_workspace_layout::QICUT_TEXT_MUTED,
+                    );
                     let label_rect = RECT {
                         left: card.left + 8,
                         top: card.top + layout.card_width + 20,
                         right: card.right - 8,
                         bottom: card.bottom - 18,
                     };
-                    qicut_draw_grid_text(hdc, &label_rect, &entry.label, 0x00181818);
+                    qicut_draw_grid_text(
+                        hdc,
+                        &label_rect,
+                        &entry.label,
+                        super::qicut_workspace_layout::QICUT_TEXT,
+                    );
                     let source = match &entry.target {
                         QiCutCanvasMadeHistoryTarget::OtherProject { project_id, .. } => {
                             format!("Other project · {project_id}")
@@ -1100,22 +1325,40 @@ fn qicut_paint_grid(grid: HWND) {
                         right: card.right - 8,
                         bottom: card.bottom - 2,
                     };
-                    qicut_draw_grid_text(hdc, &source_rect, &source, 0x00606060);
-                    if state.selected_index == Some(visible_index) {
-                        unsafe { FrameRect(hdc, &card, (COLOR_HIGHLIGHT + 1) as usize as HBRUSH) };
+                    qicut_draw_grid_text(
+                        hdc,
+                        &source_rect,
+                        &source,
+                        super::qicut_workspace_layout::QICUT_TEXT_MUTED,
+                    );
+                    unsafe {
+                        FrameRect(
+                            hdc,
+                            &card,
+                            if state.selected_index == Some(visible_index) {
+                                brushes.accent as HBRUSH
+                            } else {
+                                brushes.border as HBRUSH
+                            },
+                        );
                     }
                 }
             }
         }
     }
-    unsafe { EndPaint(grid, &paint) };
+    unsafe {
+        if !previous_font.is_null() {
+            SelectObject(hdc, previous_font);
+        }
+        EndPaint(grid, &paint);
+    }
 }
 
 fn qicut_draw_grid_message(hdc: HDC, client: &RECT, text: &str) {
     let text = qicut_wide(text);
     unsafe {
         SetBkMode(hdc, TRANSPARENT as i32);
-        SetTextColor(hdc, 0x00404040);
+        SetTextColor(hdc, super::qicut_workspace_layout::QICUT_TEXT_MUTED);
         TextOutW(
             hdc,
             client.left + 18,
