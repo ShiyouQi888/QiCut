@@ -44,7 +44,9 @@
 - 2026-12-18 Effects 标签截图 `target\QiCut-Workspace-Effects-v5.png` 显示 66 个可搜索效果目录和类别色板；Transitions 截图 `target\QiCut-Workspace-Transitions-v3.png` 显示 26 个可搜索运动预设与双剪辑提示。两页共用左侧搜索框及卡片布局，页眉 More… 保留完整命令菜单。五轨验收工程无可渲染片段，因此节目监视器为空；滚轮分页、搜索结果和实际效果/转场应用仍待桌面交互验收。
 - 2026-12-18 Audio 标签截图 `target\QiCut-Workspace-Audio-v2.png` 显示 20 个内置 CC0 音效卡片、英文/中文名称、集合、时长、搜索框及 More… 菜单入口。点击卡片预听内置音效；预听条显示播放进度并复用全局暂停/停止控件；Add 按钮复用现有音效导入与播放头放置工程事务。截图未展示活动预听条；预听、搜索、分页、插入和撤销尚未进行桌面交互验收。
 - 2026-12-19 标题目录的原生交互 smoke 验收通过：在临时空工程中切换 Titles 并点选首个 “Leader line callout” 卡片后，项目从两条轨道变为三条，生成 Overlay 片段与含 3 个原生图层的合成；时间线、卡片目录和 Program 预览同时显示。预览帧由同一原生 FFmpeg 管线成功渲染。截图 `target\QiCut-Workspace-Title-Apply-Final-v3.png`；标题文本和副标题均可见，首模板的空初始 `clip-path` 以可见终态导入，擦入动画时序仍以诊断说明为准。CLI 预览 PNG 为 1920 × 1080。此结果只验证一个模板的插入与首帧渲染，转换报告仍有 61 条说明，其他 75 个模板、细节还原、动画时序及撤销仍需逐项验收。MCP `title.template.catalog/preview/apply` 复用相同目录与转换器；`New title` 保留 Basic/Fade/Rise/Pop/Blur/Typewriter/Drop 快速入口。
-- 截图使用 QiCut-Capture-Desktop.ps1。脚本只检查空白图像，不能自动判断按钮功能或布局是否正确。
+- 2026-12-19 五轨工作区截图 `target\QiCut-Workspace-Five-Track-Visual-Review.png`：1440 × 900 原生窗口中，Media 标签、日落标题画面的节目预览、曝光 `+0.28` 的 Video 检查器和五条可见轨道同时显示。它确认了目标三栏比例、顶栏、预览区和时间线密度。项目位于 `target\qicut-five-track-review`，为独立审阅夹具；标题卡由本地 FFmpeg 渐变和文字滤镜生成，三条非主视频轨仍为空，不能代表真实素材或完整填充的时间线。之前的彩条 smoke 视频存在明显编码瑕疵；该夹具改用干净的标题素材作布局审阅。
+- 2026-12-19 修复显示级 ACEScct 1D 调色 LUT 的 FFmpeg 域映射：FFmpeg 的 `lut1d` 不会按扩展域正确扣除 `DOMAIN_MIN`，原先 `-0.25..1.5` 表会错误压暗画面；现在按渲染帧的 `0..1` 通道范围采样。CLI `preview` 使用 `Exposure +0.28` 重新输出 1920 × 1080 画面，亮度与色彩恢复正常；同一设置也出现在原生窗口截图中。其它色彩调整和曲线组合仍需逐项视觉验收。
+- 桌面截图使用 PowerShell 7 的 `QiCut-Capture-Desktop.ps1`。脚本可按序切换工作区标签、定位播放头并选中片段；现在会检查窗口正文区域的绘制内容，不再把左上角 QiCut 标志单独当成有效截图。该检查只确认窗口有实际绘制内容，不能自动判断按钮功能或布局是否正确。
 
 ## 尚未通过的项目
 

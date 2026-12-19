@@ -12,6 +12,8 @@ param(
  [ValidateRange(-1,32767)][int]$PreClickClientY = -1,
  [ValidateRange(-1,32767)][int]$ClickClientX = -1,
  [ValidateRange(-1,32767)][int]$ClickClientY = -1,
+ [ValidatePattern('^\d+,\d+$')][string[]]$AdditionalClickClientPoints = @(),
+ [ValidateRange(0,5000)][int]$ClickDelayMilliseconds = 180,
  [ValidateRange(0,20)][int]$InspectorWheelSteps = 0
 )
 $ErrorActionPreference = 'Stop'
@@ -65,10 +67,16 @@ try {
  # SW_SHOWNOACTIVATE permits painting without taking keyboard focus.
  [void][QiCutCapture]::ShowWindow($window,4)
  if ($StartupDelaySeconds -gt 0) { Start-Sleep -Seconds $StartupDelaySeconds }
+ $sendClientClick = {
+  param([int]$X,[int]$Y)
+  $clientPoint = ($Y -shl 16) -bor $X
+  [void][QiCutCapture]::SendMessage($window,0x0200,[IntPtr]::Zero,[IntPtr]$clientPoint)
+  [void][QiCutCapture]::SendMessage($window,0x0201,[IntPtr]1,[IntPtr]$clientPoint)
+  [void][QiCutCapture]::SendMessage($window,0x0202,[IntPtr]::Zero,[IntPtr]$clientPoint)
+  if ($ClickDelayMilliseconds -gt 0) { Start-Sleep -Milliseconds $ClickDelayMilliseconds }
+ }
  if ($PreClickClientX -ge 0 -and $PreClickClientY -ge 0) {
-  $prePoint = ($PreClickClientY -shl 16) -bor $PreClickClientX
-  [void][QiCutCapture]::SendMessage($window,0x0201,[IntPtr]1,[IntPtr]$prePoint)
-  [void][QiCutCapture]::SendMessage($window,0x0202,[IntPtr]0,[IntPtr]$prePoint)
+  & $sendClientClick $PreClickClientX $PreClickClientY
  }
  if ($InspectorWheelSteps -gt 0) {
   $screenPoint = (200 -shl 16) -bor ($Width - 30)
@@ -76,9 +84,11 @@ try {
   [void][QiCutCapture]::SendMessage($window,0x020A,$wheel,[IntPtr]$screenPoint)
  }
  if ($ClickClientX -ge 0 -and $ClickClientY -ge 0) {
-  $clientPoint = ($ClickClientY -shl 16) -bor $ClickClientX
-  [void][QiCutCapture]::SendMessage($window,0x0201,[IntPtr]1,[IntPtr]$clientPoint)
-  [void][QiCutCapture]::SendMessage($window,0x0202,[IntPtr]0,[IntPtr]$clientPoint)
+  & $sendClientClick $ClickClientX $ClickClientY
+ }
+ foreach ($clickPoint in $AdditionalClickClientPoints) {
+  $coordinates = $clickPoint.Split(',')
+  & $sendClientClick ([int]$coordinates[0]) ([int]$coordinates[1])
  }
  Start-Sleep -Seconds $SettleSeconds
  # Invalidate the workspace and its child controls, then paint synchronously.
@@ -94,15 +104,17 @@ try {
     if (-not [QiCutCapture]::PrintWindow($window,$dc,2)) { throw "Windows capture failed." }
    } finally { $graphics.ReleaseHdc($dc) }
   } finally { $graphics.Dispose() }
-  $content = $false
-  for ($y=10; $y -lt $Height; $y+=23) {
-   for ($x=10; $x -lt $Width; $x+=23) {
+  $workspaceContentSamples = 0
+  for ($y=60; $y -lt $Height; $y+=17) {
+   for ($x=160; $x -lt $Width; $x+=19) {
     $pixel = $bitmap.GetPixel($x,$y)
-    if (($pixel.R+$pixel.G+$pixel.B) -gt 60) { $content=$true; break }
+    if (($pixel.R+$pixel.G+$pixel.B) -gt 60) { $workspaceContentSamples++ }
    }
-   if ($content) { break }
+   if ($workspaceContentSamples -ge 32) { break }
   }
-  if (-not $content) { throw "QiCut capture is blank. No screenshot was saved." }
+  if ($workspaceContentSamples -lt 32) {
+   throw "QiCut workspace did not paint before capture. No screenshot was saved."
+  }
   $bitmap.Save($Output,[Drawing.Imaging.ImageFormat]::Png)
  } finally { $bitmap.Dispose() }
  Get-Item -LiteralPath $Output

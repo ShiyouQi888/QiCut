@@ -283,8 +283,11 @@ fn qicut_parse_single_color_grade_operation(
 }
 fn qicut_compile_color_grade_stage_lut(operation_xml: &str, title: &str) -> Result<String, String> {
     let operation = qicut_parse_single_color_grade_operation(operation_xml)?;
-    let domain_min = -0.25_f64;
-    let domain_max = 1.5_f64;
+    // FFmpeg's lut1d scales normalized input channels by the domain width but does not subtract
+    // DOMAIN_MIN. Keep this display LUT on the 0..1 range that the renderer's RGBA/GBR frames
+    // actually carry, so an extended ACEScct domain is not indexed from the wrong origin.
+    let domain_min = 0.0_f64;
+    let domain_max = 1.0_f64;
     let mut cube = format!(
         "TITLE \"{title}\"\nLUT_1D_SIZE {QICUT_ACESCCT_GRADE_LUT_SIZE}\nDOMAIN_MIN {domain_min} {domain_min} {domain_min}\nDOMAIN_MAX {domain_max} {domain_max} {domain_max}\n"
     );
