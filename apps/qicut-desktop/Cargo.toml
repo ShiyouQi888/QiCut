@@ -29,6 +29,7 @@ qicut-project.workspace = true
 qicut-project-plugins.workspace = true
 qicut-render.workspace = true
 qicut-services.workspace = true
+qicut-stock-media.workspace = true
 qicut-vision.workspace = true
 getrandom.workspace = true
 image = { workspace = true, features = ["bmp"] }

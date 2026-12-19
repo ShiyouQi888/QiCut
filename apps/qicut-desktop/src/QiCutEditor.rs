@@ -90,6 +90,7 @@ use qicut_render::{
     qicut_isolate_visual_clip_project, qicut_render_openfilm_animated_sticker,
 };
 use qicut_services::{QiCutMcpStdioStore, QiCutServiceStore, qicut_fetch_openfilm_library_file};
+use qicut_stock_media::{QiCutRemoteMediaItem, QiCutRemoteMediaType, qicut_download_remote_media};
 use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
 
 use super::qicut_audio_output::{
@@ -28763,6 +28764,208 @@ pub(super) fn qicut_spawn_community_library_media(
         qicut_finish_operation(hwnd_token as HWND, result);
     });
     Ok(())
+}
+
+pub(super) fn qicut_spawn_remote_stock_media_take(
+    hwnd: HWND,
+    service_id: String,
+    item: QiCutRemoteMediaItem,
+    query: String,
+    provider_filter: Option<String>,
+) -> Result<(), String> {
+    let (store, project, _) = qicut_operation_context()?;
+    let manifest_path = qicut_lock_state()
+        .and_then(|state| state.manifest_path.clone())
+        .ok_or_else(|| "The active QiCut project manifest is unavailable".to_owned())?;
+    let expected_revision = project.revision;
+    let stamp = qicut_timestamp();
+    let operation_id = format!("desktop_stock_take_{stamp:x}");
+    let asset_id = format!(
+        "stock_{}_{}",
+        item.provider.name().to_ascii_lowercase(),
+        stamp
+    );
+    let take = QiCutRemoteStockMediaTakeRequest {
+        expected_revision,
+        service_id,
+        selected_item: item,
+        query,
+        provider_filter,
+        asset_id,
+        operation_id,
+    };
+    qicut_mark_busy("Revalidating and importing stock media…")?;
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_take_remote_stock_media(&store, take);
+        qicut_finish_operation_for_manifest(hwnd_token as HWND, Some(&manifest_path), result);
+    });
+    Ok(())
+}
+
+struct QiCutRemoteStockMediaTakeRequest {
+    expected_revision: u64,
+    service_id: String,
+    selected_item: QiCutRemoteMediaItem,
+    query: String,
+    provider_filter: Option<String>,
+    asset_id: String,
+    operation_id: String,
+}
+
+fn qicut_take_remote_stock_media(
+    store: &QiCutProjectStore,
+    request: QiCutRemoteStockMediaTakeRequest,
+) -> Result<QiCutUiOperationResult, String> {
+    let QiCutRemoteStockMediaTakeRequest {
+        expected_revision,
+        service_id,
+        selected_item,
+        query,
+        provider_filter,
+        asset_id,
+        operation_id,
+    } = request;
+    let services = QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+    let download = qicut_download_remote_media(
+        &services,
+        &service_id,
+        selected_item.provider,
+        selected_item.media_type,
+        &selected_item.remote_id,
+        Some(&query),
+        provider_filter.as_deref(),
+    )?;
+    if download.item.remote_id != selected_item.remote_id
+        || download.item.page_url != selected_item.page_url
+    {
+        return Err("The selected stock result changed while it was being imported".to_owned());
+    }
+
+    let expected_kind = match selected_item.media_type {
+        QiCutRemoteMediaType::Photo => QiCutAssetKind::Image,
+        QiCutRemoteMediaType::Video => QiCutAssetKind::Video,
+    };
+    let content_type = download
+        .content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let extension = match (expected_kind, content_type.as_str()) {
+        (QiCutAssetKind::Image, "image/jpeg") => ".jpg",
+        (QiCutAssetKind::Image, "image/png") => ".png",
+        (QiCutAssetKind::Image, "image/webp") => ".webp",
+        (QiCutAssetKind::Image, "image/gif") => ".gif",
+        (QiCutAssetKind::Image, "image/svg+xml") => ".svg",
+        (QiCutAssetKind::Video, "video/mp4") => ".mp4",
+        (QiCutAssetKind::Video, "video/webm") => ".webm",
+        (QiCutAssetKind::Video, "video/quicktime") => ".mov",
+        _ => {
+            return Err(format!(
+                "{} returned unsupported {expected_kind:?} content type {content_type}",
+                selected_item.provider.name()
+            ));
+        }
+    };
+    let byte_limit = match expected_kind {
+        QiCutAssetKind::Image => 64 << 20,
+        QiCutAssetKind::Video => 200 << 20,
+        QiCutAssetKind::Audio => 0,
+    };
+    if download.bytes.is_empty() || download.bytes.len() > byte_limit {
+        return Err(format!(
+            "{} media must contain 1 to {byte_limit} bytes",
+            selected_item.provider.name()
+        ));
+    }
+
+    let mut temporary = tempfile::Builder::new()
+        .prefix("QiCut-Stock-")
+        .suffix(extension)
+        .tempfile()
+        .map_err(|error| error.to_string())?;
+    temporary
+        .write_all(&download.bytes)
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|error| error.to_string())?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let analysis = runtime
+        .block_on(qicut_analyze_media_import(
+            &QiCutMediaProbe::from_environment(),
+            temporary.path(),
+        ))
+        .map_err(|error| format!("Could not inspect the downloaded stock media: {error}"))?;
+    if analysis.kind != expected_kind {
+        return Err(format!(
+            "{} returned {:?}, not {:?} media",
+            selected_item.provider.name(),
+            analysis.kind,
+            expected_kind
+        ));
+    }
+    let dimensions = analysis
+        .media_info
+        .video_streams
+        .first()
+        .and_then(|stream| stream.width.zip(stream.height));
+    if expected_kind == QiCutAssetKind::Image {
+        let Some((width, height)) = dimensions else {
+            return Err("The downloaded image has no readable pixel dimensions".to_owned());
+        };
+        if width > 16_384
+            || height > 16_384
+            || u64::from(width).saturating_mul(u64::from(height)) > 100_000_000
+        {
+            return Err("The downloaded image exceeds QiCut's image dimension limits".to_owned());
+        }
+    }
+    let media_dimensions = dimensions.map(|(width, height)| QiCutAssetDimensions { width, height });
+    let media_probe = Some((&analysis.media_info).into());
+    let duration_us = analysis.duration_us;
+    let provenance = QiCutAssetProvenance {
+        source: download.item.page_url.clone(),
+        license: Some(download.license),
+        attribution: Some(download.item.attribution.clone().unwrap_or_else(|| {
+            format!(
+                "{} by {}",
+                download.item.provider.name(),
+                download.item.creator
+            )
+        })),
+        generation: None,
+    };
+    store
+        .import_media_file_with_provenance(
+            temporary.path(),
+            QiCutMediaImportRequest {
+                media_dimensions,
+                media_probe,
+                asset_id,
+                kind: analysis.kind,
+                duration_us,
+                expected_revision,
+                operation_id,
+                provenance: Some(provenance),
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    Ok(QiCutUiOperationResult {
+        status: format!(
+            "Imported {} stock media to the Media bin",
+            selected_item.provider.name()
+        ),
+        project: Some(project),
+        selected_track_id: None,
+        selected_clip_id: None,
+        playhead_us: None,
+        preview: None,
+    })
 }
 
 pub(super) fn qicut_spawn_community_page_apply(

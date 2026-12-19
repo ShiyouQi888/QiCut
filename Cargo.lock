@@ -1477,6 +1477,7 @@ dependencies = [
  "qicut-project-plugins",
  "qicut-render",
  "qicut-services",
+ "qicut-stock-media",
  "qicut-vision",
  "roxmltree 0.21.1",
  "serde",

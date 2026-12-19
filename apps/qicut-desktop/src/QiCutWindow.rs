@@ -52,6 +52,8 @@ mod qicut_shell_file_drop;
 mod qicut_source_bar;
 #[path = "QiCutStillMomentDialog.rs"]
 mod qicut_still_moment_dialog;
+#[path = "QiCutStockMediaDialog.rs"]
+mod qicut_stock_media_dialog;
 #[path = "QiCutTimeline.rs"]
 mod qicut_timeline;
 #[path = "QiCutTimelineAudioGain.rs"]
@@ -340,6 +342,7 @@ const QICUT_MENU_OPENFILM_PAGE_NEXT: u32 = 6_201;
 const QICUT_MENU_OPENFILM_PREVIEW_BASE: u32 = 7_000;
 const QICUT_MENU_OPENFILM_STOP_PREVIEW: u32 = 6_202;
 const QICUT_MENU_OPENFILM_COMMUNITY: u32 = 6_208;
+const QICUT_MENU_STOCK_MEDIA: u32 = 6_210;
 const QICUT_MENU_LOCAL_INDEX_BUILD: u32 = 6_203;
 const QICUT_MENU_LOCAL_INDEX_BROWSE: u32 = 6_204;
 const QICUT_MENU_LOCAL_INDEX_PREVIOUS: u32 = 6_205;
@@ -10290,6 +10293,21 @@ fn qicut_show_sound_library_menu(hwnd: HWND) -> Result<(), String> {
         {
             return Err("Windows could not add the community library command".to_owned());
         }
+        labels.push(qicut_wide("Search Stock Media…"));
+        if unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                QICUT_MENU_STOCK_MEDIA as usize,
+                labels
+                    .last()
+                    .ok_or_else(|| "Stock media label was not created".to_owned())?
+                    .as_ptr(),
+            )
+        } == 0
+        {
+            return Err("Windows could not add the Stock Media command".to_owned());
+        }
         labels.push(qicut_wide("Browse QiCut Saved Media…"));
         if unsafe {
             AppendMenuW(
@@ -10346,6 +10364,8 @@ fn qicut_show_sound_library_menu(hwnd: HWND) -> Result<(), String> {
         unsafe { InvalidateRect(hwnd, null(), 0) };
     } else if command == QICUT_MENU_OPENFILM_COMMUNITY {
         qicut_community_library_dialog::qicut_open(hwnd)?;
+    } else if command == QICUT_MENU_STOCK_MEDIA {
+        qicut_stock_media_dialog::qicut_open(hwnd)?;
     } else if command == QICUT_MENU_OPEN_SAVED_MEDIA {
         qicut_show_saved_media_menu(hwnd)?;
     } else if (QICUT_MENU_OPENFILM_CATEGORY_BASE..QICUT_MENU_OPENFILM_CATEGORY_BASE + 3)
