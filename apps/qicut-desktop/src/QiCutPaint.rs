@@ -11,10 +11,10 @@ use windows_sys::Win32::{
     Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateFontIndirectW, CreatePen, CreateRoundRectRgn,
         CreateSolidBrush, DIB_RGB_COLORS, DeleteObject, Ellipse, FillRect, GM_ADVANCED,
-        GetStockObject, IntersectClipRect, LOGFONTW, LineTo, MoveToEx, NULL_BRUSH, PS_DOT,
-        PS_SOLID, Polygon, RestoreDC, RoundRect, SRCCOPY, SaveDC, SelectClipRgn, SelectObject,
-        SetBkMode, SetGraphicsMode, SetTextColor, SetWindowOrgEx, SetWorldTransform, StretchDIBits,
-        TRANSPARENT, TextOutW, XFORM,
+        GetStockObject, HALFTONE, IntersectClipRect, LOGFONTW, LineTo, MoveToEx, NULL_BRUSH,
+        PS_DOT, PS_SOLID, Polygon, RestoreDC, RoundRect, SRCCOPY, SaveDC, SelectClipRgn,
+        SelectObject, SetBkMode, SetBrushOrgEx, SetGraphicsMode, SetStretchBltMode, SetTextColor,
+        SetWindowOrgEx, SetWorldTransform, StretchDIBits, TRANSPARENT, TextOutW, XFORM,
     },
 };
 
@@ -10585,6 +10585,9 @@ pub(super) unsafe fn qicut_draw_frame(
         ..BITMAPINFO::default()
     };
     unsafe {
+        let saved_dc = SaveDC(hdc);
+        SetStretchBltMode(hdc, HALFTONE);
+        SetBrushOrgEx(hdc, 0, 0, std::ptr::null_mut());
         StretchDIBits(
             hdc,
             left,
@@ -10600,6 +10603,9 @@ pub(super) unsafe fn qicut_draw_frame(
             DIB_RGB_COLORS,
             SRCCOPY,
         );
+        if saved_dc != 0 {
+            RestoreDC(hdc, saved_dc);
+        }
     }
 }
 
