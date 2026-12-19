@@ -11,10 +11,11 @@ use windows_sys::Win32::{
     Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateFontIndirectW, CreatePen, CreateRoundRectRgn,
         CreateSolidBrush, DIB_RGB_COLORS, DeleteObject, Ellipse, FillRect, GM_ADVANCED,
-        GetStockObject, HALFTONE, IntersectClipRect, LOGFONTW, LineTo, MoveToEx, NULL_BRUSH,
-        PS_DOT, PS_SOLID, Polygon, RestoreDC, RoundRect, SRCCOPY, SaveDC, SelectClipRgn,
-        SelectObject, SetBkMode, SetBrushOrgEx, SetGraphicsMode, SetStretchBltMode, SetTextColor,
-        SetWindowOrgEx, SetWorldTransform, StretchDIBits, TRANSPARENT, TextOutW, XFORM,
+        GRADIENT_FILL_RECT_H, GRADIENT_RECT, GetStockObject, GradientFill, HALFTONE,
+        IntersectClipRect, LOGFONTW, LineTo, MoveToEx, NULL_BRUSH, PS_DOT, PS_SOLID, Polygon,
+        RestoreDC, RoundRect, SRCCOPY, SaveDC, SelectClipRgn, SelectObject, SetBkMode,
+        SetBrushOrgEx, SetGraphicsMode, SetStretchBltMode, SetTextColor, SetWindowOrgEx,
+        SetWorldTransform, StretchDIBits, TRANSPARENT, TRIVERTEX, TextOutW, XFORM,
     },
 };
 
@@ -35,6 +36,9 @@ const QICUT_CAPTION_TRACK: COLORREF = 0x003C7468;
 const QICUT_CLIP_IMAGE: COLORREF = 0x00705229;
 const QICUT_CLIP_COMPOSITION: COLORREF = 0x006B4A83;
 const QICUT_CLIP_DISABLED: COLORREF = 0x003B3936;
+const QICUT_TIMELINE_MEDIA_CLIP_COLORS: [COLORREF; 6] = [
+    0x003B4FBB, 0x006B348B, 0x007526A2, 0x00723D32, 0x003D52C5, 0x005C7627,
+];
 const QICUT_SAVED_STATUS: COLORREF = 0x00A5D42D;
 
 const QICUT_PANEL_EDGE: COLORREF = QICUT_BORDER;
@@ -9371,7 +9375,7 @@ unsafe fn qicut_draw_track_row(
                     .timeline_marquee
                     .as_ref()
                     .is_some_and(|marquee| marquee.hit_clip_ids.contains(&clip.id));
-            let color = qicut_timeline_clip_color(track, clip, state, selected);
+            let color = qicut_timeline_clip_color(track, clip, state);
             let clip_left = clip_x.max(content_left);
             let clip_right = clip_right.max(clip_x + 8).min(content_right);
             let clip_rect = RECT {
@@ -10025,26 +10029,23 @@ fn qicut_timeline_clip_color(
     track: &QiCutTrack,
     clip: &QiCutClip,
     state: &QiCutDesktopState,
-    selected: bool,
 ) -> COLORREF {
-    if selected {
-        return QICUT_CLIP_SELECTED;
-    }
     if !track.enabled || !clip.enabled {
         return QICUT_CLIP_DISABLED;
     }
     match &clip.source {
         QiCutClipSource::Composition { .. } => QICUT_CLIP_COMPOSITION,
         QiCutClipSource::Asset { asset_id } => {
-            let asset_kind = state
+            let asset = state
                 .project
                 .as_ref()
-                .and_then(|project| project.assets.iter().find(|asset| asset.id == *asset_id))
-                .map(|asset| asset.kind);
-            match asset_kind {
+                .and_then(|project| project.assets.iter().find(|asset| asset.id == *asset_id));
+            match asset.map(|asset| asset.kind) {
                 Some(QiCutAssetKind::Audio) => QICUT_AUDIO_TRACK,
-                Some(QiCutAssetKind::Image) => QICUT_CLIP_IMAGE,
-                Some(QiCutAssetKind::Video) => QICUT_VIDEO_TRACK,
+                Some(QiCutAssetKind::Image | QiCutAssetKind::Video) => asset
+                    .map_or(QICUT_CLIP_IMAGE, |asset| {
+                        qicut_timeline_media_clip_color(&asset.id)
+                    }),
                 None => match track.kind {
                     QiCutTrackKind::Video => QICUT_VIDEO_TRACK,
                     QiCutTrackKind::Audio => QICUT_AUDIO_TRACK,
@@ -10054,6 +10055,13 @@ fn qicut_timeline_clip_color(
             }
         }
     }
+}
+
+fn qicut_timeline_media_clip_color(asset_id: &str) -> COLORREF {
+    let hash = asset_id.bytes().fold(0xcbf29ce484222325_u64, |hash, byte| {
+        (hash ^ u64::from(byte.to_ascii_lowercase())).wrapping_mul(0x100000001b3)
+    });
+    QICUT_TIMELINE_MEDIA_CLIP_COLORS[hash as usize % QICUT_TIMELINE_MEDIA_CLIP_COLORS.len()]
 }
 
 fn qicut_timeline_clip_label(clip: &QiCutClip, state: &QiCutDesktopState) -> String {
@@ -11267,7 +11275,7 @@ unsafe fn qicut_fill_round_rect(
     }
 }
 
-/// Paint a subtle vertical shade while preserving the track's identifying hue.
+/// Paint a subtle left-to-right media strip gradient while preserving its identifying hue.
 unsafe fn qicut_fill_clip_gradient(
     hdc: windows_sys::Win32::Graphics::Gdi::HDC,
     rect: RECT,
@@ -11275,6 +11283,36 @@ unsafe fn qicut_fill_clip_gradient(
 ) {
     let height = rect.bottom - rect.top;
     if height <= 0 || rect.right <= rect.left {
+        return;
+    }
+    let brighter = qicut_timeline_clip_gradient_end_color(color);
+    let vertex = |x, y, color: COLORREF| TRIVERTEX {
+        x,
+        y,
+        Red: ((color & 0xff) as u16) << 8,
+        Green: (((color >> 8) & 0xff) as u16) << 8,
+        Blue: (((color >> 16) & 0xff) as u16) << 8,
+        Alpha: 0,
+    };
+    let vertices = [
+        vertex(rect.left, rect.top, color),
+        vertex(rect.right, rect.bottom, brighter),
+    ];
+    let gradient = GRADIENT_RECT {
+        UpperLeft: 0,
+        LowerRight: 1,
+    };
+    if unsafe {
+        GradientFill(
+            hdc,
+            vertices.as_ptr(),
+            vertices.len() as u32,
+            (&gradient as *const GRADIENT_RECT).cast::<c_void>(),
+            1,
+            GRADIENT_FILL_RECT_H,
+        )
+    } != 0
+    {
         return;
     }
     for band in 0..8 {
@@ -11338,6 +11376,17 @@ fn qicut_timeline_clip_edge_color(color: COLORREF) -> COLORREF {
         (channel + ((255 - channel) * 22 / 100)) << shift
     };
     lighten(0) | lighten(8) | lighten(16)
+}
+
+fn qicut_timeline_clip_gradient_end_color(color: COLORREF) -> COLORREF {
+    let red = color & 0xff;
+    let green = (color >> 8) & 0xff;
+    let blue = (color >> 16) & 0xff;
+    if green > red && green > blue {
+        return qicut_timeline_clip_edge_color(color);
+    }
+    let mix_purple = |channel: u32, purple_channel: u32| (channel * 38 + purple_channel * 62) / 100;
+    mix_purple(red, 128) | (mix_purple(green, 44) << 8) | (mix_purple(blue, 142) << 16)
 }
 
 unsafe fn qicut_fill_rect(
