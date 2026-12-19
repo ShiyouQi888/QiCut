@@ -15,34 +15,62 @@ pub(super) fn qicut_expand_page_font_shorthand(
         if property == "font" {
             let tokens = super::qicut_css_whitespace_tokens(&value);
             let size_index = tokens.iter().position(|token| {
-                let size = token.split('/').next().unwrap_or_default();
-                size.ends_with("px")
-                    || size.ends_with("pt")
-                    || size.ends_with("em")
-                    || size.ends_with("rem")
+                let (size, _) = qicut_page_font_shorthand_size_parts(token);
+                [
+                    "px", "pt", "pc", "em", "rem", "vw", "vh", "vmin", "vmax", "in", "cm", "mm",
+                    "%",
+                ]
+                .iter()
+                .any(|suffix| size.ends_with(suffix))
+                    || size
+                        .get(..5)
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("calc("))
             });
             if let Some(index) = size_index {
                 let mut family_index = index + 1;
-                let mut parts = tokens[index].splitn(2, '/');
-                let size = parts.next().unwrap_or_default();
-                if family_index < tokens.len() && tokens[family_index].starts_with('/') {
+                let (size, inline_line_height) =
+                    qicut_page_font_shorthand_size_parts(tokens[index]);
+                let mut line_height = inline_line_height.filter(|height| !height.is_empty());
+                if inline_line_height.is_some() && line_height.is_none() {
+                    line_height = tokens.get(family_index).copied();
                     family_index += 1;
+                } else if line_height.is_none()
+                    && tokens
+                        .get(family_index)
+                        .is_some_and(|token| token.starts_with('/'))
+                {
+                    let slash_token = tokens[family_index];
+                    family_index += 1;
+                    line_height = slash_token
+                        .strip_prefix('/')
+                        .filter(|height| !height.is_empty())
+                        .or_else(|| tokens.get(family_index).copied());
+                    if slash_token == "/" {
+                        family_index += 1;
+                    }
                 }
                 if family_index < tokens.len() {
-                    expanded.push(("font-style".to_owned(), "normal".to_owned()));
-                    expanded.push(("font-weight".to_owned(), "400".to_owned()));
+                    let mut supported_prefix = true;
+                    let mut attributes = Vec::new();
                     for token in &tokens[..index] {
                         if super::qicut_parse_page_font_weight(token).is_some() {
-                            expanded.push(("font-weight".to_owned(), (*token).to_owned()));
-                        } else if matches!(*token, "italic" | "oblique") {
-                            expanded.push(("font-style".to_owned(), (*token).to_owned()));
+                            attributes.push(("font-weight".to_owned(), (*token).to_owned()));
+                        } else if super::qicut_parse_page_font_style(token).is_some() {
+                            attributes.push(("font-style".to_owned(), (*token).to_owned()));
+                        } else {
+                            supported_prefix = false;
+                            break;
                         }
                     }
+                    if !supported_prefix {
+                        expanded.push((property, value));
+                        continue;
+                    }
+                    expanded.push(("font-style".to_owned(), "normal".to_owned()));
+                    expanded.push(("font-weight".to_owned(), "400".to_owned()));
+                    expanded.extend(attributes);
                     expanded.push(("font-size".to_owned(), size.to_owned()));
-                    let line_height = parts
-                        .next()
-                        .or_else(|| tokens.get(index + 1).and_then(|v| v.strip_prefix('/')));
-                    if let Some(height) = line_height.filter(|h| !h.is_empty()) {
+                    if let Some(height) = line_height {
                         expanded.push(("line-height".to_owned(), height.to_owned()));
                     }
                     expanded.push(("font-family".to_owned(), tokens[family_index..].join(" ")));
@@ -53,6 +81,32 @@ pub(super) fn qicut_expand_page_font_shorthand(
         expanded.push((property, value));
     }
     expanded
+}
+
+fn qicut_page_font_shorthand_size_parts(value: &str) -> (&str, Option<&str>) {
+    let mut depth = 0_u32;
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, byte) in value.bytes().enumerate() {
+        if let Some(quote_byte) = quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == quote_byte {
+                quote = None;
+            }
+            continue;
+        }
+        match byte {
+            b'\'' | b'"' => quote = Some(byte),
+            b'(' => depth = depth.saturating_add(1),
+            b')' => depth = depth.saturating_sub(1),
+            b'/' if depth == 0 => return (&value[..index], Some(&value[index + 1..])),
+            _ => {}
+        }
+    }
+    (value, None)
 }
 
 /// Resolve CSS font-size against the parent size and the selected fixed canvas.
@@ -67,7 +121,16 @@ pub(super) fn qicut_page_parse_font_size(
             .ok()
             .filter(|number| *number >= 0.0)
     };
-    let size_px = if let Some(raw) = value.strip_suffix("px") {
+    let size_px = if value.starts_with("calc(") && value.ends_with(')') {
+        let percentage_reference_px = parent_font_size_px.round().clamp(0.0, 16_384.0) as u32;
+        super::qicut_openfilm_page_box::qicut_page_css_length(
+            &value,
+            percentage_reference_px,
+            viewport_dimensions,
+            parent_font_size_px,
+        )
+        .ok()?
+    } else if let Some(raw) = value.strip_suffix("px") {
         parse_number(raw)?
     } else if let Some(raw) = value.strip_suffix("rem") {
         parse_number(raw)? * 16.0

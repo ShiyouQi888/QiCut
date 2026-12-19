@@ -12099,6 +12099,7 @@ fn qicut_css_page_node_styles(
         declarations.extend(qicut_css_page_node_local_declarations(
             node_index, nodes, rules,
         ));
+        qicut_resolve_css_custom_properties(&mut declarations);
         declarations = qicut_expand_page_font_shorthand(declarations);
         qicut_resolve_css_custom_properties(&mut declarations);
         styles.push(declarations);
