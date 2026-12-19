@@ -9,12 +9,12 @@ use qicut_project::{
 use windows_sys::Win32::{
     Foundation::{COLORREF, POINT, RECT},
     Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateFontIndirectW, CreatePen, CreateSolidBrush,
-        DIB_RGB_COLORS, DeleteObject, Ellipse, FillRect, GM_ADVANCED, GetStockObject,
-        IntersectClipRect, LOGFONTW, LineTo, MoveToEx, NULL_BRUSH, PS_DOT, PS_SOLID, Polygon,
-        RestoreDC, RoundRect, SRCCOPY, SaveDC, SelectObject, SetBkMode, SetGraphicsMode,
-        SetTextColor, SetWindowOrgEx, SetWorldTransform, StretchDIBits, TRANSPARENT, TextOutW,
-        XFORM,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateFontIndirectW, CreatePen, CreateRoundRectRgn,
+        CreateSolidBrush, DIB_RGB_COLORS, DeleteObject, Ellipse, FillRect, GM_ADVANCED,
+        GetStockObject, IntersectClipRect, LOGFONTW, LineTo, MoveToEx, NULL_BRUSH, PS_DOT,
+        PS_SOLID, Polygon, RestoreDC, RoundRect, SRCCOPY, SaveDC, SelectClipRgn, SelectObject,
+        SetBkMode, SetGraphicsMode, SetTextColor, SetWindowOrgEx, SetWorldTransform, StretchDIBits,
+        TRANSPARENT, TextOutW, XFORM,
     },
 };
 
@@ -9344,7 +9344,28 @@ unsafe fn qicut_draw_track_row(
                 right: clip_right,
                 bottom: layout.y + base_height_px - 4,
             };
-            if selected || clip_right - clip_left < 16 {
+            let clip_height = (clip_rect.bottom - clip_rect.top).max(0);
+            let clip_radius = ((clip_right - clip_left).min(clip_height) / 4).clamp(0, 9);
+            let mut clip_saved_dc = SaveDC(hdc);
+            let clip_region = CreateRoundRectRgn(
+                clip_rect.left,
+                clip_rect.top,
+                clip_rect.right,
+                clip_rect.bottom,
+                clip_radius * 2,
+                clip_radius * 2,
+            );
+            let clip_is_rounded = clip_saved_dc != 0
+                && !clip_region.is_null()
+                && SelectClipRgn(hdc, clip_region) != 0;
+            if !clip_is_rounded && clip_saved_dc != 0 {
+                RestoreDC(hdc, clip_saved_dc);
+                clip_saved_dc = 0;
+            }
+            if !clip_region.is_null() {
+                DeleteObject(clip_region.cast());
+            }
+            if clip_right - clip_left < 16 || clip_height < 10 {
                 qicut_fill_rect(hdc, clip_rect, color);
             } else {
                 qicut_fill_clip_gradient(hdc, clip_rect, color);
@@ -9605,6 +9626,19 @@ unsafe fn qicut_draw_track_row(
                 };
                 qicut_draw_text(hdc, clip_x + 7, label_y, &label, QICUT_TEXT);
             }
+            qicut_draw_timeline_card_border(
+                hdc,
+                clip_rect,
+                if selected {
+                    QICUT_TEXT
+                } else {
+                    qicut_timeline_clip_edge_color(color)
+                },
+                clip_radius,
+            );
+            if clip_saved_dc != 0 {
+                RestoreDC(hdc, clip_saved_dc);
+            }
         }
         if !motion_lanes.is_empty() && base_height_px + 4 < layout.height_px {
             let lane_top = layout.y + base_height_px + 4;
@@ -9758,16 +9792,33 @@ unsafe fn qicut_draw_track_row(
             } else {
                 QICUT_CAPTION
             };
-            qicut_fill_rect(
-                hdc,
-                RECT {
-                    left: cue_left.max(content_left),
-                    top: layout.y + 4,
-                    right: cue_right.max(cue_left + 10).min(content_right),
-                    bottom: layout.y + layout.height_px - 4,
-                },
-                cue_color,
+            let cue_rect = RECT {
+                left: cue_left.max(content_left),
+                top: layout.y + 4,
+                right: cue_right.max(cue_left + 10).min(content_right),
+                bottom: layout.y + layout.height_px - 4,
+            };
+            let cue_height = (cue_rect.bottom - cue_rect.top).max(0);
+            let cue_radius = ((cue_rect.right - cue_rect.left).min(cue_height) / 4).clamp(0, 6);
+            let mut cue_saved_dc = SaveDC(hdc);
+            let cue_region = CreateRoundRectRgn(
+                cue_rect.left,
+                cue_rect.top,
+                cue_rect.right,
+                cue_rect.bottom,
+                cue_radius * 2,
+                cue_radius * 2,
             );
+            let cue_is_rounded =
+                cue_saved_dc != 0 && !cue_region.is_null() && SelectClipRgn(hdc, cue_region) != 0;
+            if !cue_is_rounded && cue_saved_dc != 0 {
+                RestoreDC(hdc, cue_saved_dc);
+                cue_saved_dc = 0;
+            }
+            if !cue_region.is_null() {
+                DeleteObject(cue_region.cast());
+            }
+            qicut_fill_clip_gradient(hdc, cue_rect, cue_color);
             if selected {
                 for handle_x in [cue_left.max(content_left), cue_right.min(content_right) - 2] {
                     qicut_fill_rect(
@@ -9792,6 +9843,19 @@ unsafe fn qicut_draw_track_row(
                     &label,
                     QICUT_TEXT,
                 );
+            }
+            qicut_draw_timeline_card_border(
+                hdc,
+                cue_rect,
+                if selected {
+                    QICUT_TEXT
+                } else {
+                    qicut_timeline_clip_edge_color(cue_color)
+                },
+                cue_radius,
+            );
+            if cue_saved_dc != 0 {
+                RestoreDC(hdc, cue_saved_dc);
             }
         }
     }
@@ -11110,6 +11174,45 @@ unsafe fn qicut_fill_clip_gradient(
             );
         }
     }
+}
+
+unsafe fn qicut_draw_timeline_card_border(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    rect: RECT,
+    color: COLORREF,
+    radius: i32,
+) {
+    if rect.right <= rect.left + 2 || rect.bottom <= rect.top + 2 {
+        return;
+    }
+    let pen = unsafe { CreatePen(PS_SOLID, 1, color) };
+    if pen.is_null() {
+        return;
+    }
+    unsafe {
+        let old_pen = SelectObject(hdc, pen.cast());
+        let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        RoundRect(
+            hdc,
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            radius * 2,
+            radius * 2,
+        );
+        SelectObject(hdc, old_brush);
+        SelectObject(hdc, old_pen);
+        DeleteObject(pen.cast());
+    }
+}
+
+fn qicut_timeline_clip_edge_color(color: COLORREF) -> COLORREF {
+    let lighten = |shift: u32| {
+        let channel = (color >> shift) & 0xff;
+        (channel + ((255 - channel) * 22 / 100)) << shift
+    };
+    lighten(0) | lighten(8) | lighten(16)
 }
 
 unsafe fn qicut_fill_rect(
