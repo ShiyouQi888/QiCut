@@ -1674,6 +1674,13 @@ impl QiCutOpenFilmImporter {
             line,
         );
         let css_node_styles = qicut_css_page_node_styles(&page.nodes, &css_rules);
+        qicut_openfilm_motion::qicut_apply_credits_roll_motion(
+            &page.script_text,
+            &mut page.nodes,
+            &css_node_styles,
+            (page_width, page_height),
+            page_duration_us,
+        );
         let page_root_custom_properties: Vec<(String, String)> = page
             .nodes
             .iter()
@@ -1850,10 +1857,44 @@ impl QiCutOpenFilmImporter {
                     continue;
                 }
             };
+            if let Err(message) = qicut_page_apply_ancestor_static_transforms(
+                node_index,
+                &page.nodes,
+                &css_node_styles,
+                (page_width, page_height),
+                &mut layer_visual,
+            ) {
+                qicut_push_diagnostic(
+                    &mut page.diagnostics,
+                    "nested_page_effects_not_imported",
+                    element.line,
+                    format!(
+                        "Ancestor transform could not be represented natively: {message} ({})",
+                        qicut_page_layout_node_context(node_index, &page.nodes, &css_node_styles,)
+                    ),
+                );
+                continue;
+            }
+            let ancestor_group_effects_approximated = qicut_page_has_unsupported_ancestor_effects(
+                node_index,
+                &page.nodes,
+                &css_node_styles,
+                true,
+                false,
+            )
+                && !qicut_page_has_unsupported_ancestor_effects(
+                    node_index,
+                    &page.nodes,
+                    &css_node_styles,
+                    true,
+                    true,
+                );
             if qicut_page_has_unsupported_ancestor_effects(
                 node_index,
                 &page.nodes,
                 &css_node_styles,
+                true,
+                true,
             ) {
                 qicut_push_diagnostic(
                     &mut page.diagnostics,
@@ -1862,6 +1903,19 @@ impl QiCutOpenFilmImporter {
                     "This page layer is inside an offset, transformed, composited, or nested CSS stacking-context ancestor; its layout needs a native rewrite.",
                 );
                 continue;
+            }
+            if ancestor_group_effects_approximated
+                && !page
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.code == "page_ancestor_effect_approximated")
+            {
+                qicut_push_diagnostic(
+                    &mut page.diagnostics,
+                    "page_ancestor_effect_approximated",
+                    element.line,
+                    "An ancestor CSS filter or mask is omitted because native layers do not yet support group-level effects; apply only with explicit partial-conversion consent.",
+                );
             }
             layer_visual.x_px += node.translate_x_px;
             layer_visual.y_px += node.translate_y_px;
@@ -3867,6 +3921,8 @@ fn qicut_page_has_unsupported_ancestor_effects(
     node_index: usize,
     nodes: &[QiCutOpenFilmNode],
     css_node_styles: &[Vec<(String, String)>],
+    static_transforms_applied: bool,
+    approximate_group_effects: bool,
 ) -> bool {
     let mut parent = nodes.get(node_index).and_then(|node| node.parent);
     while let Some(index) = parent {
@@ -3926,6 +3982,19 @@ fn qicut_page_has_unsupported_ancestor_effects(
         ]
         .into_iter()
         .any(|(property, default)| {
+            if static_transforms_applied
+                && matches!(property, "transform" | "translate" | "scale" | "rotate")
+            {
+                return false;
+            }
+            if approximate_group_effects
+                && matches!(
+                    property,
+                    "filter" | "mask" | "mask-image" | "-webkit-mask" | "-webkit-mask-image"
+                )
+            {
+                return false;
+            }
             qicut_page_css_value(declarations, property)
                 .is_some_and(|value| qicut_page_ancestor_effect_is_active(property, default, value))
         });
@@ -3935,6 +4004,97 @@ fn qicut_page_has_unsupported_ancestor_effects(
         parent = node.parent;
     }
     false
+}
+
+fn qicut_page_apply_ancestor_static_transforms(
+    node_index: usize,
+    nodes: &[QiCutOpenFilmNode],
+    css_node_styles: &[Vec<(String, String)>],
+    viewport: (u32, u32),
+    visual: &mut QiCutLayerVisual,
+) -> Result<(), String> {
+    let mut parent = nodes.get(node_index).and_then(|node| node.parent);
+    let mut depth = 0_usize;
+    while let Some(index) = parent {
+        depth += 1;
+        if depth > 64 {
+            return Err("ancestor depth exceeds 64 elements".to_owned());
+        }
+        let node = nodes
+            .get(index)
+            .ok_or_else(|| "ancestor element is missing".to_owned())?;
+        let declarations = css_node_styles
+            .get(index)
+            .ok_or_else(|| "ancestor styles are missing".to_owned())?;
+        let has_transform = ["transform", "translate", "rotate", "scale"]
+            .into_iter()
+            .any(|property| {
+                qicut_page_css_value(declarations, property)
+                    .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"))
+            });
+        if has_transform {
+            let (ancestor_x, ancestor_y, ancestor_width, ancestor_height) =
+                qicut_page_resolve_layout_box(index, nodes, css_node_styles, viewport, None)
+                    .ok_or_else(|| "ancestor transform box could not be resolved".to_owned())?;
+            let transform = qicut_parse_static_css_transform(
+                declarations,
+                viewport,
+                (ancestor_width, ancestor_height),
+            )
+            .map_err(|(_, message)| message)?;
+            if (transform.scale_x - transform.scale_y).abs() > 0.000_001 {
+                return Err("non-uniform ancestor scale is not representable".to_owned());
+            }
+            if visual.transform_3d.translate_z_px.abs() > f64::EPSILON
+                || visual.transform_3d.rotate_x_deg.abs() > f64::EPSILON
+                || visual.transform_3d.rotate_y_deg.abs() > f64::EPSILON
+            {
+                return Err("a 3D child transform cannot be combined with a 2D ancestor".to_owned());
+            }
+            let origin = qicut_parse_css_transform_origin(
+                qicut_page_css_value(declarations, "transform-origin").unwrap_or("50% 50%"),
+                (ancestor_width, ancestor_height),
+                viewport,
+            )?;
+            let width = visual.width_px.unwrap_or(viewport.0);
+            let height = visual.height_px.unwrap_or(viewport.1);
+            let center_x = visual.x_px + f64::from(width) / 2.0;
+            let center_y = visual.y_px + f64::from(height) / 2.0;
+            let origin_x = ancestor_x + origin.0;
+            let origin_y = ancestor_y + origin.1;
+            let delta_x = center_x - origin_x;
+            let delta_y = center_y - origin_y;
+            let scale = transform.scale_x;
+            let radians = transform.rotation_deg.to_radians();
+            let (sin, cos) = radians.sin_cos();
+            let transformed_center_x =
+                origin_x + transform.translate_x_px + scale * (cos * delta_x - sin * delta_y);
+            let transformed_center_y =
+                origin_y + transform.translate_y_px + scale * (sin * delta_x + cos * delta_y);
+            let transformed_width = (f64::from(width) * scale).round();
+            let transformed_height = (f64::from(height) * scale).round();
+            if !transformed_center_x.is_finite()
+                || !transformed_center_y.is_finite()
+                || transformed_center_x.abs() > 65_536.0
+                || transformed_center_y.abs() > 65_536.0
+                || !(1.0..=16_384.0).contains(&transformed_width)
+                || !(1.0..=16_384.0).contains(&transformed_height)
+            {
+                return Err("ancestor transform exceeds native geometry bounds".to_owned());
+            }
+            let transformed_width = transformed_width as u32;
+            let transformed_height = transformed_height as u32;
+            visual.x_px = transformed_center_x - f64::from(transformed_width) / 2.0;
+            visual.y_px = transformed_center_y - f64::from(transformed_height) / 2.0;
+            visual.width_px = Some(transformed_width);
+            visual.height_px = Some(transformed_height);
+            visual.rotation_deg += transform.rotation_deg;
+            visual.anchor.x_offset_px *= scale;
+            visual.anchor.y_offset_px *= scale;
+        }
+        parent = node.parent;
+    }
+    Ok(())
 }
 
 fn qicut_page_layout_node_context(
@@ -4419,10 +4579,7 @@ fn qicut_parse_page_layer_visual(
         stage_dimensions,
     } = layout;
     let position = qicut_page_css_value(declarations, "position");
-    let (x_px, y_px, mut width_px, mut height_px) = if let Some(flex_item_box) = flex_item_box
-        && position.is_none_or(|value| {
-            matches!(value.to_ascii_lowercase().as_str(), "static" | "relative")
-        }) {
+    let (x_px, y_px, mut width_px, mut height_px) = if let Some(flex_item_box) = flex_item_box {
         flex_item_box
     } else if position
         .is_some_and(|value| matches!(value.to_ascii_lowercase().as_str(), "absolute" | "fixed"))
@@ -11961,7 +12118,13 @@ fn qicut_append_static_page_pseudo_layers(
                 );
                 return;
             }
-            if qicut_page_has_unsupported_ancestor_effects(node_index, nodes, node_styles) {
+            if qicut_page_has_unsupported_ancestor_effects(
+                node_index,
+                nodes,
+                node_styles,
+                false,
+                false,
+            ) {
                 qicut_css_warning(
                     diagnostics,
                     &node.element,

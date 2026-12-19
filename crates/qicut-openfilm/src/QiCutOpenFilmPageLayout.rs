@@ -329,6 +329,91 @@ pub(super) fn qicut_page_resolve_layout_box(
     qicut_page_resolve_layout_box_at_depth(index, nodes, styles, viewport, text, 0)
 }
 
+/// Resolve the CSS static horizontal position when an absolute decorative sibling follows only
+/// positioned siblings inside a positioned block container.
+pub(super) fn qicut_page_auto_left_static_position(
+    index: usize,
+    nodes: &[QiCutOpenFilmNode],
+    styles: &[Vec<(String, String)>],
+    viewport: (u32, u32),
+    depth: usize,
+) -> Option<f64> {
+    if depth > 64 {
+        return None;
+    }
+    let node = nodes.get(index)?;
+    let style = styles.get(index)?;
+    if !qicut_page_css_value(style, "position").is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "absolute" | "fixed"
+        )
+    }) || qicut_page_position_value(style, "left")
+        .is_some_and(|value| !value.eq_ignore_ascii_case("auto"))
+        || qicut_page_position_value(style, "right")
+            .is_some_and(|value| !value.eq_ignore_ascii_case("auto"))
+        || qicut_page_position_value(style, "top")
+            .is_none_or(|value| value.eq_ignore_ascii_case("auto"))
+        || qicut_page_css_value(style, "width").is_none()
+        || qicut_page_css_value(style, "height").is_none()
+        || !node.text.trim().is_empty()
+        || node.replacement_text.is_some()
+    {
+        return None;
+    }
+    let parent_index = node.parent?;
+    let parent_style = styles.get(parent_index)?;
+    if !qicut_page_css_value(parent_style, "position").is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "absolute" | "fixed"
+        )
+    }) || matches!(
+        qicut_page_static_display(&nodes[parent_index], parent_style).as_str(),
+        "flex" | "inline-flex" | "grid" | "inline-grid"
+    ) {
+        return None;
+    }
+    for (sibling_index, sibling) in nodes.iter().enumerate().take(index) {
+        if sibling.parent != Some(parent_index) {
+            continue;
+        }
+        let sibling_style = styles.get(sibling_index)?;
+        if qicut_page_css_value(sibling_style, "display")
+            .is_some_and(|value| value.eq_ignore_ascii_case("none"))
+        {
+            continue;
+        }
+        if !qicut_page_css_value(sibling_style, "position").is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "absolute" | "fixed"
+            )
+        }) {
+            return None;
+        }
+    }
+    let (parent_x, _, parent_width, _) = qicut_page_resolve_layout_box_at_depth(
+        parent_index,
+        nodes,
+        styles,
+        viewport,
+        None,
+        depth + 1,
+    )?;
+    let font_size =
+        qicut_page_computed_font_size_px(parent_index, nodes, styles, viewport).unwrap_or(32.0);
+    let padding = qicut_page_padding(
+        parent_style,
+        font_size,
+        viewport,
+        qicut_page_containing_dimensions(parent_index, nodes, styles, viewport).0,
+    )
+    .ok()?;
+    let left = parent_x + padding[3];
+    (left.is_finite() && (0.0..=f64::from(parent_width)).contains(&left)).then_some(left)
+}
+
 fn qicut_page_resolve_layout_box_at_depth(
     index: usize,
     nodes: &[QiCutOpenFilmNode],
@@ -349,6 +434,11 @@ fn qicut_page_resolve_layout_box_at_depth(
         )
     }) {
         let mut positioned_style = style.clone();
+        if let Some(left) =
+            qicut_page_auto_left_static_position(index, nodes, styles, viewport, depth + 1)
+        {
+            positioned_style.push(("left".to_owned(), format!("{left}px")));
+        }
         let has_children = nodes.iter().any(|child| child.parent == Some(index));
         if has_children
             && node.text.trim().is_empty()

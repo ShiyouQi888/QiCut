@@ -4,6 +4,110 @@ use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutEasing, QiCutKeyframe, QiCutValue,
 };
 
+/// Convert OpenFilm's bounded end-credit roll expression into a native page-position track.
+/// The importer recognizes the expression shape and resolves its two referenced layout boxes;
+/// it never evaluates the source JavaScript.
+pub(super) fn qicut_apply_credits_roll_motion(
+    script: &str,
+    nodes: &mut [QiCutOpenFilmNode],
+    styles: &[Vec<(String, String)>],
+    viewport: (u32, u32),
+    duration_us: u64,
+) -> bool {
+    if script.len() > 1024 * 1024 || duration_us == 0 || viewport.1 == 0 {
+        return false;
+    }
+    let compact: String = script
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    if !compact.contains("constroll=document.querySelector('.roll')")
+        || !compact.contains("constlast=document.querySelector('.t9')")
+        || !compact.contains("draws.push((t)=>{constvh=innerHeight/100;conststart=92*vh;constend=innerHeight/2-(last.offsetTop+last.offsetHeight/2);roll.style.transform=`translateY(${Math.max(end,start-t*15*vh)}px)`;});")
+    {
+        return false;
+    }
+    let find_class = |class_name: &str| {
+        let mut found = nodes.iter().enumerate().filter(|(_, node)| {
+            node.element.attrs.get("class").is_some_and(|classes| {
+                classes
+                    .split_ascii_whitespace()
+                    .any(|class| class == class_name)
+            })
+        });
+        let (index, _) = found.next()?;
+        found.next().is_none().then_some(index)
+    };
+    let Some(roll_index) = find_class("roll") else {
+        return false;
+    };
+    let Some(last_index) = find_class("t9") else {
+        return false;
+    };
+    if nodes.get(last_index).and_then(|node| node.parent) != Some(roll_index)
+        || nodes[roll_index]
+            .script_animations
+            .iter()
+            .any(|track| track.property == QiCutAnimatedProperty::Position)
+    {
+        return false;
+    }
+    let Some((_, roll_y, _, _)) =
+        super::qicut_page_resolve_layout_box(roll_index, nodes, styles, viewport, None)
+    else {
+        return false;
+    };
+    let Some((_, last_y, _, last_height)) =
+        super::qicut_page_resolve_layout_box(last_index, nodes, styles, viewport, None)
+    else {
+        return false;
+    };
+    let start = f64::from(viewport.1) * 0.92;
+    let end = f64::from(viewport.1) / 2.0 - (last_y - roll_y + f64::from(last_height) / 2.0);
+    let speed = f64::from(viewport.1) * 0.15;
+    if !start.is_finite()
+        || !end.is_finite()
+        || !speed.is_finite()
+        || speed <= 0.0
+        || start.abs() > 65_536.0
+        || end.abs() > 65_536.0
+    {
+        return false;
+    }
+    let initial = start.max(end);
+    let stop_seconds = ((start - end).max(0.0) / speed).min(3600.0);
+    let stop_us = (stop_seconds * 1_000_000.0).round() as u64;
+    let move_until_us = stop_us.min(duration_us);
+    let move_until = if stop_us <= duration_us {
+        end
+    } else {
+        (start - speed * duration_us as f64 / 1_000_000.0).max(end)
+    };
+    let make_keyframe = |at_us, y| QiCutKeyframe {
+        at_us,
+        value: QiCutValue::Vector2 { x: 0.0, y },
+        easing: QiCutEasing::Linear,
+        bezier: None,
+    };
+    let mut keyframes = vec![make_keyframe(0, initial)];
+    if move_until_us > 0 {
+        keyframes.push(make_keyframe(move_until_us, move_until));
+    }
+    if move_until_us < duration_us {
+        keyframes.push(make_keyframe(duration_us, end));
+    }
+    if keyframes.len() == 1 {
+        keyframes.push(make_keyframe(duration_us, initial));
+    }
+    nodes[roll_index]
+        .script_animations
+        .push(QiCutAnimationTrack {
+            property: QiCutAnimatedProperty::Position,
+            keyframes,
+        });
+    true
+}
+
 /// Compose frame assignments on a node and its ancestors in page coordinates.
 pub(super) fn qicut_script_tracks(
     nodes: &[QiCutOpenFilmNode],
