@@ -1433,8 +1433,11 @@ fn qicut_page_flex_intrinsic_dimensions(
     depth: usize,
 ) -> Option<(u32, u32)> {
     let style = styles.get(index)?;
-    if qicut_page_css_value(style, "flex-wrap")
-        .is_some_and(|value| !value.eq_ignore_ascii_case("nowrap"))
+    let flex_wrap = qicut_page_css_value(style, "flex-wrap")
+        .unwrap_or("nowrap")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(flex_wrap.as_str(), "nowrap" | "wrap")
         || qicut_page_css_value(style, "flex-flow").is_some()
     {
         return None;
@@ -1447,9 +1450,93 @@ fn qicut_page_flex_intrinsic_dimensions(
         return None;
     }
     let containing = qicut_page_containing_dimensions(index, nodes, styles, viewport);
+    let padding = qicut_page_padding(style, font_size, viewport, containing.0).ok()?;
+    let wrapping = flex_wrap == "wrap";
+    let main_available = if wrapping {
+        let (dimension, containing_size, padding_size) = if direction == "row" {
+            ("width", containing.0, padding[1] + padding[3])
+        } else {
+            ("height", containing.1, padding[0] + padding[2])
+        };
+        if let Some(declared_size) = qicut_page_css_value(style, dimension)
+            .filter(|value| !value.eq_ignore_ascii_case("auto"))
+        {
+            let declared_size =
+                qicut_page_css_length(declared_size, containing_size, viewport, font_size).ok()?;
+            let outer_size =
+                qicut_page_css_box_dimension(style, declared_size, padding_size).ok()?;
+            qicut_page_css_content_dimension(style, outer_size, padding_size)?
+        } else if direction == "row"
+            && qicut_page_static_display(&nodes[index], style) == "flex"
+            && nodes[index].parent.is_some_and(|parent_index| {
+                matches!(
+                    qicut_page_static_display(&nodes[parent_index], &styles[parent_index]).as_str(),
+                    "block" | "flow-root"
+                )
+            })
+        {
+            let margin = qicut_page_margin(style, font_size, viewport, containing.0).ok()?;
+            f64::from(containing.0) - margin[1] - margin[3] - padding[1] - padding[3]
+        } else {
+            return None;
+        }
+    } else if direction == "row" {
+        f64::from(containing.0)
+    } else {
+        f64::from(containing.1)
+    };
+    if !(1.0..=16_384.0).contains(&main_available) {
+        return None;
+    }
+    if wrapping
+        && direction == "column"
+        && ["gap", "row-gap", "column-gap"]
+            .into_iter()
+            .any(|property| {
+                qicut_page_css_value(style, property).is_some_and(|value| value.contains('%'))
+            })
+    {
+        return None;
+    }
+    let main_reference = main_available.round() as u32;
+    let main_gap_property = if direction == "row" {
+        "column-gap"
+    } else {
+        "row-gap"
+    };
+    let main_gap = qicut_page_flex_gap(
+        style,
+        main_gap_property,
+        direction == "row",
+        main_reference,
+        viewport,
+        font_size,
+    )?;
+    let cross_gap_property = if direction == "row" {
+        "row-gap"
+    } else {
+        "column-gap"
+    };
+    let cross_gap = qicut_page_flex_gap(
+        style,
+        cross_gap_property,
+        direction != "row",
+        if direction == "row" {
+            main_reference
+        } else {
+            containing.0
+        },
+        viewport,
+        font_size,
+    )?;
     let mut main_total = 0.0_f64;
     let mut cross_max = 0.0_f64;
     let mut count = 0_usize;
+    let mut line_main_used = 0.0_f64;
+    let mut line_cross_size = 0.0_f64;
+    let mut wrapped_cross_total = 0.0_f64;
+    let mut line_count = 0_usize;
+    let mut line_item_count = 0_usize;
     for (child_index, child) in nodes
         .iter()
         .enumerate()
@@ -1494,11 +1581,6 @@ fn qicut_page_flex_intrinsic_dimensions(
             qicut_page_computed_font_size_px(child_index, nodes, styles, viewport)
                 .unwrap_or(font_size);
         let sizing = qicut_page_flex_sizing(child_style)?;
-        let main_reference = if direction == "row" {
-            containing.0
-        } else {
-            containing.1
-        };
         let cross_reference = if direction == "row" {
             containing.1
         } else {
@@ -1538,33 +1620,61 @@ fn qicut_page_flex_intrinsic_dimensions(
         };
         main_total += main_size + main_margins;
         cross_max = cross_max.max(cross_size_outer.max(cross_size));
+        let item_main_outer = main_size
+            + if direction == "row" {
+                margin[1] + margin[3]
+            } else {
+                margin[0] + margin[2]
+            };
+        if wrapping
+            && line_count > 0
+            && line_main_used + main_gap + item_main_outer > main_available + 0.5
+        {
+            wrapped_cross_total += line_cross_size;
+            line_count += 1;
+            line_main_used = item_main_outer;
+            line_cross_size = cross_size_outer.max(cross_size);
+            line_item_count = 1;
+        } else {
+            line_main_used += if line_item_count == 0 {
+                item_main_outer
+            } else {
+                main_gap + item_main_outer
+            };
+            line_cross_size = line_cross_size.max(cross_size_outer.max(cross_size));
+            if line_count == 0 {
+                line_count = 1;
+            }
+            line_item_count += 1;
+        }
         count += 1;
     }
     if count == 0 {
         return None;
     }
-    let gap_property = if direction == "row" {
-        "column-gap"
-    } else {
-        "row-gap"
-    };
-    let gap = qicut_page_flex_gap(
-        style,
-        gap_property,
-        direction == "row",
-        if direction == "row" {
-            containing.0
-        } else {
-            containing.1
-        },
-        viewport,
-        font_size,
-    )?;
-    main_total += gap * count.saturating_sub(1) as f64;
+    main_total += main_gap * count.saturating_sub(1) as f64;
+    if wrapping {
+        wrapped_cross_total += line_cross_size;
+        wrapped_cross_total += cross_gap * line_count.saturating_sub(1) as f64;
+    }
     let (natural_width, natural_height) = if direction == "row" {
-        (main_total, cross_max)
+        (
+            if wrapping { main_available } else { main_total },
+            if wrapping {
+                wrapped_cross_total
+            } else {
+                cross_max
+            },
+        )
     } else {
-        (cross_max, main_total)
+        (
+            if wrapping {
+                wrapped_cross_total
+            } else {
+                cross_max
+            },
+            if wrapping { main_available } else { main_total },
+        )
     };
     Some((
         natural_width.ceil().clamp(1.0, 16_384.0) as u32,
