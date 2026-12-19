@@ -364,6 +364,7 @@ struct QiCutCssKeyframes {
     tracks: Vec<QiCutCssPropertyKeyframes>,
     mask_tracks: Vec<QiCutCssMaskKeyTrack>,
     clip_path_keyframes: Vec<QiCutCssClipPathKeyframe>,
+    clip_path_invalid: bool,
     orthographic_rotation: bool,
     clip_path_final_crop: Option<QiCutCrop>,
 }
@@ -6023,6 +6024,7 @@ fn qicut_parse_css_keyframes(
         }
         let mut tracks = Vec::<QiCutCssPropertyKeyframes>::new();
         let mut clip_path_keyframes = Vec::<QiCutCssClipPathKeyframe>::new();
+        let mut clip_path_invalid = false;
         let mut keyframe_timings = Vec::<(f64, QiCutCssAnimationTiming)>::new();
         let mut invalid_properties = Vec::<QiCutAnimatedProperty>::new();
         let mut clip_path_final_crop = None;
@@ -6060,6 +6062,7 @@ fn qicut_parse_css_keyframes(
                     ) {
                         Ok(_) => Some(value),
                         Err(message) => {
+                            clip_path_invalid = true;
                             qicut_push_diagnostic(
                                 diagnostics,
                                 "unsupported_css_clip_path_keyframe",
@@ -6296,6 +6299,7 @@ fn qicut_parse_css_keyframes(
             .windows(2)
             .any(|pair| pair[0].progress == pair[1].progress && pair[0].value != pair[1].value);
         if clip_path_conflict {
+            clip_path_invalid = true;
             qicut_push_diagnostic(
                 diagnostics,
                 "duplicate_css_clip_path_keyframe",
@@ -6305,8 +6309,11 @@ fn qicut_parse_css_keyframes(
                 ),
             );
             clip_path_keyframes.clear();
-        } else {
+        } else if !clip_path_invalid {
             clip_path_keyframes.dedup_by(|left, right| left.progress == right.progress);
+        }
+        if clip_path_invalid {
+            clip_path_keyframes.clear();
         }
         tracks.retain(|track| {
             if invalid_properties.contains(&track.property) {
@@ -6317,6 +6324,7 @@ fn qicut_parse_css_keyframes(
         if !tracks.is_empty()
             || !mask_tracks.is_empty()
             || !clip_path_keyframes.is_empty()
+            || clip_path_invalid
             || clip_path_final_crop.is_some()
         {
             parsed_keyframes.push(QiCutCssKeyframes {
@@ -6324,6 +6332,7 @@ fn qicut_parse_css_keyframes(
                 tracks,
                 mask_tracks,
                 clip_path_keyframes,
+                clip_path_invalid,
                 orthographic_rotation,
                 clip_path_final_crop,
             });
@@ -7717,7 +7726,8 @@ fn qicut_css_clip_path_animation_definition<'a>(
         .iter()
         .filter(|name| {
             keyframes.iter().any(|definition| {
-                definition.name == **name && !definition.clip_path_keyframes.is_empty()
+                definition.name == **name
+                    && (!definition.clip_path_keyframes.is_empty() || definition.clip_path_invalid)
             })
         })
         .count();
@@ -7726,11 +7736,14 @@ fn qicut_css_clip_path_animation_definition<'a>(
     }
     let active_name = animation_names.iter().find(|name| {
         keyframes.iter().any(|definition| {
-            definition.name == **name && !definition.clip_path_keyframes.is_empty()
+            definition.name == **name
+                && (!definition.clip_path_keyframes.is_empty() || definition.clip_path_invalid)
         })
     })?;
     keyframes.iter().find(|definition| {
-        definition.name == *active_name && !definition.clip_path_keyframes.is_empty()
+        definition.name == *active_name
+            && !definition.clip_path_invalid
+            && !definition.clip_path_keyframes.is_empty()
     })
 }
 
@@ -7749,23 +7762,53 @@ fn qicut_prepare_css_clip_path_mask(
         || definition.tracks.iter().any(|track| {
             matches!(
                 track.property,
-                QiCutAnimatedProperty::MaskPosition | QiCutAnimatedProperty::MaskSize
+                QiCutAnimatedProperty::MaskPosition
+                    | QiCutAnimatedProperty::MaskSize
+                    | QiCutAnimatedProperty::MaskCornerRadiiPercent
             )
         });
-    if mask.is_some()
-        || has_mask_animation
-        || definition.clip_path_keyframes.iter().any(|frame| {
-            qicut_parse_openfilm_rect_clip_path_animation_value(&frame.value, dimensions).is_err()
+    let frame_geometries = definition
+        .clip_path_keyframes
+        .iter()
+        .map(|frame| qicut_parse_openfilm_rect_clip_path_animation_value(&frame.value, dimensions))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    if has_mask_animation
+        || ["mask-image", "-webkit-mask-image"].iter().any(|property| {
+            qicut_page_css_value(declarations, property)
+                .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"))
         })
     {
         return None;
     }
-    let Ok(geometry) = QiCutOpenFilmClipPathRectGeometry::from_crop(*crop) else {
+    let initial_geometry = qicut_page_css_value(declarations, "clip-path")
+        .and_then(|value| {
+            qicut_parse_openfilm_rect_clip_path_animation_value(value, dimensions).ok()
+        })
+        .or_else(|| QiCutOpenFilmClipPathRectGeometry::from_crop(*crop).ok())?;
+    if frame_geometries
+        .iter()
+        .any(|geometry| geometry.shape != initial_geometry.shape)
+    {
         return None;
+    }
+    let crop_geometry = QiCutOpenFilmClipPathRectGeometry::from_crop(*crop).ok()?;
+    let crop_matches = match initial_geometry.shape {
+        QiCutMaskShape::Rect => {
+            crop_geometry.center_x_percent == initial_geometry.center_x_percent
+                && crop_geometry.center_y_percent == initial_geometry.center_y_percent
+                && crop_geometry.width_percent == initial_geometry.width_percent
+                && crop_geometry.height_percent == initial_geometry.height_percent
+        }
+        QiCutMaskShape::Ellipse => *crop == QiCutCrop::default(),
+        _ => false,
     };
-    *mask = Some(geometry.to_mask());
+    if !crop_matches || mask.is_some_and(|existing| existing != initial_geometry.to_mask()) {
+        return None;
+    }
+    *mask = Some(initial_geometry.to_mask());
     *crop = QiCutCrop::default();
-    Some(geometry)
+    Some(initial_geometry)
 }
 
 fn qicut_css_visible_clip_path_animation_end_crop(
@@ -7864,19 +7907,29 @@ fn qicut_css_animation_expansion_cycles(iteration_count: f64, fill_mode: &str) -
 fn qicut_css_clip_path_visual_tracks(
     frames: &[QiCutCssClipPathKeyframe],
     box_dimensions: (u32, u32),
+    base_geometry: QiCutOpenFilmClipPathRectGeometry,
 ) -> Result<Vec<QiCutCssPropertyKeyframes>, String> {
     let mut position_frames = Vec::with_capacity(frames.len());
     let mut size_frames = Vec::with_capacity(frames.len());
+    let mut corner_frames = Vec::with_capacity(frames.len());
+    let mut has_corner_radii = base_geometry.corner_radii_percent.is_some();
     for frame in frames {
         let QiCutOpenFilmClipPathRectGeometry {
             center_x_percent,
             center_y_percent,
             width_percent,
             height_percent,
+            corner_radii_percent,
+            shape,
         } = qicut_parse_openfilm_rect_clip_path_animation_value(
             &frame.value,
             (box_dimensions.0.max(1), box_dimensions.1.max(1)),
         )?;
+        if shape != base_geometry.shape {
+            return Err(
+                "clip-path keyframes switch between incompatible basic-shape families".to_owned(),
+            );
+        }
         let keyframe = |value| QiCutCssPropertyKeyframe {
             progress: frame.progress,
             value,
@@ -7892,8 +7945,12 @@ fn qicut_css_clip_path_visual_tracks(
             x: width_percent,
             y: height_percent,
         }));
+        has_corner_radii |= corner_radii_percent.is_some();
+        corner_frames.push(keyframe(QiCutValue::CornerRadii {
+            value: corner_radii_percent.unwrap_or_default(),
+        }));
     }
-    Ok(vec![
+    let mut tracks = vec![
         QiCutCssPropertyKeyframes {
             property: QiCutAnimatedProperty::MaskPosition,
             relative_to_base: false,
@@ -7906,7 +7963,16 @@ fn qicut_css_clip_path_visual_tracks(
             from_transform_property: false,
             frames: size_frames,
         },
-    ])
+    ];
+    if has_corner_radii {
+        tracks.push(QiCutCssPropertyKeyframes {
+            property: QiCutAnimatedProperty::MaskCornerRadiiPercent,
+            relative_to_base: false,
+            from_transform_property: false,
+            frames: corner_frames,
+        });
+    }
+    Ok(tracks)
 }
 
 fn qicut_parse_css_visual_animation_from_declarations(
@@ -8169,7 +8235,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                     .clip_path_keyframes
                     .len()
                     .saturating_add(2)
-                    .saturating_mul(2),
+                    .saturating_mul(3),
             ),
         )
         .try_fold(0_usize, usize::checked_add);
@@ -8239,10 +8305,11 @@ fn qicut_parse_css_visual_animation_from_declarations(
     };
     let clip_path_visual_tracks = if definition.clip_path_keyframes.is_empty() {
         Vec::new()
-    } else if context.clip_path_base_geometry.is_some() {
+    } else if let Some(base_geometry) = context.clip_path_base_geometry {
         match qicut_css_clip_path_visual_tracks(
             &definition.clip_path_keyframes,
             context.base_dimensions,
+            base_geometry,
         ) {
             Ok(tracks) => tracks,
             Err(message) => {
@@ -8261,7 +8328,9 @@ fn qicut_parse_css_visual_animation_from_declarations(
             || definition.tracks.iter().any(|track| {
                 matches!(
                     track.property,
-                    QiCutAnimatedProperty::MaskPosition | QiCutAnimatedProperty::MaskSize
+                    QiCutAnimatedProperty::MaskPosition
+                        | QiCutAnimatedProperty::MaskSize
+                        | QiCutAnimatedProperty::MaskCornerRadiiPercent
                 )
             })
         {
@@ -8479,6 +8548,9 @@ fn qicut_parse_css_visual_animation_from_declarations(
                         QiCutAnimatedProperty::MaskSize => QiCutValue::Vector2 {
                             x: geometry.width_percent,
                             y: geometry.height_percent,
+                        },
+                        QiCutAnimatedProperty::MaskCornerRadiiPercent => QiCutValue::CornerRadii {
+                            value: geometry.corner_radii_percent.unwrap_or_default(),
                         },
                         _ => return None,
                     };

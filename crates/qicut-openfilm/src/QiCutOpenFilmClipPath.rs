@@ -20,6 +20,8 @@ pub(super) struct QiCutOpenFilmClipPathRectGeometry {
     pub center_y_percent: f64,
     pub width_percent: f64,
     pub height_percent: f64,
+    pub corner_radii_percent: Option<QiCutCornerRadii>,
+    pub shape: QiCutMaskShape,
 }
 
 impl QiCutOpenFilmClipPathRectGeometry {
@@ -31,6 +33,8 @@ impl QiCutOpenFilmClipPathRectGeometry {
             center_y_percent: 50.0 + (crop.top_percent - crop.bottom_percent) / 2.0,
             width_percent,
             height_percent,
+            corner_radii_percent: None,
+            shape: QiCutMaskShape::Rect,
         };
         if !geometry.center_x_percent.is_finite()
             || !geometry.center_y_percent.is_finite()
@@ -48,12 +52,39 @@ impl QiCutOpenFilmClipPathRectGeometry {
 
     pub fn to_mask(self) -> QiCutMask {
         QiCutMask {
-            shape: QiCutMaskShape::Rect,
+            shape: self.shape,
             x_percent: self.center_x_percent,
             y_percent: self.center_y_percent,
             width_percent: self.width_percent.max(0.5),
             height_percent: self.height_percent.max(0.5),
+            corner_radii_percent: self.corner_radii_percent,
             ..QiCutMask::default()
+        }
+    }
+
+    pub(super) fn from_clip_path(value: &str, box_dimensions: (u32, u32)) -> Result<Self, String> {
+        match qicut_parse_openfilm_clip_path(value, box_dimensions)? {
+            QiCutOpenFilmClipPath::None => Self::from_crop(QiCutCrop::default()),
+            QiCutOpenFilmClipPath::Crop(crop) => Self::from_crop(crop),
+            QiCutOpenFilmClipPath::RoundedCrop(crop, mask) if mask.shape == QiCutMaskShape::Rect => {
+                let mut geometry = Self::from_crop(crop)?;
+                geometry.corner_radii_percent = mask.corner_radii_percent;
+                Ok(geometry)
+            }
+            QiCutOpenFilmClipPath::Mask(mask) if mask.shape == QiCutMaskShape::Ellipse => Ok(Self {
+                center_x_percent: mask.x_percent,
+                center_y_percent: mask.y_percent,
+                width_percent: mask.width_percent,
+                height_percent: mask.height_percent,
+                corner_radii_percent: None,
+                shape: QiCutMaskShape::Ellipse,
+            }),
+            QiCutOpenFilmClipPath::RoundedCrop(_, _)
+            | QiCutOpenFilmClipPath::Mask(_)
+            | QiCutOpenFilmClipPath::ApproximatedPath(_) => Err(
+                "animated clip-path supports inset(), inset() round, circle(), and ellipse(); polygon() and path() need native vertex animation"
+                    .to_owned(),
+            ),
         }
     }
 }
@@ -62,18 +93,7 @@ pub(super) fn qicut_parse_openfilm_rect_clip_path_animation_value(
     value: &str,
     box_dimensions: (u32, u32),
 ) -> Result<QiCutOpenFilmClipPathRectGeometry, String> {
-    match qicut_parse_openfilm_clip_path(value, box_dimensions)? {
-        QiCutOpenFilmClipPath::None => {
-            QiCutOpenFilmClipPathRectGeometry::from_crop(QiCutCrop::default())
-        }
-        QiCutOpenFilmClipPath::Crop(crop) => QiCutOpenFilmClipPathRectGeometry::from_crop(crop),
-        QiCutOpenFilmClipPath::RoundedCrop(_, _)
-        | QiCutOpenFilmClipPath::Mask(_)
-        | QiCutOpenFilmClipPath::ApproximatedPath(_) => Err(
-            "animated clip-path supports rectangular inset() and none; rounded and non-rectangular shapes need a native mask rewrite"
-                .to_owned(),
-        ),
-    }
+    QiCutOpenFilmClipPathRectGeometry::from_clip_path(value, box_dimensions)
 }
 
 #[derive(Clone, Copy)]
@@ -1143,8 +1163,11 @@ fn qicut_parse_css_inset(
         f64::from(box_dimensions.0) * (1.0 - (crop.left_percent + crop.right_percent) / 100.0);
     let height =
         f64::from(box_dimensions.1) * (1.0 - (crop.top_percent + crop.bottom_percent) / 100.0);
-    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
-        return Err("rounded inset() must leave a positive reference-box area".to_owned());
+    if !width.is_finite() || !height.is_finite() {
+        return Err("rounded inset() has non-finite reference-box geometry".to_owned());
+    }
+    if width <= 0.0 || height <= 0.0 {
+        return Ok(QiCutOpenFilmClipPath::Crop(crop));
     }
     let overlap_scale = [
         qicut_inset_radius_overlap_scale(width, x_radii[0] + x_radii[1]),
