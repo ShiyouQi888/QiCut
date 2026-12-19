@@ -1519,6 +1519,7 @@ dependencies = [
  "qicut-project-plugins",
  "qicut-render",
  "qicut-services",
+ "qicut-stock-media",
  "qicut-vision",
  "rmcp",
  "roxmltree 0.21.1",
@@ -1660,6 +1661,17 @@ dependencies = [
  "url",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "qicut-stock-media"
+version = "0.1.0"
+dependencies = [
+ "qicut-services",
+ "schemars",
+ "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]

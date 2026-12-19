@@ -13,6 +13,7 @@ use std::{
 };
 
 use crate::qicut_guides;
+use qicut_stock_media::{qicut_pexels_media, qicut_pixabay_media};
 #[path = "QiCutAzureSpeech.rs"]
 mod qicut_azure_speech;
 #[path = "QiCutBraveSearch.rs"]
@@ -108,12 +109,6 @@ mod qicut_openfilm_runtime;
 mod qicut_openrouter_image;
 #[path = "QiCutOpenRouterVideo.rs"]
 mod qicut_openrouter_video;
-#[path = "QiCutOpenverseMedia.rs"]
-mod qicut_openverse_media;
-#[path = "QiCutPexelsMedia.rs"]
-mod qicut_pexels_media;
-#[path = "QiCutPixabayMedia.rs"]
-mod qicut_pixabay_media;
 #[path = "QiCutProjectSkills.rs"]
 mod qicut_project_skills;
 #[path = "QiCutProviderMediaImport.rs"]

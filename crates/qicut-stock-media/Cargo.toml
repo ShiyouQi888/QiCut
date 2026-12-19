@@ -1,0 +1,24 @@
+[package]
+name = "qicut-stock-media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "QiCut shared remote stock media search, download, and attribution adapters"
+
+[package.metadata.qicut]
+product_name = "QiCut"
+domain_api = 1
+
+[lib]
+path = "src/QiCutStockMedia.rs"
+
+[dependencies]
+qicut-services.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
