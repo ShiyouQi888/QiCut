@@ -87,6 +87,10 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
             || visual
                 .height_px
                 .is_some_and(|value| value == 0 || value > 16_384)
+            || visual
+                .text_insets_px
+                .iter()
+                .any(|inset| !inset.is_finite() || !(0.0..=16_384.0).contains(inset))
             || visual.transform_3d.translate_z_px.abs() > f64::EPSILON
             || visual.transform_3d.rotate_x_deg.abs() > f64::EPSILON
             || visual.transform_3d.rotate_y_deg.abs() > f64::EPSILON
@@ -418,6 +422,17 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 text_align,
                 text_transform,
             } => {
+                if visual.text_insets_px != [0.0; 4] {
+                    let [top, right, bottom, left] = visual.text_insets_px;
+                    styles.push("box-sizing:border-box".to_owned());
+                    styles.push(format!(
+                        "padding:{}px {}px {}px {}px",
+                        qicut_openfilm_page_number(top),
+                        qicut_openfilm_page_number(right),
+                        qicut_openfilm_page_number(bottom),
+                        qicut_openfilm_page_number(left),
+                    ));
+                }
                 styles.push(format!(
                     "font-family:'{}'",
                     qicut_openfilm_css_string(font_family)

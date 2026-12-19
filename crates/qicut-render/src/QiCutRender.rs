@@ -7876,6 +7876,12 @@ fn qicut_text_layer_filter(
     };
     let width = layer.visual.width_px.unwrap_or(composition_size.0);
     let height = layer.visual.height_px.unwrap_or(composition_size.1);
+    let [
+        padding_top_px,
+        padding_right_px,
+        _padding_bottom_px,
+        padding_left_px,
+    ] = layer.visual.text_insets_px;
     let text_track = layer
         .animations
         .iter()
@@ -7905,6 +7911,7 @@ fn qicut_text_layer_filter(
             text_align: *text_align,
             text_transform: *text_transform,
             size: (width, height),
+            text_insets_px: layer.visual.text_insets_px,
             duration_us,
             frame_rate,
             workspace,
@@ -7964,9 +7971,13 @@ fn qicut_text_layer_filter(
         );
         let line_height = line_height_px.unwrap_or(*font_size_px * 1.2);
         let lines = segment_text.split('\n').collect::<Vec<_>>();
-        let line_y_positions =
+        let mut line_y_positions =
             qicut_text_line_y_positions(&lines, line_height, paragraph_spacing_px.unwrap_or(0.0));
+        for y_position in &mut line_y_positions {
+            *y_position += padding_top_px;
+        }
         let spacing = letter_spacing_px.unwrap_or(0.0);
+        let content_width_px = (f64::from(width) - padding_left_px - padding_right_px).max(1.0);
         let metrics = if spacing != 0.0 {
             Some(
                 qicut_text_font_metrics(
@@ -8004,11 +8015,12 @@ fn qicut_text_layer_filter(
                     .collect::<Vec<_>>();
                 let total =
                     widths.iter().sum::<f64>() + spacing * glyphs.len().saturating_sub(1) as f64;
-                let mut x = match text_align {
-                    QiCutTextAlign::Left => 0.0,
-                    QiCutTextAlign::Center => (f64::from(width) - total) / 2.0,
-                    QiCutTextAlign::Right => f64::from(width) - total,
-                };
+                let mut x = padding_left_px
+                    + match text_align {
+                        QiCutTextAlign::Left => 0.0,
+                        QiCutTextAlign::Center => (content_width_px - total) / 2.0,
+                        QiCutTextAlign::Right => content_width_px - total,
+                    };
                 for (glyph, advance) in glyphs.into_iter().zip(widths) {
                     if !glyph.trim().is_empty() {
                         runs.push((glyph, qicut_decimal(x), line_y_positions[line_index]));
@@ -8018,7 +8030,11 @@ fn qicut_text_layer_filter(
             } else if !line.is_empty() {
                 runs.push((
                     line.to_owned(),
-                    qicut_text_alignment_x_expression(*text_align).to_owned(),
+                    qicut_text_alignment_x_expression(
+                        *text_align,
+                        padding_left_px,
+                        padding_right_px,
+                    ),
                     line_y_positions[line_index],
                 ));
             }
@@ -8308,6 +8324,7 @@ struct QiCutTextAnimationRenderContext<'a> {
     text_align: QiCutTextAlign,
     text_transform: QiCutTextTransform,
     size: (u32, u32),
+    text_insets_px: [f64; 4],
     duration_us: u64,
     frame_rate: QiCutRational,
     workspace: &'a std::path::Path,
@@ -8372,6 +8389,7 @@ fn qicut_text_split_animation_filter(
                 text_align: context.text_align,
                 text_transform: context.text_transform,
                 size: context.size,
+                text_insets_px: context.text_insets_px,
                 duration_us: context.duration_us,
                 frame_rate: context.frame_rate,
                 workspace: context.workspace,
@@ -8429,6 +8447,7 @@ fn qicut_text_split_animation_segment_filter(
         text_align,
         text_transform,
         size,
+        text_insets_px,
         duration_us,
         frame_rate,
         workspace,
@@ -8465,15 +8484,26 @@ fn qicut_text_split_animation_segment_filter(
             "the system font database could not measure split text in `{font_family}`"
         ),
     })?;
-    let parts = qicut_layout_text_units(
+    let [
+        padding_top_px,
+        padding_right_px,
+        _padding_bottom_px,
+        padding_left_px,
+    ] = text_insets_px;
+    let content_width_px = (f64::from(size.0) - padding_left_px - padding_right_px).max(1.0);
+    let mut parts = qicut_layout_text_units(
         &units,
         animation.split,
         &metrics,
-        f64::from(size.0),
+        content_width_px,
         text_align,
         line_height_px,
         paragraph_spacing_px,
     );
+    for part in &mut parts {
+        part.x_px += padding_left_px;
+        part.y_px += padding_top_px;
+    }
     let unit_start_times = animation.unit_start_times(&transformed_text, layer_id);
     let background_label = format!("qicut_text_canvas_{graph_key}_background");
     let mut graph = format!(
@@ -8938,11 +8968,17 @@ fn qicut_text_fallback_advance(character: char, font_size_px: f64) -> f64 {
     }
 }
 
-fn qicut_text_alignment_x_expression(text_align: QiCutTextAlign) -> &'static str {
+fn qicut_text_alignment_x_expression(
+    text_align: QiCutTextAlign,
+    padding_left_px: f64,
+    padding_right_px: f64,
+) -> String {
+    let left = qicut_decimal(padding_left_px);
+    let right = qicut_decimal(padding_right_px);
     match text_align {
-        QiCutTextAlign::Left => "0",
-        QiCutTextAlign::Center => "(w-text_w)/2",
-        QiCutTextAlign::Right => "w-text_w",
+        QiCutTextAlign::Left => left,
+        QiCutTextAlign::Center => format!("{left}+(w-{left}-{right}-text_w)/2"),
+        QiCutTextAlign::Right => format!("w-{right}-text_w"),
     }
 }
 

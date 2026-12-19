@@ -2315,6 +2315,9 @@ pub struct QiCutLayerVisual {
     pub y_px: f64,
     pub width_px: Option<u32>,
     pub height_px: Option<u32>,
+    /// CSS text content insets in top, right, bottom, left pixel order.
+    #[serde(default)]
+    pub text_insets_px: [f64; 4],
     pub rotation_deg: f64,
     /// OpenFilm-compatible stage-camera depth and perspective rotations.
     #[serde(default)]
@@ -2360,6 +2363,7 @@ impl Default for QiCutLayerVisual {
             y_px: 0.0,
             width_px: None,
             height_px: None,
+            text_insets_px: [0.0; 4],
             rotation_deg: 0.0,
             transform_3d: QiCutTransform3d::default(),
             anchor: QiCutTransformAnchor::default(),
@@ -5184,7 +5188,17 @@ impl QiCutProject {
                         &mut diagnostics,
                         "invalid_layer_visual",
                         &format!("{layer_path}.visual"),
-                        "Layer position and rotation must be finite, 3D transform values must be within their supported bounds, opacity must be between 0 and 1, optional dimensions must be within 1..=16384, and crop insets must be finite percentages within -100..=100.",
+                        "Layer position, rotation, and text insets must be finite and within their supported bounds, 3D transform values must be within their supported bounds, opacity must be between 0 and 1, optional dimensions must be within 1..=16384, and crop insets must be finite percentages within -100..=100.",
+                    );
+                }
+                if layer.visual.text_insets_px != [0.0; 4]
+                    && !matches!(&layer.content, QiCutLayerContent::Text { .. })
+                {
+                    push_diagnostic(
+                        &mut diagnostics,
+                        "text_insets_on_non_text_layer",
+                        &format!("{layer_path}.visual.text_insets_px"),
+                        "CSS text content insets can only be applied to a native text layer.",
                     );
                 }
                 for (animation_index, animation) in layer.animations.iter().enumerate() {
@@ -6063,6 +6077,7 @@ fn qicut_layer_visual_is_valid(visual: &QiCutLayerVisual) -> bool {
     visual.x_px.is_finite()
         && visual.y_px.is_finite()
         && visual.rotation_deg.is_finite()
+        && qicut_text_insets_are_valid(visual.text_insets_px)
         && qicut_transform_3d_is_valid(visual.transform_3d)
         && visual.opacity.is_finite()
         && (0.0..=1.0).contains(&visual.opacity)
@@ -6096,6 +6111,12 @@ fn qicut_layer_visual_is_valid(visual: &QiCutLayerVisual) -> bool {
             .iter()
             .all(qicut_layer_visual_effect_is_valid)
         && qicut_transform_anchor_is_valid(visual.anchor)
+}
+
+fn qicut_text_insets_are_valid(insets_px: [f64; 4]) -> bool {
+    insets_px
+        .into_iter()
+        .all(|inset| inset.is_finite() && (0.0..=16_384.0).contains(&inset))
 }
 
 fn qicut_layer_visual_effect_is_valid(effect: &QiCutEffect) -> bool {

@@ -25,7 +25,7 @@ mod qicut_openfilm_staggered_text;
 #[path = "QiCutOpenFilmTitleLibrary.rs"]
 mod qicut_openfilm_title_library;
 use qicut_openfilm_page_box::{qicut_page_containing_dimensions, qicut_page_resolve_box};
-use qicut_openfilm_page_layout::qicut_page_resolve_layout_box;
+use qicut_openfilm_page_layout::{qicut_page_padding, qicut_page_resolve_layout_box};
 pub use qicut_openfilm_title_library::{
     QiCutOpenFilmTitleField, QiCutOpenFilmTitleImport, QiCutOpenFilmTitleTemplate,
     qicut_openfilm_discard_title_template_files, qicut_openfilm_import_title_template,
@@ -337,6 +337,7 @@ struct QiCutCssKeyframeMetadata {
 struct QiCutOpenFilmPageLayerVisual {
     visual: QiCutLayerVisual,
     clip_visual: QiCutClipVisual,
+    text_insets_px: [f64; 4],
     static_transform: Option<QiCutOpenFilmTransform>,
     transform_reference_dimensions: (u32, u32),
 }
@@ -1820,6 +1821,7 @@ impl QiCutOpenFilmImporter {
             let QiCutOpenFilmPageLayerVisual {
                 visual: mut layer_visual,
                 mut clip_visual,
+                text_insets_px,
                 static_transform,
                 transform_reference_dimensions,
             } = match qicut_parse_page_layer_visual(
@@ -2665,6 +2667,8 @@ impl QiCutOpenFilmImporter {
                     } else {
                         let id =
                             qicut_unique_id("layer", &format!("page_{node_index}_text"), used_ids);
+                        let mut text_layer_visual = layer_visual.clone();
+                        text_layer_visual.text_insets_px = text_insets_px;
                         layers.push(QiCutLayer {
                             id,
                             name: element
@@ -2690,7 +2694,7 @@ impl QiCutOpenFilmImporter {
                                 text_align,
                                 text_transform,
                             },
-                            visual: layer_visual.clone(),
+                            visual: text_layer_visual,
                             animations: layer_animations.clone(),
                             text_animation: replacement_animation,
                         });
@@ -4600,6 +4604,17 @@ fn qicut_parse_page_layer_visual(
                 .to_owned(),
         );
     };
+    let parsed_padding = qicut_page_padding(
+        declarations,
+        text_font_size_px,
+        viewport_dimensions,
+        viewport_dimensions.0,
+    );
+    let text_insets_px = if text.is_some() && !matches!(element.tag.as_str(), "img" | "svg") {
+        parsed_padding.as_ref().copied().unwrap_or([0.0; 4])
+    } else {
+        [0.0; 4]
+    };
     let transform_reference_dimensions = (width_px, height_px);
     let mut visual = QiCutLayerVisual {
         x_px,
@@ -4956,8 +4971,10 @@ fn qicut_parse_page_layer_visual(
                 "normal" | "stroke fill"
             ),
             "text-shadow" => !qicut_page_text_shadow_syntax_is_supported(value),
-            "margin" | "padding" | "border" | "box-shadow" | "overflow" | "font"
-            | "background-image" => true,
+            "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
+                (element.tag == "img" || element.tag == "svg") || parsed_padding.is_err()
+            }
+            "margin" | "border" | "box-shadow" | "overflow" | "font" | "background-image" => true,
             "right"
             | "bottom"
             | "left"
@@ -5031,6 +5048,7 @@ fn qicut_parse_page_layer_visual(
     Ok(QiCutOpenFilmPageLayerVisual {
         visual,
         clip_visual,
+        text_insets_px,
         static_transform: applied_static_transform,
         transform_reference_dimensions,
     })
@@ -12206,6 +12224,7 @@ fn qicut_append_static_page_pseudo_layers(
             let QiCutOpenFilmPageLayerVisual {
                 mut visual,
                 mut clip_visual,
+                text_insets_px,
                 static_transform,
                 transform_reference_dimensions,
             } = match qicut_parse_page_layer_visual(
@@ -12214,7 +12233,7 @@ fn qicut_append_static_page_pseudo_layers(
                 QiCutOpenFilmPageLayerLayout {
                     viewport_dimensions,
                     text_font_size_px,
-                    text: None,
+                    text: has_text.then_some(generated_content.as_str()),
                     flex_item_box: None,
                     stage_dimensions: viewport_dimensions,
                 },
@@ -12433,6 +12452,8 @@ fn qicut_append_static_page_pseudo_layers(
                     &format!("page_{node_index}_{label}_text"),
                     used_ids,
                 );
+                let mut text_layer_visual = visual.clone();
+                text_layer_visual.text_insets_px = text_insets_px;
                 layers.push(QiCutLayer {
                     id,
                     name: format!("{} ::{label} text", node.element.tag),
@@ -12454,7 +12475,7 @@ fn qicut_append_static_page_pseudo_layers(
                         text_align,
                         text_transform,
                     },
-                    visual,
+                    visual: text_layer_visual,
                     animations,
                     text_animation: None,
                 });
