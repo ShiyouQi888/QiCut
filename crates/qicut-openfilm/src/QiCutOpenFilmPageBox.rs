@@ -41,6 +41,14 @@ pub(super) fn qicut_page_resolve_box(
     text: Option<&str>,
     viewport: (u32, u32),
 ) -> Result<(f64, f64, u32, u32), String> {
+    let padding = super::qicut_openfilm_page_layout::qicut_page_padding(
+        style,
+        font_size,
+        viewport,
+        containing.0,
+    )?;
+    let horizontal_padding = padding[1] + padding[3];
+    let vertical_padding = padding[0] + padding[2];
     let intrinsic_svg = if element.tag == "svg" {
         let view_box = element.attrs.get("viewbox").and_then(|v| {
             let values = v
@@ -100,8 +108,8 @@ pub(super) fn qicut_page_resolve_box(
             .fold(1.0_f64, f64::max);
         let height = font_size * 1.2 * text.lines().count().max(1) as f64;
         (
-            width.ceil().clamp(1.0, 16384.0) as u32,
-            height.ceil().clamp(1.0, 16384.0) as u32,
+            (width + horizontal_padding).ceil().clamp(1.0, 16384.0) as u32,
+            (height + vertical_padding).ceil().clamp(1.0, 16384.0) as u32,
         )
     });
     let dimension = |name: &str,
@@ -112,14 +120,28 @@ pub(super) fn qicut_page_resolve_box(
         match qicut_page_css_value(style, name) {
             Some(value) if !value.eq_ignore_ascii_case("auto") => {
                 let pixels = qicut_page_css_length(value, reference, viewport, font_size)?;
+                let padding = match name {
+                    "width" => horizontal_padding,
+                    "height" => vertical_padding,
+                    _ => 0.0,
+                };
+                let pixels = qicut_page_css_box_dimension(style, pixels, padding)?;
                 if !(1.0..=16_384.0).contains(&pixels) {
                     return Err(format!("page {name} must resolve to 1 through 16384 px"));
                 }
                 Ok(pixels.round() as u32)
             }
-            _ => intrinsic
-                .or(fallback)
-                .ok_or_else(|| format!("page node is missing a supported {name}")),
+            _ => {
+                let padding = match name {
+                    "width" => horizontal_padding,
+                    "height" => vertical_padding,
+                    _ => 0.0,
+                };
+                intrinsic
+                    .map(|size| (f64::from(size) + padding).ceil().clamp(1.0, 16_384.0) as u32)
+                    .or(fallback)
+                    .ok_or_else(|| format!("page node is missing a supported {name}"))
+            }
         }
     };
     let stretch = |size: &str, start: &str, end: &str, total: u32| -> Option<u32> {
@@ -178,6 +200,39 @@ pub(super) fn qicut_page_resolve_box(
         width,
         height,
     ))
+}
+
+pub(super) fn qicut_page_css_box_dimension(
+    style: &[(String, String)],
+    declared_size_px: f64,
+    padding_px: f64,
+) -> Result<f64, String> {
+    let size_px = if qicut_page_css_value(style, "box-sizing")
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("border-box"))
+    {
+        declared_size_px
+    } else {
+        declared_size_px + padding_px
+    };
+    if !size_px.is_finite() || !(1.0..=16_384.0).contains(&size_px) {
+        return Err("resolved CSS border-box dimension must be within 1..=16384 px".to_owned());
+    }
+    Ok(size_px)
+}
+
+pub(super) fn qicut_page_css_content_dimension(
+    style: &[(String, String)],
+    outer_size_px: f64,
+    padding_px: f64,
+) -> Option<f64> {
+    let size_px = if qicut_page_css_value(style, "box-sizing")
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("border-box"))
+    {
+        outer_size_px
+    } else {
+        outer_size_px - padding_px
+    };
+    (size_px.is_finite() && (0.0..=16_384.0).contains(&size_px)).then_some(size_px)
 }
 
 pub(super) fn qicut_page_css_length(

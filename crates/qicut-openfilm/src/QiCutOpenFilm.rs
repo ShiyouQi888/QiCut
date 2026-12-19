@@ -4928,6 +4928,10 @@ fn qicut_parse_page_layer_visual(
                 !value.eq_ignore_ascii_case("auto") && qicut_parse_page_z_index(value).is_none()
             }
             "white-space" => !value.eq_ignore_ascii_case("pre-wrap"),
+            "box-sizing" => !matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "content-box" | "border-box"
+            ),
             "text-align" => !matches!(
                 value.to_ascii_lowercase().as_str(),
                 "left" | "center" | "right"
@@ -11071,6 +11075,7 @@ fn qicut_parse_clip_visual(
             | "--fx-grayscale" | "--fx-invert" | "--fx-hue" | "--fx-glow" | "--fx-trim" => {}
             "position"
             | "display"
+            | "box-sizing"
             | "animation"
             | "animation-name"
             | "animation-duration"

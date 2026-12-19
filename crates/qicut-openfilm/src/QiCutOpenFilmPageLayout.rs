@@ -1,7 +1,8 @@
 //! Resolve bounded static flex, single-cell grid, and block/inline flow layouts.
 
 use super::qicut_openfilm_page_box::{
-    qicut_page_containing_dimensions, qicut_page_css_length, qicut_page_margin_value,
+    qicut_page_containing_dimensions, qicut_page_css_box_dimension,
+    qicut_page_css_content_dimension, qicut_page_css_length, qicut_page_margin_value,
     qicut_page_position_value, qicut_page_resolve_box,
 };
 use super::{
@@ -329,6 +330,22 @@ pub(super) fn qicut_page_resolve_layout_box(
     qicut_page_resolve_layout_box_at_depth(index, nodes, styles, viewport, text, 0)
 }
 
+fn qicut_page_layout_outer_dimension(
+    style: &[(String, String)],
+    property: &str,
+    content_size_px: u32,
+    padding_px: f64,
+) -> Option<u32> {
+    let size = if qicut_page_css_value(style, property)
+        .is_some_and(|value| !value.eq_ignore_ascii_case("auto"))
+    {
+        qicut_page_css_box_dimension(style, f64::from(content_size_px), padding_px).ok()?
+    } else {
+        f64::from(content_size_px) + padding_px
+    };
+    (size.is_finite() && (1.0..=16_384.0).contains(&size)).then_some(size.round() as u32)
+}
+
 /// Resolve the CSS static horizontal position when an absolute decorative sibling follows only
 /// positioned siblings inside a positioned block container.
 pub(super) fn qicut_page_auto_left_static_position(
@@ -427,6 +444,10 @@ fn qicut_page_resolve_layout_box_at_depth(
     }
     let node = nodes.get(index)?;
     let style = styles.get(index)?;
+    let containing = qicut_page_containing_dimensions(index, nodes, styles, viewport);
+    let font_size =
+        qicut_page_computed_font_size_px(index, nodes, styles, viewport).unwrap_or(32.0);
+    let padding = qicut_page_padding(style, font_size, viewport, containing.0).ok()?;
     if qicut_page_css_value(style, "position").is_some_and(|value| {
         matches!(
             value.trim().to_ascii_lowercase().as_str(),
@@ -463,20 +484,30 @@ fn qicut_page_resolve_layout_box_at_depth(
                 && qicut_page_css_value(style, "width")
                     .is_none_or(|value| value.eq_ignore_ascii_case("auto"))
             {
-                positioned_style.push(("width".to_owned(), format!("{natural_width}px")));
+                let content_width = qicut_page_css_content_dimension(
+                    style,
+                    f64::from(natural_width),
+                    padding[1] + padding[3],
+                )?;
+                positioned_style.push(("width".to_owned(), format!("{content_width}px")));
             }
             if !vertical_stretch
                 && qicut_page_css_value(style, "height")
                     .is_none_or(|value| value.eq_ignore_ascii_case("auto"))
             {
-                positioned_style.push(("height".to_owned(), format!("{natural_height}px")));
+                let content_height = qicut_page_css_content_dimension(
+                    style,
+                    f64::from(natural_height),
+                    padding[0] + padding[2],
+                )?;
+                positioned_style.push(("height".to_owned(), format!("{content_height}px")));
             }
         }
         return qicut_page_resolve_box(
             &node.element,
             &positioned_style,
-            qicut_page_containing_dimensions(index, nodes, styles, viewport),
-            qicut_page_computed_font_size_px(index, nodes, styles, viewport).unwrap_or(32.0),
+            containing,
+            font_size,
             text,
             viewport,
         )
@@ -1106,14 +1137,14 @@ fn qicut_page_flow_item_dimensions_at_depth(
     let explicit_height =
         qicut_page_css_value(style, "height").filter(|value| !value.eq_ignore_ascii_case("auto"));
     let width = if let Some(value) = explicit_width {
-        qicut_page_resolve_intrinsic_dimension(
+        let content_width = qicut_page_resolve_intrinsic_dimension(
             Some(value),
             1,
             parent_content_size.0,
             viewport,
             font_size,
-        )?
-        .saturating_add((padding[1] + padding[3]).round() as u32)
+        )?;
+        qicut_page_layout_outer_dimension(style, "width", content_width, padding[1] + padding[3])?
     } else {
         let outer_width = f64::from(parent_content_size.0) - margin[1] - margin[3];
         if !(1.0..=16_384.0).contains(&outer_width) {
@@ -1122,14 +1153,14 @@ fn qicut_page_flow_item_dimensions_at_depth(
         outer_width.round() as u32
     };
     let height = if let Some(value) = explicit_height {
-        qicut_page_resolve_intrinsic_dimension(
+        let content_height = qicut_page_resolve_intrinsic_dimension(
             Some(value),
             1,
             parent_content_size.1,
             viewport,
             font_size,
-        )?
-        .saturating_add((padding[0] + padding[2]).round() as u32)
+        )?;
+        qicut_page_layout_outer_dimension(style, "height", content_height, padding[0] + padding[2])?
     } else {
         qicut_page_intrinsic_dimensions_at_depth(index, nodes, styles, viewport, text, depth + 1)?.1
     };
@@ -1160,14 +1191,14 @@ fn qicut_page_intrinsic_dimensions_at_depth(
     let explicit_height =
         qicut_page_css_value(style, "height").filter(|value| !value.eq_ignore_ascii_case("auto"));
     if let (Some(width), Some(height)) = (explicit_width, explicit_height) {
-        let width = qicut_page_resolve_intrinsic_dimension(
+        let content_width = qicut_page_resolve_intrinsic_dimension(
             Some(width),
             1,
             containing.0,
             viewport,
             font_size,
         )?;
-        let height = qicut_page_resolve_intrinsic_dimension(
+        let content_height = qicut_page_resolve_intrinsic_dimension(
             Some(height),
             1,
             containing.1,
@@ -1176,8 +1207,18 @@ fn qicut_page_intrinsic_dimensions_at_depth(
         )?;
         let padding = qicut_page_padding(style, font_size, viewport, containing.0).ok()?;
         return Some((
-            width.saturating_add((padding[1] + padding[3]).round() as u32),
-            height.saturating_add((padding[0] + padding[2]).round() as u32),
+            qicut_page_layout_outer_dimension(
+                style,
+                "width",
+                content_width,
+                padding[1] + padding[3],
+            )?,
+            qicut_page_layout_outer_dimension(
+                style,
+                "height",
+                content_height,
+                padding[0] + padding[2],
+            )?,
         ));
     }
     let children = nodes
@@ -1226,11 +1267,7 @@ fn qicut_page_intrinsic_dimensions_at_depth(
             viewport,
         )
         .ok()?;
-        let padding = qicut_page_padding(style, font_size, viewport, containing.0).ok()?;
-        return Some((
-            width.saturating_add((padding[1] + padding[3]).round() as u32),
-            height.saturating_add((padding[0] + padding[2]).round() as u32),
-        ));
+        return Some((width, height));
     }
     if !node.text.trim().is_empty() {
         return None;
@@ -1264,8 +1301,8 @@ fn qicut_page_intrinsic_dimensions_at_depth(
     )?;
     let padding = qicut_page_padding(style, font_size, viewport, containing.0).ok()?;
     Some((
-        width.saturating_add((padding[1] + padding[3]).round() as u32),
-        height.saturating_add((padding[0] + padding[2]).round() as u32),
+        qicut_page_layout_outer_dimension(style, "width", width, padding[1] + padding[3])?,
+        qicut_page_layout_outer_dimension(style, "height", height, padding[0] + padding[2])?,
     ))
 }
 
@@ -1978,7 +2015,7 @@ fn qicut_page_resolve_flow_item_box_at_depth(
     Some((content_x + x, content_y + y, width, height))
 }
 
-fn qicut_page_padding(
+pub(super) fn qicut_page_padding(
     style: &[(String, String)],
     font_size: f64,
     viewport: (u32, u32),
