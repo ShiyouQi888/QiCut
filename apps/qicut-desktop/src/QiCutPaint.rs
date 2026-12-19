@@ -39,6 +39,7 @@ const QICUT_SAVED_STATUS: COLORREF = 0x00A5D42D;
 
 const QICUT_PANEL_EDGE: COLORREF = QICUT_BORDER;
 const QICUT_COLOR_SCOPE_SIDECAR_WIDTH: i32 = 232;
+static QICUT_TIMELINE_TRACK_LABEL_FONT: OnceLock<isize> = OnceLock::new();
 
 struct QiCutMaskInspectorView<'a> {
     mask: Option<qicut_project::QiCutMask>,
@@ -9274,7 +9275,22 @@ unsafe fn qicut_draw_track_row(
             badge,
             QICUT_TEXT,
         );
-        let track_label = qicut_timeline_elide_label(&track.name, 10);
+        let track_label_font = *QICUT_TIMELINE_TRACK_LABEL_FONT.get_or_init(|| {
+            let mut description = LOGFONTW {
+                lfHeight: -13,
+                lfWidth: 6,
+                lfWeight: 400,
+                ..LOGFONTW::default()
+            };
+            description.lfFaceName[..8].copy_from_slice(&[83, 101, 103, 111, 101, 32, 85, 73]);
+            CreateFontIndirectW(&description) as isize
+        });
+        let previous_track_label_font = if track_label_font != 0 {
+            Some(SelectObject(hdc, track_label_font as *mut _))
+        } else {
+            None
+        };
+        let track_label = qicut_timeline_elide_label_to_width(hdc, &track.name, 66);
         qicut_draw_text(
             hdc,
             48,
@@ -9288,6 +9304,12 @@ unsafe fn qicut_draw_track_row(
                 QICUT_TEXT_MUTED
             },
         );
+        if let Some(previous_font) = previous_track_label_font
+            && !previous_font.is_null()
+            && previous_font as isize != -1
+        {
+            SelectObject(hdc, previous_font);
+        }
         qicut_fill_rect(
             hdc,
             RECT {
@@ -10095,6 +10117,49 @@ fn qicut_timeline_elide_label(label: &str, max_chars: usize) -> String {
             "{}…",
             prefix.chars().take(max_chars - 1).collect::<String>()
         )
+    }
+}
+
+fn qicut_timeline_elide_label_to_width(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    label: &str,
+    max_width: i32,
+) -> String {
+    let text_width = |text: &str| {
+        let wide = text.encode_utf16().collect::<Vec<_>>();
+        let mut extent = windows_sys::Win32::Foundation::SIZE::default();
+        let result = unsafe {
+            windows_sys::Win32::Graphics::Gdi::GetTextExtentPoint32W(
+                hdc,
+                wide.as_ptr(),
+                wide.len().min(i32::MAX as usize) as i32,
+                &mut extent,
+            )
+        };
+        (result != 0).then_some(extent.cx)
+    };
+    let Some(label_width) = text_width(label) else {
+        return qicut_timeline_elide_label(label, max_width.max(0) as usize / 7);
+    };
+    if label_width <= max_width {
+        return label.to_owned();
+    }
+    let mut prefix = String::new();
+    for character in label.chars() {
+        let candidate = format!("{prefix}{character}…");
+        match text_width(&candidate) {
+            Some(width) if width <= max_width => {}
+            Some(_) => break,
+            None => {
+                return qicut_timeline_elide_label(label, max_width.max(0) as usize / 7);
+            }
+        }
+        prefix.push(character);
+    }
+    if prefix.is_empty() {
+        "…".to_owned()
+    } else {
+        format!("{prefix}…")
     }
 }
 
