@@ -317,6 +317,7 @@ struct QiCutCssPropertyKeyframes {
     property: QiCutAnimatedProperty,
     relative_to_base: bool,
     from_transform_property: bool,
+    source_is_stroke_dashoffset: bool,
     frames: Vec<QiCutCssPropertyKeyframe>,
 }
 
@@ -331,6 +332,7 @@ struct QiCutCssPropertyKeyframe {
 
 #[derive(Clone)]
 struct QiCutCssKeyframeMetadata {
+    source_is_stroke_dashoffset: bool,
     translate_percent_axes: u8,
     deferred_transform_declarations: Option<Arc<[(String, String)]>>,
     timing: Option<QiCutCssAnimationTiming>,
@@ -1678,6 +1680,7 @@ impl QiCutOpenFilmImporter {
             line,
         );
         let css_node_styles = qicut_css_page_node_styles(&page.nodes, &css_rules);
+        qicut_page_svg_apply_css_presentation_attributes(&mut page.nodes, &css_node_styles);
         qicut_openfilm_motion::qicut_apply_credits_roll_motion(
             &page.script_text,
             &mut page.nodes,
@@ -2162,6 +2165,35 @@ impl QiCutOpenFilmImporter {
                                 format!("SVG {property} style was not imported: {message}."),
                             ),
                         }
+                    }
+                }
+                if let Some(track) = qicut_page_svg_css_stroke_trim_animation(
+                    node_index,
+                    &page.nodes,
+                    &css_node_styles,
+                    QiCutCssAnimationContext {
+                        keyframes: &css_keyframes,
+                        clip_duration_us: page_duration_us,
+                        stage_dimensions: (page_width, page_height),
+                        base_dimensions: clip_path_base_dimensions,
+                        transform_reference_dimensions,
+                        base_visual: &clip_visual,
+                        clip_path_base_geometry: None,
+                        static_transform: None,
+                    },
+                    &mut page.diagnostics,
+                ) {
+                    if layer_animations.iter().any(|existing| {
+                        existing.property == QiCutAnimatedProperty::StrokeTrimPercent
+                    }) {
+                        qicut_push_diagnostic(
+                            &mut page.diagnostics,
+                            "page_svg_stroke_trim_animation_conflict",
+                            element.line,
+                            "The SVG root and a descendant path both animate stroke trim; the child animation was omitted.",
+                        );
+                    } else {
+                        layer_animations.push(track);
                     }
                 }
                 let trim_tracks = layer_animations
@@ -5732,6 +5764,192 @@ fn qicut_page_node_is_inside_svg(node_index: usize, nodes: &[QiCutOpenFilmNode])
     false
 }
 
+fn qicut_page_node_svg_ancestor(node_index: usize, nodes: &[QiCutOpenFilmNode]) -> Option<usize> {
+    let mut ancestor = nodes.get(node_index)?.parent;
+    while let Some(index) = ancestor {
+        let node = nodes.get(index)?;
+        if node.element.tag == "svg" {
+            return Some(index);
+        }
+        ancestor = node.parent;
+    }
+    None
+}
+
+fn qicut_page_svg_shape_declarations(
+    node_index: usize,
+    svg_node_index: usize,
+    nodes: &[QiCutOpenFilmNode],
+    css_node_styles: &[Vec<(String, String)>],
+) -> Vec<(String, String)> {
+    let mut declarations = Vec::new();
+    if nodes.get(node_index).is_none() {
+        return declarations;
+    }
+    for property in ["stroke", "stroke-dasharray", "stroke-dashoffset"] {
+        let inherited_css = css_node_styles.get(node_index).and_then(|styles| {
+            qicut_page_inherited_css_value(node_index, nodes, css_node_styles, styles, property)
+        });
+        let inherited_attribute = if inherited_css.is_none() {
+            let mut ancestor = Some(node_index);
+            let mut value = None;
+            while let Some(index) = ancestor {
+                let Some(node) = nodes.get(index) else {
+                    break;
+                };
+                if let Some(attribute) = node.element.attrs.get(property) {
+                    value = Some(attribute.clone());
+                    break;
+                }
+                if index == svg_node_index {
+                    break;
+                }
+                ancestor = node.parent;
+            }
+            value
+        } else {
+            None
+        };
+        if let Some(value) = inherited_css.or(inherited_attribute) {
+            declarations.push((property.to_owned(), value));
+        }
+    }
+    if let Some(styles) = css_node_styles.get(node_index) {
+        declarations.extend(styles.iter().cloned());
+    }
+    declarations
+}
+
+fn qicut_page_svg_apply_css_presentation_attributes(
+    nodes: &mut [QiCutOpenFilmNode],
+    css_node_styles: &[Vec<(String, String)>],
+) {
+    const SVG_CSS_PRESENTATION_ATTRIBUTES: &[&str] = &[
+        "clip-path",
+        "color",
+        "fill",
+        "fill-opacity",
+        "fill-rule",
+        "opacity",
+        "stroke",
+        "stroke-dasharray",
+        "stroke-dashoffset",
+        "stroke-linecap",
+        "stroke-linejoin",
+        "stroke-miterlimit",
+        "stroke-opacity",
+        "stroke-width",
+        "stop-color",
+        "stop-opacity",
+        "transform",
+    ];
+    for node_index in 0..nodes.len() {
+        if nodes[node_index].element.tag != "svg"
+            && !qicut_page_node_is_inside_svg(node_index, nodes)
+        {
+            continue;
+        }
+        let Some(declarations) = css_node_styles.get(node_index) else {
+            continue;
+        };
+        for property in SVG_CSS_PRESENTATION_ATTRIBUTES {
+            let Some(value) = qicut_page_css_value(declarations, property).map(str::to_owned)
+            else {
+                continue;
+            };
+            nodes[node_index]
+                .element
+                .attrs
+                .insert((*property).to_owned(), value);
+        }
+    }
+}
+
+fn qicut_page_svg_css_stroke_trim_animation(
+    svg_node_index: usize,
+    nodes: &[QiCutOpenFilmNode],
+    css_node_styles: &[Vec<(String, String)>],
+    context: QiCutCssAnimationContext<'_>,
+    diagnostics: &mut Vec<QiCutDiagnostic>,
+) -> Option<QiCutAnimationTrack> {
+    const SVG_DRAWING_TAGS: &[&str] = &[
+        "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
+    ];
+    let drawing_nodes = nodes
+        .iter()
+        .enumerate()
+        .filter(|(node_index, node)| {
+            SVG_DRAWING_TAGS.contains(&node.element.tag.as_str())
+                && qicut_page_node_svg_ancestor(*node_index, nodes) == Some(svg_node_index)
+                && !nodes[*node_index].element.tag.is_empty()
+                && !qicut_page_node_is_inside_svg_definition(*node_index, svg_node_index, nodes)
+        })
+        .map(|(node_index, _)| node_index)
+        .collect::<Vec<_>>();
+    let trim_nodes = drawing_nodes
+        .iter()
+        .copied()
+        .filter(|node_index| {
+            let declarations = qicut_page_svg_shape_declarations(
+                *node_index,
+                svg_node_index,
+                nodes,
+                css_node_styles,
+            );
+            qicut_page_css_value(&declarations, "stroke")
+                .is_some_and(|stroke| !stroke.trim().eq_ignore_ascii_case("none"))
+                && qicut_page_css_value(&declarations, "stroke-dasharray")
+                    .and_then(qicut_parse_css_svg_stroke_dash_length)
+                    .is_some()
+        })
+        .collect::<Vec<_>>();
+    if trim_nodes.is_empty() {
+        return None;
+    }
+    if trim_nodes.len() != 1 {
+        qicut_push_diagnostic(
+            diagnostics,
+            "page_svg_stroke_trim_animation_not_imported",
+            nodes[svg_node_index].element.line,
+            "Animated stroke-dashoffset needs one measurable dashed drawing path per imported SVG layer.",
+        );
+        return None;
+    }
+    let node_index = trim_nodes[0];
+    let element = &nodes[node_index].element;
+    let declarations =
+        qicut_page_svg_shape_declarations(node_index, svg_node_index, nodes, css_node_styles);
+    let mut child_diagnostics = Vec::new();
+    let animations =
+        qicut_parse_css_visual_animations(element, &declarations, context, &mut child_diagnostics);
+    diagnostics.extend(child_diagnostics);
+    animations
+        .tracks
+        .into_iter()
+        .find(|track| track.property == QiCutAnimatedProperty::StrokeTrimPercent)
+}
+
+fn qicut_page_node_is_inside_svg_definition(
+    node_index: usize,
+    svg_node_index: usize,
+    nodes: &[QiCutOpenFilmNode],
+) -> bool {
+    let mut ancestor = nodes.get(node_index).and_then(|node| node.parent);
+    while let Some(index) = ancestor {
+        let Some(node) = nodes.get(index) else {
+            return false;
+        };
+        if matches!(node.element.tag.as_str(), "defs" | "clipPath") {
+            return true;
+        }
+        if index == svg_node_index {
+            break;
+        }
+        ancestor = node.parent;
+    }
+    false
+}
+
 fn qicut_scan_openfilm_html(html: &str, capture_nodes: bool) -> QiCutOpenFilmScan {
     let scan = QiCutOpenFilmScan {
         capture_nodes,
@@ -6633,7 +6851,8 @@ fn qicut_parse_css_keyframes(
                         | "opacity"
                         | "border-radius"
                         | "transform"
-                ) && !(allow_stroke_trim && property == "--fx-trim")
+                ) && !(allow_stroke_trim
+                    && matches!(property.as_str(), "--fx-trim" | "stroke-dashoffset"))
                     && qicut_openfilm_face_retouch_parameter(property).is_none()
                     && qicut_openfilm_face_retouch_pigment(property).is_none()
             }) {
@@ -6717,6 +6936,14 @@ fn qicut_parse_css_keyframes(
                     });
                 }
                 for (property, relative_to_base, value) in &parsed_values.values {
+                    let source_is_stroke_dashoffset = *property
+                        == QiCutAnimatedProperty::StrokeTrimPercent
+                        && keyframe_declarations
+                            .iter()
+                            .any(|(name, _)| name == "stroke-dashoffset")
+                        && !keyframe_declarations
+                            .iter()
+                            .any(|(name, _)| name == "--fx-trim");
                     let from_transform_property = declarations
                         .iter()
                         .any(|(property, _)| property == "transform")
@@ -6747,6 +6974,7 @@ fn qicut_parse_css_keyframes(
                         progress,
                         value.clone(),
                         QiCutCssKeyframeMetadata {
+                            source_is_stroke_dashoffset,
                             translate_percent_axes,
                             deferred_transform_declarations,
                             timing: keyframe_timing,
@@ -7027,6 +7255,38 @@ fn qicut_parse_css_filter_keyframe_values(
     Ok(values)
 }
 
+fn qicut_parse_css_svg_stroke_length(value: &str) -> Option<f64> {
+    let value = value.trim();
+    let number = value.strip_suffix("px").unwrap_or(value).trim();
+    if number.contains('%') || number.is_empty() {
+        return None;
+    }
+    number
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+}
+
+fn qicut_parse_css_svg_stroke_dash_length(value: &str) -> Option<f64> {
+    let mut components = value
+        .split(|character: char| character.is_ascii_whitespace() || character == ',')
+        .filter(|component| !component.is_empty());
+    let first = components.next()?;
+    let second = components.next();
+    if components.next().is_some() || second.is_some_and(|other| other != first) {
+        return None;
+    }
+    qicut_parse_css_svg_stroke_length(first).filter(|length| *length > 0.0)
+}
+
+fn qicut_css_svg_stroke_trim_percent(offset: f64, dash_length: f64) -> Option<f64> {
+    (offset.is_finite()
+        && dash_length.is_finite()
+        && dash_length > 0.0
+        && (0.0..=dash_length).contains(&offset))
+    .then_some(100.0 * (1.0 - offset / dash_length))
+}
+
 fn qicut_parse_css_keyframe_values(
     declarations: &[(String, String)],
     keyframe_declarations: &[(String, String)],
@@ -7138,6 +7398,34 @@ fn qicut_parse_css_keyframe_values(
                     1,
                     format!(
                         "@keyframes {animation_name} has an invalid --fx-trim value; use a number from 0 through 100."
+                    ),
+                );
+            }
+        }
+    }
+    if allow_stroke_trim
+        && !keyframe_declarations
+            .iter()
+            .any(|(property, _)| property == "--fx-trim")
+        && let Some(value) = keyframe_declarations
+            .iter()
+            .rev()
+            .find(|(property, _)| property == "stroke-dashoffset")
+            .map(|(_, value)| value)
+    {
+        let property = QiCutAnimatedProperty::StrokeTrimPercent;
+        match qicut_parse_css_svg_stroke_length(value) {
+            Some(value) if value.abs() <= 65_536.0 => {
+                values.push((property, false, QiCutValue::Scalar { value }));
+            }
+            _ => {
+                invalid.push(property);
+                qicut_push_diagnostic(
+                    diagnostics,
+                    "invalid_css_keyframe_value",
+                    1,
+                    format!(
+                        "@keyframes {animation_name} has an invalid SVG stroke-dashoffset value; use one finite unitless or px length."
                     ),
                 );
             }
@@ -7678,6 +7966,7 @@ fn qicut_css_push_keyframe(
     metadata: QiCutCssKeyframeMetadata,
 ) {
     let QiCutCssKeyframeMetadata {
+        source_is_stroke_dashoffset,
         translate_percent_axes,
         deferred_transform_declarations,
         timing,
@@ -7686,6 +7975,7 @@ fn qicut_css_push_keyframe(
         track.property == property
             && track.relative_to_base == relative_to_base
             && track.from_transform_property == from_transform_property
+            && track.source_is_stroke_dashoffset == source_is_stroke_dashoffset
     }) {
         if property == QiCutAnimatedProperty::CustomMaskCss
             && let Some(existing) = track
@@ -7736,6 +8026,7 @@ fn qicut_css_push_keyframe(
             property,
             relative_to_base,
             from_transform_property,
+            source_is_stroke_dashoffset,
             frames: vec![QiCutCssPropertyKeyframe {
                 progress,
                 value,
@@ -8452,12 +8743,14 @@ fn qicut_css_clip_path_visual_tracks(
             property: QiCutAnimatedProperty::MaskPosition,
             relative_to_base: false,
             from_transform_property: false,
+            source_is_stroke_dashoffset: false,
             frames: position_frames,
         },
         QiCutCssPropertyKeyframes {
             property: QiCutAnimatedProperty::MaskSize,
             relative_to_base: false,
             from_transform_property: false,
+            source_is_stroke_dashoffset: false,
             frames: size_frames,
         },
     ];
@@ -8466,6 +8759,7 @@ fn qicut_css_clip_path_visual_tracks(
             property: QiCutAnimatedProperty::MaskCornerRadiiPercent,
             relative_to_base: false,
             from_transform_property: false,
+            source_is_stroke_dashoffset: false,
             frames: corner_frames,
         });
     }
@@ -9069,7 +9363,74 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 context.base_dimensions,
             )
         };
+        let stroke_dash_length = css_track.source_is_stroke_dashoffset.then(|| {
+            qicut_page_css_value(declarations, "stroke-dasharray")
+                .and_then(qicut_parse_css_svg_stroke_dash_length)
+        });
+        let baseline = if css_track.source_is_stroke_dashoffset {
+            let Some(dash_length) = stroke_dash_length.flatten() else {
+                qicut_css_animation_warning(
+                    element,
+                    diagnostics,
+                    "SVG stroke-dashoffset keyframes need one positive stroke-dasharray length",
+                );
+                continue;
+            };
+            let baseline_offset = match qicut_page_css_value(declarations, "stroke-dashoffset") {
+                None => Some(0.0),
+                Some(value)
+                    if matches!(
+                        value.trim().to_ascii_lowercase().as_str(),
+                        "initial" | "unset"
+                    ) =>
+                {
+                    Some(0.0)
+                }
+                Some(value) => qicut_parse_css_svg_stroke_length(value),
+            };
+            let Some(baseline_percent) = baseline_offset
+                .and_then(|offset| qicut_css_svg_stroke_trim_percent(offset, dash_length))
+            else {
+                qicut_css_animation_warning(
+                    element,
+                    diagnostics,
+                    "static SVG stroke-dashoffset must be between zero and its single dash length",
+                );
+                continue;
+            };
+            QiCutValue::Scalar {
+                value: baseline_percent,
+            }
+        } else {
+            baseline
+        };
         let mut frames = css_track.frames.clone();
+        if css_track.source_is_stroke_dashoffset {
+            let dash_length = stroke_dash_length.flatten().unwrap_or_default();
+            let mut frames_valid = true;
+            for frame in &mut frames {
+                let QiCutValue::Scalar { value: offset } = &frame.value else {
+                    frames_valid = false;
+                    break;
+                };
+                let Some(trim_percent) = qicut_css_svg_stroke_trim_percent(*offset, dash_length)
+                else {
+                    frames_valid = false;
+                    break;
+                };
+                frame.value = QiCutValue::Scalar {
+                    value: trim_percent,
+                };
+            }
+            if !frames_valid {
+                qicut_css_animation_warning(
+                    element,
+                    diagnostics,
+                    "SVG stroke-dashoffset keyframes must stay between zero and the single dash length",
+                );
+                continue;
+            }
+        }
         let mut deferred_transform_valid = true;
         if css_track.from_transform_property {
             for frame in &mut frames {
@@ -10585,10 +10946,12 @@ fn qicut_parse_css_animation_shorthand(
         } else if let Some(time) = qicut_parse_css_time_allow_zero(token) {
             if duration.is_none() && time > 0 {
                 duration = Some(time);
-            } else if delay.replace(time).is_some() {
-                return Err("animation shorthand supports one duration and one delay".to_owned());
+            } else if duration.is_some() && delay.is_none() {
+                delay = Some(time);
             } else {
-                return Err("animation shorthand duration must be positive".to_owned());
+                return Err(
+                    "animation shorthand supports one positive duration and one delay".to_owned(),
+                );
             }
         } else if let Some(parsed_timing) = qicut_parse_css_animation_timing(token) {
             if timing.replace(parsed_timing).is_some() {

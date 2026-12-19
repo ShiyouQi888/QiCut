@@ -10,7 +10,7 @@ OpenFilm 的 11 个内嵌动态贴纸可通过 `media.library_search` / `media.l
 
 - OpenFilm 锚点 X/Y 是两条独立动画通道；用 `anchor_x`、`anchor_y` 标量属性分别保留各自的时间和缓动。旧工程或需要同步两轴时仍可用 `anchor` vector2。两者同时存在时，轴向轨覆盖对应 vector 分量。先调用 `animation.property.catalog` 获取当前值形状与边界。
 
-- OpenFilm 静态页面中的 SVG 描边 Trim 会迁移为 SVG 合成图层的 `stroke_trim_percent` 标量轨，范围 0–100。支持的 SVG 描边图形必须共享同一个正 `stroke-dasharray` 长度；该轨以合成图层本地时间逐输出帧采样，并进入共享预览/导出。可用 `animation.property.catalog` 查询该属性，再用常规 `animation.set_keyframes` / `animation.patch_keyframes` 编辑。OpenFilm 导出会将静态 SVG 和单条兼容 Trim 轨写成可编辑 inline SVG/CSS；其他 SVG 动画属性仍需有损拍平。
+- OpenFilm 静态页面中的 SVG 描边 Trim 会迁移为 SVG 合成图层的 `stroke_trim_percent` 标量轨，范围 0–100。导入器保留正有限 `pathLength`，并把路径匹配到的 SVG CSS 描边样式写入原生 SVG；兼容的 `--fx-trim` 与 CSS `stroke-dashoffset` 关键帧都会映射到该轨。受支持的图层仅包含一个带正 `stroke-dasharray` 的绘图元素，关键帧 offset 必须保持在 `0..=dasharray`。该轨以合成图层本地时间逐输出帧采样，并进入共享预览/导出。可用 `animation.property.catalog` 查询该属性，再用常规 `animation.set_keyframes` / `animation.patch_keyframes` 编辑。OpenFilm 导出会将静态 SVG 和单条兼容 Trim 轨写成可编辑 inline SVG/CSS；其他 SVG 动画属性仍需有损拍平。
 
 - Windows 桌面可从 `Transitions → Clip Motion - In/Out/Loop` 使用与 MCP 相同的 27 个 OpenFilm 片段动画预设。先选中单个 Video 或 Overlay 片段；重新应用会替换所选槽位并保留覆盖区间外的关键帧，`Clear … Motion` 会按原快照恢复该槽位。该操作进入同一可撤销工程事务。
 - 时间以整数微秒传递，并遵循工具 schema 的局部时间语义；切分后先读取目标片段，再按其动画偏移编辑。

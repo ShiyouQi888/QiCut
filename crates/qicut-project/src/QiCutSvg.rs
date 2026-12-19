@@ -30,6 +30,7 @@ const QICUT_SVG_ATTRIBUTES: &[&str] = &[
     "width",
     "height",
     "viewBox",
+    "pathLength",
     "preserveAspectRatio",
     "x",
     "y",
@@ -408,6 +409,19 @@ fn qicut_validate_svg_node<'a, 'input>(
                 || !ids.insert(value.to_owned()))
         {
             return Err("SVG ids must be unique, non-empty local identifiers".to_owned());
+        }
+        if name == "pathLength"
+            && (!matches!(
+                node.tag_name().name(),
+                "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon"
+            ) || value
+                .parse::<f64>()
+                .ok()
+                .is_none_or(|length| !length.is_finite() || length <= 0.0))
+        {
+            return Err(
+                "SVG pathLength must be a positive finite number on a drawing element".to_owned(),
+            );
         }
         qicut_collect_svg_local_references(value, references)?;
     }

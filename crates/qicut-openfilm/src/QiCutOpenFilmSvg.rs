@@ -514,6 +514,7 @@ fn qicut_svg_element_name(name: &str) -> &str {
 fn qicut_svg_attribute_name(name: &str) -> &str {
     match name {
         "viewbox" => "viewBox",
+        "pathlength" => "pathLength",
         "preserveaspectratio" => "preserveAspectRatio",
         "gradienttransform" => "gradientTransform",
         "gradientunits" => "gradientUnits",
