@@ -7354,6 +7354,7 @@ impl QiCutMcpServer {
             "provider_media_search": {
                 "unified_search_and_take_tools": ["media.search_remote", "media.take_remote"],
                 "supported_providers": ["pexels", "pixabay", "openverse"],
+                "openfilm_search_provider_coverage": "Pexels and Pixabay cover OpenFilm's built-in image-search and video-search provider routes; anonymous Openverse image search is an additional QiCut provider",
                 "take_revalidates_remote_selection": true,
                 "provider_api_keys": "QiCut user settings only; tool arguments cannot supply credentials",
                 "pixabay_photo_search": "Available through a user-configured https://pixabay.com service with a protected API key; results use safe search and selected takes are re-resolved by repeating the search",
@@ -7819,7 +7820,6 @@ impl QiCutMcpServer {
                 "color.full_ocio_pipeline",
                 "caption.full_css_visual_workbench",
                 "masks.arbitrary_css_mask_runtime_and_compositing",
-                "media.remote_search_additional_providers",
                 "media.video_generation_external_video_audio_references",
                 "media.video_generation_other_providers",
                 "plugin.sdk",
