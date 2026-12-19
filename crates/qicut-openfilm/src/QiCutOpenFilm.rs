@@ -16,15 +16,16 @@ mod qicut_openfilm_composition_export;
 mod qicut_openfilm_css_layout;
 #[path = "QiCutOpenFilmPageBox.rs"]
 mod qicut_openfilm_page_box;
+#[path = "QiCutOpenFilmPageLayout.rs"]
+mod qicut_openfilm_page_layout;
 #[path = "QiCutOpenFilmParticles.rs"]
 mod qicut_openfilm_particles;
 #[path = "QiCutOpenFilmStaggeredText.rs"]
 mod qicut_openfilm_staggered_text;
 #[path = "QiCutOpenFilmTitleLibrary.rs"]
 mod qicut_openfilm_title_library;
-use qicut_openfilm_page_box::{
-    qicut_page_containing_dimensions, qicut_page_resolve_box, qicut_page_resolve_flex_item_box,
-};
+use qicut_openfilm_page_box::{qicut_page_containing_dimensions, qicut_page_resolve_box};
+use qicut_openfilm_page_layout::qicut_page_resolve_layout_box;
 pub use qicut_openfilm_title_library::{
     QiCutOpenFilmTitleField, QiCutOpenFilmTitleImport, QiCutOpenFilmTitleTemplate,
     qicut_openfilm_discard_title_template_files, qicut_openfilm_import_title_template,
@@ -1802,7 +1803,7 @@ impl QiCutOpenFilmImporter {
                     .or(custom_qicut_text.map(String::as_str))
                     .unwrap_or(&node.text),
             );
-            let flex_item_box = qicut_page_resolve_flex_item_box(
+            let flex_item_box = qicut_page_resolve_layout_box(
                 node_index,
                 &page.nodes,
                 &css_node_styles,
