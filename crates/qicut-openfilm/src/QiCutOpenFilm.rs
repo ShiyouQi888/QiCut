@@ -4876,6 +4876,10 @@ fn qicut_parse_page_layer_visual(
     }
     for (property, value) in declarations {
         let unsupported = match property.as_str() {
+            // Custom properties are inputs to the declarations which consume them; the native
+            // importer resolves var() before interpreting visual properties. A variable by
+            // itself has no rendered appearance and should not require partial-conversion consent.
+            _ if property.starts_with("--") => false,
             "position" => !matches!(value.as_str(), "absolute" | "fixed"),
             "display" => !matches!(
                 value.to_ascii_lowercase().as_str(),
@@ -12050,12 +12054,8 @@ fn qicut_append_static_page_pseudo_layers(
                 continue;
             }
             let Some(content_value) = qicut_page_css_value(&declarations, "content") else {
-                qicut_css_warning(
-                    diagnostics,
-                    &node.element,
-                    "content",
-                    "pseudo-element styling has no supported generated content",
-                );
+                // ::before/::after do not create a box when content is omitted (the CSS initial
+                // value is normal). The inherited host declarations alone are not a pseudo-element.
                 continue;
             };
             let generated_content = match qicut_parse_static_css_generated_content(
@@ -12507,6 +12507,11 @@ fn qicut_css_page_pseudo_declarations(
                 &rule.declarations,
             ));
         }
+    }
+    // No matching pseudo rule means the browser creates no pseudo-element. In particular, do not
+    // treat inherited host text styles or custom properties as evidence of a generated layer.
+    if matching_rules.is_empty() {
+        return Vec::new();
     }
     matching_rules.sort_by_key(|(specificity, order, _)| (*specificity, *order));
     declarations.extend(
