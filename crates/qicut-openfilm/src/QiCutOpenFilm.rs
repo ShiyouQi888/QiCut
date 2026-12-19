@@ -14,6 +14,8 @@ mod qicut_openfilm_clip_path;
 mod qicut_openfilm_composition_export;
 #[path = "QiCutOpenFilmCssLayout.rs"]
 mod qicut_openfilm_css_layout;
+#[path = "QiCutOpenFilmPageBorder.rs"]
+mod qicut_openfilm_page_border;
 #[path = "QiCutOpenFilmPageBox.rs"]
 mod qicut_openfilm_page_box;
 #[path = "QiCutOpenFilmPageLayout.rs"]
@@ -26,6 +28,9 @@ mod qicut_openfilm_particles;
 mod qicut_openfilm_staggered_text;
 #[path = "QiCutOpenFilmTitleLibrary.rs"]
 mod qicut_openfilm_title_library;
+use qicut_openfilm_page_border::{
+    QiCutOpenFilmPageBorder, qicut_page_border_svg, qicut_page_parse_border,
+};
 use qicut_openfilm_page_box::{qicut_page_containing_dimensions, qicut_page_resolve_box};
 use qicut_openfilm_page_layout::{
     QiCutOpenFilmPageFontDatabase, qicut_page_local_font_database, qicut_page_padding,
@@ -345,6 +350,7 @@ struct QiCutOpenFilmPageLayerVisual {
     visual: QiCutLayerVisual,
     clip_visual: QiCutClipVisual,
     text_insets_px: [f64; 4],
+    border: Option<QiCutOpenFilmPageBorder>,
     box_shadow_effect: Option<QiCutEffect>,
     static_transform: Option<QiCutOpenFilmTransform>,
     transform_reference_dimensions: (u32, u32),
@@ -1713,6 +1719,7 @@ impl QiCutOpenFilmImporter {
         );
         let mut layers = Vec::new();
         let mut layer_node_indexes = Vec::new();
+        let mut pending_page_borders = Vec::new();
         let mut child_count = vec![0_usize; page.nodes.len()];
         let mut qicut_text_descendants = vec![false; page.nodes.len()];
         for node in &page.nodes {
@@ -1791,9 +1798,15 @@ impl QiCutOpenFilmImporter {
             let has_background = qicut_page_css_value(declarations, "background-color")
                 .or_else(|| qicut_page_css_value(declarations, "background"))
                 .is_some_and(|value| !value.eq_ignore_ascii_case("transparent"));
+            let has_border = declarations.iter().any(|(property, _)| {
+                matches!(
+                    property.as_str(),
+                    "border" | "border-width" | "border-style" | "border-color"
+                ) || (property.starts_with("border-") && property != "border-radius")
+            });
             let is_image = element.tag == "img";
             let is_svg = element.tag == "svg";
-            if !has_text && !has_background && !is_image && !is_svg {
+            if !has_text && !has_background && !has_border && !is_image && !is_svg {
                 continue;
             }
             if has_text
@@ -1834,6 +1847,7 @@ impl QiCutOpenFilmImporter {
                 visual: mut layer_visual,
                 mut clip_visual,
                 text_insets_px,
+                border,
                 box_shadow_effect,
                 static_transform,
                 transform_reference_dimensions,
@@ -2112,6 +2126,19 @@ impl QiCutOpenFilmImporter {
                     element.line,
                     "OpenFilm Trim keyframes apply only to SVG path layers and were omitted here.",
                 );
+            }
+            if let Some(border) = border {
+                let animations = layer_animations
+                    .iter()
+                    .filter(|track| {
+                        !matches!(
+                            track.property,
+                            QiCutAnimatedProperty::Text | QiCutAnimatedProperty::StrokeTrimPercent
+                        )
+                    })
+                    .cloned()
+                    .collect();
+                pending_page_borders.push((node_index, border, layer_visual.clone(), animations));
             }
             if is_svg {
                 let circles: Vec<_> = page
@@ -2828,6 +2855,46 @@ impl QiCutOpenFilmImporter {
             used_ids,
             &mut page.diagnostics,
         );
+        for (node_index, border, visual, animations) in pending_page_borders {
+            if layers.len() >= QICUT_OPENFILM_MAX_PAGE_LAYERS {
+                qicut_push_diagnostic(
+                    &mut page.diagnostics,
+                    "page_layer_limit_reached",
+                    page.nodes[node_index].element.line,
+                    "Static page conversion is limited to 4096 native composition layers.",
+                );
+                break;
+            }
+            let width = visual.width_px.unwrap_or(page_width);
+            let height = visual.height_px.unwrap_or(page_height);
+            let svg =
+                match qicut_page_border_svg(width, height, visual.border_radius_percent, &border) {
+                    Ok(svg) => svg,
+                    Err(message) => {
+                        qicut_css_warning(
+                            &mut page.diagnostics,
+                            &page.nodes[node_index].element,
+                            "border",
+                            &message,
+                        );
+                        continue;
+                    }
+                };
+            let element = &page.nodes[node_index].element;
+            layers.push(QiCutLayer {
+                id: qicut_unique_id("layer", &format!("page_{node_index}_border"), used_ids),
+                name: element
+                    .attrs
+                    .get("id")
+                    .cloned()
+                    .unwrap_or_else(|| format!("{} border", element.tag)),
+                content: QiCutLayerContent::Svg { svg },
+                visual,
+                animations,
+                text_animation: None,
+            });
+            layer_node_indexes.push((node_index, 2_u8));
+        }
         let mut layers_with_nodes = layers
             .into_iter()
             .zip(layer_node_indexes)
@@ -4701,6 +4768,26 @@ fn qicut_parse_page_layer_visual(
         flex_item_box,
         stage_dimensions,
     } = layout;
+    let border = match qicut_page_parse_border(
+        declarations,
+        text_font_size_px,
+        viewport_dimensions,
+        &current_color,
+    ) {
+        Ok(border) => border,
+        Err(message) => {
+            qicut_css_warning(diagnostics, element, "border", &message);
+            None
+        }
+    };
+    if border.is_some() {
+        qicut_css_approximation_warning(
+            diagnostics,
+            element,
+            "border",
+            "the uniform edge is a native SVG overlay inside the resolved layer box; CSS content-box and flex-item border sizing can differ",
+        );
+    }
     let position = qicut_page_css_value(declarations, "position");
     let (x_px, y_px, mut width_px, mut height_px) = if let Some(flex_item_box) = flex_item_box {
         flex_item_box
@@ -5144,7 +5231,9 @@ fn qicut_parse_page_layer_visual(
                     text_font_size_px,
                 )
             }
-            "border" | "overflow" | "font" | "background-image" => true,
+            "border" | "border-width" | "border-style" | "border-color" => false,
+            property if property.starts_with("border-") => false,
+            "overflow" | "font" | "background-image" => true,
             "box-shadow" => box_shadow_error.is_some(),
             "right"
             | "bottom"
@@ -5222,6 +5311,7 @@ fn qicut_parse_page_layer_visual(
         visual,
         clip_visual,
         text_insets_px,
+        border,
         box_shadow_effect,
         static_transform: applied_static_transform,
         transform_reference_dimensions,
@@ -12650,10 +12740,18 @@ fn qicut_append_static_page_pseudo_layers(
                 );
             }
             let has_text = !generated_content.is_empty();
-            if !has_text && background_fill.is_none() {
+            let has_border = declarations.iter().any(|(property, _)| {
+                matches!(
+                    property.as_str(),
+                    "border" | "border-width" | "border-style" | "border-color"
+                ) || (property.starts_with("border-") && property != "border-radius")
+            });
+            if !has_text && background_fill.is_none() && !has_border {
                 continue;
             }
-            let required_layers = usize::from(background_fill.is_some()) + usize::from(has_text);
+            let required_layers = usize::from(background_fill.is_some())
+                + usize::from(has_text)
+                + usize::from(has_border);
             if layers.len().saturating_add(required_layers) > QICUT_OPENFILM_MAX_PAGE_LAYERS {
                 qicut_push_diagnostic(
                     diagnostics,
@@ -12742,6 +12840,7 @@ fn qicut_append_static_page_pseudo_layers(
                 mut visual,
                 mut clip_visual,
                 text_insets_px,
+                border,
                 box_shadow_effect,
                 static_transform,
                 transform_reference_dimensions,
@@ -13013,10 +13112,44 @@ fn qicut_append_static_page_pseudo_layers(
                         text_transform,
                     },
                     visual: text_layer_visual,
-                    animations,
+                    animations: animations.clone(),
                     text_animation: None,
                 });
                 layer_node_indexes.push((node_index, paint_slot));
+            }
+            if let Some(border) = border {
+                let width = visual.width_px.unwrap_or(viewport_dimensions.0);
+                let height = visual.height_px.unwrap_or(viewport_dimensions.1);
+                match qicut_page_border_svg(width, height, visual.border_radius_percent, &border) {
+                    Ok(svg) => {
+                        let id = qicut_unique_id(
+                            "layer",
+                            &format!("page_{node_index}_{label}_border"),
+                            used_ids,
+                        );
+                        layers.push(QiCutLayer {
+                            id,
+                            name: format!("{} ::{label} border", node.element.tag),
+                            content: QiCutLayerContent::Svg { svg },
+                            visual,
+                            animations: animations
+                                .into_iter()
+                                .filter(|track| {
+                                    !matches!(
+                                        track.property,
+                                        QiCutAnimatedProperty::Text
+                                            | QiCutAnimatedProperty::StrokeTrimPercent
+                                    )
+                                })
+                                .collect(),
+                            text_animation: None,
+                        });
+                        layer_node_indexes.push((node_index, paint_slot));
+                    }
+                    Err(message) => {
+                        qicut_css_warning(diagnostics, &node.element, "border", &message)
+                    }
+                }
             }
         }
     }
