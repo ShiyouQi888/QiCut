@@ -53,12 +53,12 @@ pub(super) fn qicut_apply_credits_roll_motion(
         return false;
     }
     let Some((_, roll_y, _, _)) =
-        super::qicut_page_resolve_layout_box(roll_index, nodes, styles, viewport, None)
+        super::qicut_page_resolve_layout_box(roll_index, nodes, styles, viewport, None, None)
     else {
         return false;
     };
     let Some((_, last_y, _, last_height)) =
-        super::qicut_page_resolve_layout_box(last_index, nodes, styles, viewport, None)
+        super::qicut_page_resolve_layout_box(last_index, nodes, styles, viewport, None, None)
     else {
         return false;
     };

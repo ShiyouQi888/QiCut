@@ -27,7 +27,10 @@ mod qicut_openfilm_staggered_text;
 #[path = "QiCutOpenFilmTitleLibrary.rs"]
 mod qicut_openfilm_title_library;
 use qicut_openfilm_page_box::{qicut_page_containing_dimensions, qicut_page_resolve_box};
-use qicut_openfilm_page_layout::{qicut_page_padding, qicut_page_resolve_layout_box};
+use qicut_openfilm_page_layout::{
+    QiCutOpenFilmPageFontDatabase, qicut_page_local_font_database, qicut_page_padding,
+    qicut_page_resolve_layout_box,
+};
 pub use qicut_openfilm_title_library::{
     QiCutOpenFilmTitleField, QiCutOpenFilmTitleImport, QiCutOpenFilmTitleTemplate,
     qicut_openfilm_discard_title_template_files, qicut_openfilm_import_title_template,
@@ -1609,6 +1612,8 @@ impl QiCutOpenFilmImporter {
             created_files: created_font_files,
             diagnostics: &mut page.diagnostics,
         });
+        let layout_font_database =
+            qicut_page_local_font_database(root, &page_relative_path, project_fonts)?;
         page.diagnostics
             .extend(
                 stylesheet_diagnostics
@@ -1823,6 +1828,7 @@ impl QiCutOpenFilmImporter {
                 &css_node_styles,
                 (page_width, page_height),
                 page_layer_text,
+                Some(&layout_font_database),
             );
             let QiCutOpenFilmPageLayerVisual {
                 visual: mut layer_visual,
@@ -1879,6 +1885,7 @@ impl QiCutOpenFilmImporter {
                 &page.nodes,
                 &css_node_styles,
                 (page_width, page_height),
+                &layout_font_database,
                 &mut layer_visual,
             ) {
                 qicut_push_diagnostic(
@@ -4083,6 +4090,7 @@ fn qicut_page_apply_ancestor_static_transforms(
     nodes: &[QiCutOpenFilmNode],
     css_node_styles: &[Vec<(String, String)>],
     viewport: (u32, u32),
+    font_database: &QiCutOpenFilmPageFontDatabase,
     visual: &mut QiCutLayerVisual,
 ) -> Result<(), String> {
     let mut parent = nodes.get(node_index).and_then(|node| node.parent);
@@ -4106,8 +4114,15 @@ fn qicut_page_apply_ancestor_static_transforms(
             });
         if has_transform {
             let (ancestor_x, ancestor_y, ancestor_width, ancestor_height) =
-                qicut_page_resolve_layout_box(index, nodes, css_node_styles, viewport, None)
-                    .ok_or_else(|| "ancestor transform box could not be resolved".to_owned())?;
+                qicut_page_resolve_layout_box(
+                    index,
+                    nodes,
+                    css_node_styles,
+                    viewport,
+                    None,
+                    Some(font_database),
+                )
+                .ok_or_else(|| "ancestor transform box could not be resolved".to_owned())?;
             let transform = qicut_parse_static_css_transform(
                 declarations,
                 viewport,

@@ -10,7 +10,11 @@ use super::{
     qicut_page_css_value,
 };
 use read_fonts::{FontRef, TableProvider};
-use std::sync::OnceLock;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 struct QiCutOpenFilmFlexItem {
     node_index: usize,
@@ -37,19 +41,102 @@ fn qicut_page_flex_alignment<'a>(value: &'a str, direction: &str) -> Option<&'a 
     qicut_page_grid_alignment(value)
 }
 
+struct QiCutOpenFilmBaselineContext<'a> {
+    nodes: &'a [QiCutOpenFilmNode],
+    styles: &'a [Vec<(String, String)>],
+    viewport: (u32, u32),
+    local_font_database: Option<&'a QiCutOpenFilmPageFontDatabase>,
+}
+
+#[derive(Clone, Copy)]
+struct QiCutOpenFilmPageFontFace {
+    id: fontdb::ID,
+    weight: u16,
+    style: super::QiCutFontStyle,
+}
+
+fn qicut_page_system_font_database() -> &'static fontdb::Database {
+    static SYSTEM_FONTS: OnceLock<fontdb::Database> = OnceLock::new();
+    SYSTEM_FONTS.get_or_init(|| {
+        let mut database = fontdb::Database::new();
+        database.load_system_fonts();
+        database
+    })
+}
+
+pub(super) struct QiCutOpenFilmPageFontDatabase {
+    database: fontdb::Database,
+    faces_by_alias: BTreeMap<String, Vec<QiCutOpenFilmPageFontFace>>,
+}
+
+pub(super) fn qicut_page_local_font_database(
+    project_root: &Path,
+    page_document_path: &str,
+    project_fonts: &[qicut_project::QiCutProjectFont],
+) -> Result<QiCutOpenFilmPageFontDatabase, String> {
+    let canonical_root = std::fs::canonicalize(project_root)
+        .map_err(|error| format!("project root could not be resolved for local fonts: {error}"))?;
+    let mut database = fontdb::Database::new();
+    let mut loaded_faces = BTreeMap::<PathBuf, Vec<fontdb::ID>>::new();
+    let mut faces_by_alias = BTreeMap::<String, Vec<QiCutOpenFilmPageFontFace>>::new();
+    for font in project_fonts.iter().filter(|font| {
+        font.openfilm_sources
+            .iter()
+            .any(|source| source.document_path == page_document_path)
+    }) {
+        let Ok(path) = std::fs::canonicalize(project_root.join(&font.relative_path)) else {
+            continue;
+        };
+        if !path.starts_with(&canonical_root) {
+            return Err(format!(
+                "project font {:?} resolves outside the project",
+                font.family
+            ));
+        }
+        if !path.is_file() {
+            continue;
+        }
+        if !loaded_faces.contains_key(&path) {
+            let face_ids = database.load_font_source(fontdb::Source::File(path.clone()));
+            if face_ids.is_empty() {
+                continue;
+            }
+            loaded_faces.insert(path.clone(), face_ids.into_iter().collect());
+        }
+        let alias = font.family.trim().to_lowercase();
+        let aliases = faces_by_alias.entry(alias).or_default();
+        for face_id in loaded_faces.get(&path).into_iter().flatten() {
+            let face = QiCutOpenFilmPageFontFace {
+                id: *face_id,
+                weight: font.weight,
+                style: font.style,
+            };
+            if !aliases.iter().any(|existing| {
+                existing.id == face.id
+                    && existing.weight == face.weight
+                    && existing.style == face.style
+            }) {
+                aliases.push(face);
+            }
+        }
+    }
+    Ok(QiCutOpenFilmPageFontDatabase {
+        database,
+        faces_by_alias,
+    })
+}
+
 fn qicut_page_flex_item_baseline(
     index: usize,
     text: Option<&str>,
     height: u32,
     font_size: f64,
-    nodes: &[QiCutOpenFilmNode],
-    styles: &[Vec<(String, String)>],
-    viewport: (u32, u32),
+    context: &QiCutOpenFilmBaselineContext<'_>,
 ) -> f64 {
-    let Some(node) = nodes.get(index) else {
+    let Some(node) = context.nodes.get(index) else {
         return f64::from(height);
     };
-    let Some(declarations) = styles.get(index) else {
+    let Some(declarations) = context.styles.get(index) else {
         return f64::from(height);
     };
     let has_text = text
@@ -59,77 +146,109 @@ fn qicut_page_flex_item_baseline(
         return f64::from(height);
     }
 
-    static SYSTEM_FONTS: OnceLock<fontdb::Database> = OnceLock::new();
-    let database = SYSTEM_FONTS.get_or_init(|| {
-        let mut database = fontdb::Database::new();
-        database.load_system_fonts();
-        database
-    });
-    let font_family =
-        super::qicut_page_inherited_css_value(index, nodes, styles, declarations, "font-family")
-            .map(|value| super::qicut_page_font_family(&value))
-            .unwrap_or_else(|| "Times New Roman".to_owned());
-    let font_weight =
-        super::qicut_page_inherited_css_value(index, nodes, styles, declarations, "font-weight")
-            .and_then(|value| super::qicut_parse_page_font_weight(&value))
-            .unwrap_or(400.0);
-    let font_style =
-        super::qicut_page_inherited_css_value(index, nodes, styles, declarations, "font-style")
-            .and_then(|value| super::qicut_parse_page_font_style(&value))
-            .unwrap_or(super::QiCutFontStyle::Normal);
+    let font_family = super::qicut_page_inherited_css_value(
+        index,
+        context.nodes,
+        context.styles,
+        declarations,
+        "font-family",
+    )
+    .map(|value| super::qicut_page_font_family(&value))
+    .unwrap_or_else(|| "Times New Roman".to_owned());
+    let font_weight = super::qicut_page_inherited_css_value(
+        index,
+        context.nodes,
+        context.styles,
+        declarations,
+        "font-weight",
+    )
+    .and_then(|value| super::qicut_parse_page_font_weight(&value))
+    .unwrap_or(400.0);
+    let font_style = super::qicut_page_inherited_css_value(
+        index,
+        context.nodes,
+        context.styles,
+        declarations,
+        "font-style",
+    )
+    .and_then(|value| super::qicut_parse_page_font_style(&value))
+    .unwrap_or(super::QiCutFontStyle::Normal);
     let font_face_style = match font_style {
         super::QiCutFontStyle::Normal => fontdb::Style::Normal,
         super::QiCutFontStyle::Italic => fontdb::Style::Italic,
         super::QiCutFontStyle::Oblique => fontdb::Style::Oblique,
     };
-    let families = [
-        fontdb::Family::Name(&font_family),
-        fontdb::Family::SansSerif,
-    ];
-    let query = fontdb::Query {
-        families: &families,
-        weight: fontdb::Weight(font_weight.round().clamp(1.0, 1000.0) as u16),
-        style: font_face_style,
-        ..fontdb::Query::default()
+    let measure_ascent = |database: &fontdb::Database, face_id: fontdb::ID| {
+        database
+            .with_face_data(face_id, |data, face_index| {
+                let font = FontRef::from_index(data, face_index).ok()?;
+                let units_per_em = f64::from(font.head().ok()?.units_per_em());
+                if units_per_em <= 0.0 {
+                    return None;
+                }
+                let ascent = font
+                    .os2()
+                    .ok()
+                    .map(|table| table.s_typo_ascender())
+                    .filter(|ascent| *ascent > 0)
+                    .map(f64::from)
+                    .or_else(|| {
+                        font.hhea()
+                            .ok()
+                            .map(|table| i16::from(table.ascender()))
+                            .filter(|ascent| *ascent > 0)
+                            .map(f64::from)
+                    })?;
+                Some((ascent / units_per_em).clamp(0.5, 1.5))
+            })
+            .flatten()
     };
-    let ascent_em = database
-        .query(&query)
-        .and_then(|face_id| {
-            database
-                .with_face_data(face_id, |data, face_index| {
-                    let font = FontRef::from_index(data, face_index).ok()?;
-                    let units_per_em = f64::from(font.head().ok()?.units_per_em());
-                    if units_per_em <= 0.0 {
-                        return None;
-                    }
-                    let ascent = font
-                        .os2()
-                        .ok()
-                        .map(|table| table.s_typo_ascender())
-                        .filter(|ascent| *ascent > 0)
-                        .map(f64::from)
-                        .or_else(|| {
-                            font.hhea()
-                                .ok()
-                                .map(|table| i16::from(table.ascender()))
-                                .filter(|ascent| *ascent > 0)
-                                .map(f64::from)
-                        })?;
-                    Some((ascent / units_per_em).clamp(0.5, 1.5))
-                })
-                .flatten()
+    let ascent_em = context
+        .local_font_database
+        .and_then(|local_fonts| {
+            let faces = local_fonts
+                .faces_by_alias
+                .get(&font_family.to_lowercase())?;
+            let requested_weight = font_weight.round().clamp(1.0, 1000.0) as u16;
+            let selected_face = faces.iter().min_by_key(|face| {
+                (
+                    u8::from(face.style != font_style),
+                    face.weight.abs_diff(requested_weight),
+                )
+            })?;
+            measure_ascent(&local_fonts.database, selected_face.id)
+        })
+        .or_else(|| {
+            let families = [
+                fontdb::Family::Name(&font_family),
+                fontdb::Family::SansSerif,
+            ];
+            let query = fontdb::Query {
+                families: &families,
+                weight: fontdb::Weight(font_weight.round().clamp(1.0, 1000.0) as u16),
+                style: font_face_style,
+                ..fontdb::Query::default()
+            };
+            qicut_page_system_font_database()
+                .query(&query)
+                .and_then(|face_id| measure_ascent(qicut_page_system_font_database(), face_id))
         })
         .unwrap_or(0.8);
-    let line_height =
-        super::qicut_resolve_page_line_height(index, nodes, styles, declarations, font_size)
-            .ok()
-            .flatten()
-            .unwrap_or(font_size * 1.2);
+    let line_height = super::qicut_resolve_page_line_height(
+        index,
+        context.nodes,
+        context.styles,
+        declarations,
+        font_size,
+    )
+    .ok()
+    .flatten()
+    .unwrap_or(font_size * 1.2);
     let padding_top = qicut_page_padding(
         declarations,
         font_size,
-        viewport,
-        qicut_page_containing_dimensions(index, nodes, styles, viewport).0,
+        context.viewport,
+        qicut_page_containing_dimensions(index, context.nodes, context.styles, context.viewport).0,
     )
     .map(|padding| padding[0])
     .unwrap_or(0.0);
@@ -441,8 +560,9 @@ pub(super) fn qicut_page_resolve_layout_box(
     styles: &[Vec<(String, String)>],
     viewport: (u32, u32),
     text: Option<&str>,
+    font_database: Option<&QiCutOpenFilmPageFontDatabase>,
 ) -> Option<(f64, f64, u32, u32)> {
-    qicut_page_resolve_layout_box_at_depth(index, nodes, styles, viewport, text, 0)
+    qicut_page_resolve_layout_box_at_depth(index, nodes, styles, viewport, text, font_database, 0)
 }
 
 fn qicut_page_layout_outer_dimension(
@@ -468,6 +588,7 @@ pub(super) fn qicut_page_auto_left_static_position(
     nodes: &[QiCutOpenFilmNode],
     styles: &[Vec<(String, String)>],
     viewport: (u32, u32),
+    font_database: Option<&QiCutOpenFilmPageFontDatabase>,
     depth: usize,
 ) -> Option<f64> {
     if depth > 64 {
@@ -531,6 +652,7 @@ pub(super) fn qicut_page_auto_left_static_position(
         styles,
         viewport,
         None,
+        font_database,
         depth + 1,
     )?;
     let font_size =
@@ -552,6 +674,7 @@ fn qicut_page_resolve_layout_box_at_depth(
     styles: &[Vec<(String, String)>],
     viewport: (u32, u32),
     text: Option<&str>,
+    font_database: Option<&QiCutOpenFilmPageFontDatabase>,
     depth: usize,
 ) -> Option<(f64, f64, u32, u32)> {
     if depth > 64 {
@@ -570,9 +693,14 @@ fn qicut_page_resolve_layout_box_at_depth(
         )
     }) {
         let mut positioned_style = style.clone();
-        if let Some(left) =
-            qicut_page_auto_left_static_position(index, nodes, styles, viewport, depth + 1)
-        {
+        if let Some(left) = qicut_page_auto_left_static_position(
+            index,
+            nodes,
+            styles,
+            viewport,
+            font_database,
+            depth + 1,
+        ) {
             positioned_style.push(("left".to_owned(), format!("{left}px")));
         }
         let has_children = nodes.iter().any(|child| child.parent == Some(index));
@@ -637,6 +765,7 @@ fn qicut_page_resolve_layout_box_at_depth(
             styles,
             viewport,
             text,
+            font_database,
             depth + 1,
         ),
         "grid" | "inline-grid" => qicut_page_resolve_grid_item_box_at_depth(
@@ -645,6 +774,7 @@ fn qicut_page_resolve_layout_box_at_depth(
             styles,
             viewport,
             text,
+            font_database,
             depth + 1,
         ),
         _ => qicut_page_resolve_flow_item_box_at_depth(
@@ -653,6 +783,7 @@ fn qicut_page_resolve_layout_box_at_depth(
             styles,
             viewport,
             text,
+            font_database,
             depth + 1,
         ),
     }
@@ -665,6 +796,7 @@ fn qicut_page_resolve_flex_item_box_at_depth(
     styles: &[Vec<(String, String)>],
     viewport: (u32, u32),
     text: Option<&str>,
+    font_database: Option<&QiCutOpenFilmPageFontDatabase>,
     depth: usize,
 ) -> Option<(f64, f64, u32, u32)> {
     let node = nodes.get(index)?;
@@ -736,6 +868,7 @@ fn qicut_page_resolve_flex_item_box_at_depth(
         styles,
         viewport,
         None,
+        font_database,
         depth + 1,
     )?;
     let parent_padding = qicut_page_padding(
@@ -846,9 +979,12 @@ fn qicut_page_resolve_flex_item_box_at_depth(
                 child_text,
                 height,
                 child_font_size,
-                nodes,
-                styles,
-                viewport,
+                &QiCutOpenFilmBaselineContext {
+                    nodes,
+                    styles,
+                    viewport,
+                    local_font_database: font_database,
+                },
             )
         } else if direction == "row" {
             f64::from(height)
@@ -1158,6 +1294,7 @@ fn qicut_page_resolve_grid_item_box_at_depth(
     styles: &[Vec<(String, String)>],
     viewport: (u32, u32),
     text: Option<&str>,
+    font_database: Option<&QiCutOpenFilmPageFontDatabase>,
     depth: usize,
 ) -> Option<(f64, f64, u32, u32)> {
     if depth > 64 {
@@ -1195,6 +1332,7 @@ fn qicut_page_resolve_grid_item_box_at_depth(
         styles,
         viewport,
         None,
+        font_database,
         depth + 1,
     )?;
     let parent_font_size =
@@ -2295,6 +2433,7 @@ fn qicut_page_resolve_flow_item_box_at_depth(
     styles: &[Vec<(String, String)>],
     viewport: (u32, u32),
     text: Option<&str>,
+    font_database: Option<&QiCutOpenFilmPageFontDatabase>,
     depth: usize,
 ) -> Option<(f64, f64, u32, u32)> {
     let node = nodes.get(index)?;
@@ -2312,6 +2451,7 @@ fn qicut_page_resolve_flow_item_box_at_depth(
         styles,
         viewport,
         None,
+        font_database,
         depth + 1,
     )?;
     let parent_font_size =
