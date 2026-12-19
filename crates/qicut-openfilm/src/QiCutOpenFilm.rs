@@ -352,9 +352,21 @@ struct QiCutOpenFilmPageLayerVisual {
     clip_visual: QiCutClipVisual,
     text_insets_px: [f64; 4],
     border: Option<QiCutOpenFilmPageBorder>,
-    box_shadow_effect: Option<QiCutEffect>,
+    box_shadow_effects: Vec<QiCutEffect>,
     static_transform: Option<QiCutOpenFilmTransform>,
     transform_reference_dimensions: (u32, u32),
+}
+
+struct QiCutOpenFilmPageBackgroundLayer<'a> {
+    node_index: usize,
+    paint_slot: u8,
+    id_prefix: &'a str,
+    name: &'a str,
+    fill: &'a str,
+    visual: &'a QiCutLayerVisual,
+    shadow_effects: &'a [QiCutEffect],
+    animations: &'a [QiCutAnimationTrack],
+    line: u64,
 }
 
 #[derive(Clone)]
@@ -1846,7 +1858,7 @@ impl QiCutOpenFilmImporter {
                 mut clip_visual,
                 text_insets_px,
                 border,
-                box_shadow_effect,
+                box_shadow_effects,
                 static_transform,
                 transform_reference_dimensions,
             } = match qicut_parse_page_layer_visual(
@@ -2269,33 +2281,31 @@ impl QiCutOpenFilmImporter {
                         .or_else(|| qicut_page_css_value(declarations, "background"))
                         .unwrap_or("transparent");
                     if let Some(fill) = qicut_page_color_to_native(fill) {
-                        let id = qicut_unique_id(
-                            "layer",
-                            &format!("page_{node_index}_background"),
+                        let background_animations = layer_animations
+                            .iter()
+                            .filter(|track| {
+                                track.property != QiCutAnimatedProperty::StrokeTrimPercent
+                                    && track.property != QiCutAnimatedProperty::Text
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        qicut_page_push_background_layers(
+                            &mut layers,
+                            &mut layer_node_indexes,
+                            &mut page.diagnostics,
                             used_ids,
-                        );
-                        layers.push(QiCutLayer {
-                            id,
-                            name: format!("{} background", element.tag),
-                            content: QiCutLayerContent::Shape {
-                                shape: QiCutShape::Rectangle,
-                                fill,
+                            QiCutOpenFilmPageBackgroundLayer {
+                                node_index,
+                                paint_slot: 0,
+                                id_prefix: &format!("page_{node_index}_background"),
+                                name: &format!("{} background", element.tag),
+                                fill: &fill,
+                                visual: &layer_visual,
+                                shadow_effects: &box_shadow_effects,
+                                animations: &background_animations,
+                                line: element.line,
                             },
-                            visual: qicut_page_background_visual(
-                                &layer_visual,
-                                box_shadow_effect.as_ref(),
-                            ),
-                            animations: layer_animations
-                                .iter()
-                                .filter(|track| {
-                                    track.property != QiCutAnimatedProperty::StrokeTrimPercent
-                                        && track.property != QiCutAnimatedProperty::Text
-                                })
-                                .cloned()
-                                .collect(),
-                            text_animation: None,
-                        });
-                        layer_node_indexes.push((node_index, 0_u8));
+                        );
                     } else {
                         qicut_push_diagnostic(
                             &mut page.diagnostics,
@@ -2492,26 +2502,23 @@ impl QiCutOpenFilmImporter {
                         .or_else(|| qicut_page_css_value(declarations, "background"))
                         .unwrap_or("transparent");
                     if let Some(fill) = qicut_page_color_to_native(fill) {
-                        let id = qicut_unique_id(
-                            "layer",
-                            &format!("page_{node_index}_background"),
+                        qicut_page_push_background_layers(
+                            &mut layers,
+                            &mut layer_node_indexes,
+                            &mut page.diagnostics,
                             used_ids,
-                        );
-                        layers.push(QiCutLayer {
-                            id,
-                            name: format!("{} background", element.tag),
-                            content: QiCutLayerContent::Shape {
-                                shape: QiCutShape::Rectangle,
-                                fill,
+                            QiCutOpenFilmPageBackgroundLayer {
+                                node_index,
+                                paint_slot: 0,
+                                id_prefix: &format!("page_{node_index}_background"),
+                                name: &format!("{} background", element.tag),
+                                fill: &fill,
+                                visual: &layer_visual,
+                                shadow_effects: &box_shadow_effects,
+                                animations: &layer_animations,
+                                line: element.line,
                             },
-                            visual: qicut_page_background_visual(
-                                &layer_visual,
-                                box_shadow_effect.as_ref(),
-                            ),
-                            animations: layer_animations.clone(),
-                            text_animation: None,
-                        });
-                        layer_node_indexes.push((node_index, 0_u8));
+                        );
                     } else {
                         qicut_push_diagnostic(
                             &mut page.diagnostics,
@@ -2794,26 +2801,23 @@ impl QiCutOpenFilmImporter {
                         .or_else(|| qicut_page_css_value(declarations, "background"))
                         .unwrap_or("transparent");
                     if let Some(fill) = qicut_page_color_to_native(fill) {
-                        let id = qicut_unique_id(
-                            "layer",
-                            &format!("page_{node_index}_background"),
+                        qicut_page_push_background_layers(
+                            &mut layers,
+                            &mut layer_node_indexes,
+                            &mut page.diagnostics,
                             used_ids,
-                        );
-                        layers.push(QiCutLayer {
-                            id,
-                            name: format!("{} background", element.tag),
-                            content: QiCutLayerContent::Shape {
-                                shape: QiCutShape::Rectangle,
-                                fill,
+                            QiCutOpenFilmPageBackgroundLayer {
+                                node_index,
+                                paint_slot: 0,
+                                id_prefix: &format!("page_{node_index}_background"),
+                                name: &format!("{} background", element.tag),
+                                fill: &fill,
+                                visual: &layer_visual,
+                                shadow_effects: &box_shadow_effects,
+                                animations: &layer_animations,
+                                line: element.line,
                             },
-                            visual: qicut_page_background_visual(
-                                &layer_visual,
-                                box_shadow_effect.as_ref(),
-                            ),
-                            animations: layer_animations.clone(),
-                            text_animation: None,
-                        });
-                        layer_node_indexes.push((node_index, 0_u8));
+                        );
                     } else {
                         qicut_push_diagnostic(
                             &mut page.diagnostics,
@@ -2838,6 +2842,19 @@ impl QiCutOpenFilmImporter {
                 });
                 layer_node_indexes.push((node_index, 2_u8));
             }
+        }
+        if layers.len() > QICUT_OPENFILM_MAX_PAGE_LAYERS {
+            let omitted_layers = layers.len() - QICUT_OPENFILM_MAX_PAGE_LAYERS;
+            layers.truncate(QICUT_OPENFILM_MAX_PAGE_LAYERS);
+            layer_node_indexes.truncate(QICUT_OPENFILM_MAX_PAGE_LAYERS);
+            qicut_push_diagnostic(
+                &mut page.diagnostics,
+                "page_layer_limit_reached",
+                page.nodes.last().map_or(0, |node| node.element.line),
+                format!(
+                    "Static page conversion omitted {omitted_layers} trailing layers at the 4096-layer limit."
+                ),
+            );
         }
         qicut_append_static_page_pseudo_layers(
             QiCutStaticPagePseudoLayerContext {
@@ -5084,32 +5101,35 @@ fn qicut_parse_page_layer_visual(
     let box_shadow_result = qicut_page_css_value(declarations, "box-shadow")
         .map(|value| {
             if value.trim().eq_ignore_ascii_case("none") {
-                Ok(None)
+                Ok(Vec::new())
             } else if solid_background_fill.is_none() {
                 Err(
                     "native box shadows currently require a simple opaque solid background layer"
                         .to_owned(),
                 )
-            } else if visual.effects.len() >= 64 {
-                Err("the native effect stack is full".to_owned())
             } else {
-                qicut_openfilm_page_shadow::qicut_parse_page_box_shadow(
+                qicut_openfilm_page_shadow::qicut_parse_page_box_shadows(
                     value,
                     text_font_size_px,
                     viewport_dimensions,
                     &current_color,
                 )
+                .and_then(|effects| {
+                    (visual.effects.len() + effects.len() <= 64)
+                        .then_some(effects)
+                        .ok_or_else(|| "the native effect stack is full".to_owned())
+                })
             }
         })
-        .unwrap_or(Ok(None));
+        .unwrap_or(Ok(Vec::new()));
     let box_shadow_error = box_shadow_result.as_ref().err().cloned();
-    let box_shadow_effect = box_shadow_result.ok().flatten();
-    if box_shadow_effect.is_some() {
+    let box_shadow_effects = box_shadow_result.unwrap_or_default();
+    if !box_shadow_effects.is_empty() {
         qicut_css_approximation_warning(
             diagnostics,
             element,
             "box-shadow",
-            "one solid outer shadow is represented by the native Gaussian drop-shadow effect; edge softness can differ slightly from CSS rasterization",
+            "each solid outer shadow is placed on its own native Gaussian drop-shadow layer; edge softness and inter-shadow overlap can differ from CSS rasterization",
         );
     }
     if let Some(blend_mode) = qicut_page_css_value(declarations, "mix-blend-mode") {
@@ -5312,7 +5332,7 @@ fn qicut_parse_page_layer_visual(
         clip_visual,
         text_insets_px,
         border,
-        box_shadow_effect,
+        box_shadow_effects,
         static_transform: applied_static_transform,
         transform_reference_dimensions,
     })
@@ -5327,6 +5347,83 @@ fn qicut_page_background_visual(
         background_visual.effects.push(effect.clone());
     }
     background_visual
+}
+
+fn qicut_page_push_background_layers(
+    layers: &mut Vec<QiCutLayer>,
+    layer_node_indexes: &mut Vec<(usize, u8)>,
+    diagnostics: &mut Vec<QiCutDiagnostic>,
+    used_ids: &mut BTreeSet<String>,
+    background: QiCutOpenFilmPageBackgroundLayer<'_>,
+) {
+    let QiCutOpenFilmPageBackgroundLayer {
+        node_index,
+        paint_slot,
+        id_prefix,
+        name,
+        fill,
+        visual,
+        shadow_effects,
+        animations,
+        line,
+    } = background;
+    let available_layers = QICUT_OPENFILM_MAX_PAGE_LAYERS.saturating_sub(layers.len());
+    if available_layers == 0 {
+        qicut_push_diagnostic(
+            diagnostics,
+            "page_layer_limit_reached",
+            line,
+            format!(
+                "The static page layer limit omitted this background and its {} box-shadow layers.",
+                shadow_effects.len()
+            ),
+        );
+        return;
+    }
+    let shadow_count = shadow_effects.len().min(available_layers.saturating_sub(1));
+    for index in (0..shadow_count).rev() {
+        let id = qicut_unique_id(
+            "layer",
+            &format!("{id_prefix}_shadow_{}", index + 1),
+            used_ids,
+        );
+        layers.push(QiCutLayer {
+            id,
+            name: format!("{name} shadow {}", index + 1),
+            content: QiCutLayerContent::Shape {
+                shape: QiCutShape::Rectangle,
+                fill: fill.to_owned(),
+            },
+            visual: qicut_page_background_visual(visual, Some(&shadow_effects[index])),
+            animations: animations.to_vec(),
+            text_animation: None,
+        });
+        layer_node_indexes.push((node_index, paint_slot));
+    }
+    let id = qicut_unique_id("layer", id_prefix, used_ids);
+    layers.push(QiCutLayer {
+        id,
+        name: name.to_owned(),
+        content: QiCutLayerContent::Shape {
+            shape: QiCutShape::Rectangle,
+            fill: fill.to_owned(),
+        },
+        visual: visual.clone(),
+        animations: animations.to_vec(),
+        text_animation: None,
+    });
+    layer_node_indexes.push((node_index, paint_slot));
+    let omitted_shadows = shadow_effects.len().saturating_sub(shadow_count);
+    if omitted_shadows > 0 {
+        qicut_push_diagnostic(
+            diagnostics,
+            "page_layer_limit_reached",
+            line,
+            format!(
+                "The static page layer limit omitted {omitted_shadows} lower-priority box-shadow layers."
+            ),
+        );
+    }
 }
 
 fn qicut_page_css_border_radius_mask(
@@ -12834,9 +12931,18 @@ fn qicut_append_static_page_pseudo_layers(
             if !has_text && background_fill.is_none() && !has_border {
                 continue;
             }
+            let shadow_layers = if background_fill.is_some() {
+                qicut_page_css_value(&declarations, "box-shadow")
+                    .filter(|value| !value.trim().eq_ignore_ascii_case("none"))
+                    .map(|value| qicut_css_split_top_level(value, ',').len().min(8))
+                    .unwrap_or_default()
+            } else {
+                0
+            };
             let required_layers = usize::from(background_fill.is_some())
                 + usize::from(has_text)
-                + usize::from(has_border);
+                + usize::from(has_border)
+                + shadow_layers;
             if layers.len().saturating_add(required_layers) > QICUT_OPENFILM_MAX_PAGE_LAYERS {
                 qicut_push_diagnostic(
                     diagnostics,
@@ -12926,7 +13032,7 @@ fn qicut_append_static_page_pseudo_layers(
                 mut clip_visual,
                 text_insets_px,
                 border,
-                box_shadow_effect,
+                box_shadow_effects,
                 static_transform,
                 transform_reference_dimensions,
             } = match qicut_parse_page_layer_visual(
@@ -13148,23 +13254,23 @@ fn qicut_append_static_page_pseudo_layers(
             }
             let animations = animation_result.tracks;
             if let Some(fill) = background_fill {
-                let id = qicut_unique_id(
-                    "layer",
-                    &format!("page_{node_index}_{label}_background"),
+                qicut_page_push_background_layers(
+                    layers,
+                    layer_node_indexes,
+                    diagnostics,
                     used_ids,
-                );
-                layers.push(QiCutLayer {
-                    id,
-                    name: format!("{} ::{label} background", node.element.tag),
-                    content: QiCutLayerContent::Shape {
-                        shape: QiCutShape::Rectangle,
-                        fill,
+                    QiCutOpenFilmPageBackgroundLayer {
+                        node_index,
+                        paint_slot,
+                        id_prefix: &format!("page_{node_index}_{label}_background"),
+                        name: &format!("{} ::{label} background", node.element.tag),
+                        fill: &fill,
+                        visual: &visual,
+                        shadow_effects: &box_shadow_effects,
+                        animations: &animations,
+                        line: node.element.line,
                     },
-                    visual: qicut_page_background_visual(&visual, box_shadow_effect.as_ref()),
-                    animations: animations.clone(),
-                    text_animation: None,
-                });
-                layer_node_indexes.push((node_index, paint_slot));
+                );
             }
             if has_text {
                 let id = qicut_unique_id(

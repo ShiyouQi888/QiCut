@@ -2,24 +2,42 @@
 
 use qicut_project::QiCutEffect;
 
-pub(super) fn qicut_parse_page_box_shadow(
+pub(super) fn qicut_parse_page_box_shadows(
     value: &str,
     font_size_px: f64,
     viewport_dimensions: (u32, u32),
     current_color: &str,
-) -> Result<Option<QiCutEffect>, String> {
+) -> Result<Vec<QiCutEffect>, String> {
     let value = value.trim();
     if value.eq_ignore_ascii_case("none") {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let layers = super::qicut_css_split_top_level(value, ',');
-    if layers.len() != 1 {
-        return Err("only one box-shadow layer is supported natively".to_owned());
+    if layers.is_empty() || layers.len() > 8 {
+        return Err("box-shadow supports one through eight comma-separated layers".to_owned());
     }
+    layers
+        .into_iter()
+        .map(|layer| {
+            qicut_parse_page_box_shadow_layer(
+                layer,
+                font_size_px,
+                viewport_dimensions,
+                current_color,
+            )
+        })
+        .collect()
+}
 
+fn qicut_parse_page_box_shadow_layer(
+    value: &str,
+    font_size_px: f64,
+    viewport_dimensions: (u32, u32),
+    current_color: &str,
+) -> Result<QiCutEffect, String> {
     let mut lengths = Vec::new();
     let mut color = None;
-    for token in super::qicut_css_whitespace_tokens(layers[0]) {
+    for token in super::qicut_css_whitespace_tokens(value) {
         if token.eq_ignore_ascii_case("inset") {
             return Err(
                 "inset box shadows are not supported by the native shadow model".to_owned(),
@@ -90,11 +108,11 @@ pub(super) fn qicut_parse_page_box_shadow(
     }) {
         return Err("box-shadow exceeds the native offset or blur limits".to_owned());
     }
-    Ok(Some(QiCutEffect::CssDropShadow {
+    Ok(QiCutEffect::CssDropShadow {
         offset_x_px,
         offset_y_px,
         sigma_px,
         color,
         alpha,
-    }))
+    })
 }
