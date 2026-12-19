@@ -3173,7 +3173,7 @@ unsafe fn qicut_create_toolbar(hwnd: HWND) {
         (QICUT_BUTTON_PREVIEW, "Preview Frame"),
         (QICUT_BUTTON_AI_WORKSPACE, "AI Workspace"),
         (QICUT_BUTTON_SHARE, "Share"),
-        (QICUT_BUTTON_EXPORT, "Export…"),
+        (QICUT_BUTTON_EXPORT, "Export"),
         (QICUT_BUTTON_TIMELINE_SELECT, "Select"),
         (QICUT_BUTTON_UNDO, "Undo"),
         (QICUT_BUTTON_TIMELINE_HAND, "Hand"),
@@ -6701,7 +6701,7 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
         let has_project =
             qicut_editor::qicut_lock_state().is_some_and(|state| state.project.is_some());
         let share = GetDlgItem(hwnd, i32::from(QICUT_BUTTON_SHARE));
-        MoveWindow(share, (client.right - 188).max(left + 4), 8, 82, 30, 1);
+        MoveWindow(share, (client.right - 204).max(left + 4), 8, 82, 30, 1);
         ShowWindow(
             share,
             if has_project && client.right > left + 280 {
@@ -6781,9 +6781,9 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
         );
         MoveWindow(
             GetDlgItem(hwnd, i32::from(QICUT_BUTTON_EXPORT)),
-            (client.right - 94).max(90),
+            (client.right - 116).max(90),
             8,
-            84,
+            104,
             30,
             1,
         );
@@ -7149,13 +7149,15 @@ unsafe fn qicut_layout_preview_controls(hwnd: HWND) {
     let fullscreen = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_PREVIEW_FULLSCREEN)) };
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
     let left = qicut_media_panel_width();
+    let preview_panel_left = left + 12;
+    let preview_panel_right = preview_right - 6;
     let preview_fullscreen = qicut_editor::qicut_preview_fullscreen_active();
     let center = if preview_fullscreen {
         client.right / 2
     } else {
-        ((left + preview_right) / 2)
-            .max(left + 290)
-            .min(preview_right - 80)
+        ((preview_panel_left + preview_panel_right) / 2)
+            .max(preview_panel_left + 290)
+            .min(preview_panel_right - 80)
     };
     let controls_y = if preview_fullscreen {
         client.bottom - 60

@@ -354,62 +354,38 @@ unsafe fn qicut_draw_workspace_contents(
             hdc,
             RECT {
                 left: 0,
-                top: toolbar_bottom,
-                right: left_width,
-                bottom: timeline_top,
-            },
-            QICUT_PANEL_ALT,
-        );
-        qicut_fill_rect(
-            hdc,
-            RECT {
-                left: left_width,
-                top: toolbar_bottom,
-                right: preview_right,
-                bottom: timeline_top,
-            },
-            QICUT_CANVAS,
-        );
-        qicut_fill_rect(
-            hdc,
-            RECT {
-                left: preview_right,
-                top: toolbar_bottom,
-                right: width,
-                bottom: timeline_top,
-            },
-            QICUT_PANEL_ALT,
-        );
-        qicut_fill_rect(
-            hdc,
-            RECT {
-                left: 0,
                 top: timeline_top,
                 right: width,
                 bottom: height,
             },
             QICUT_PANEL,
         );
-        for panel in [
+        let workspace_panels = [
             RECT {
-                left: 4,
+                left: 6,
                 top: toolbar_bottom + 4,
-                right: left_width - 4,
+                right: left_width + 6,
                 bottom: timeline_top - 4,
             },
             RECT {
-                left: left_width + 4,
+                left: left_width + 12,
                 top: toolbar_bottom + 4,
-                right: preview_right - 4,
+                right: preview_right - 6,
                 bottom: timeline_top - 4,
             },
             RECT {
-                left: preview_right + 4,
+                left: preview_right,
                 top: toolbar_bottom + 4,
-                right: width - 4,
+                right: width - 6,
                 bottom: timeline_top - 4,
             },
-        ] {
+        ];
+        for (panel, color) in
+            workspace_panels
+                .into_iter()
+                .zip([QICUT_PANEL_ALT, QICUT_CANVAS, QICUT_PANEL_ALT])
+        {
+            qicut_fill_round_rect(hdc, panel, color, 12);
             qicut_draw_panel_border(hdc, panel);
         }
         qicut_fill_rect(
@@ -427,14 +403,23 @@ unsafe fn qicut_draw_workspace_contents(
         qicut_draw_preview_panel(
             hdc,
             state,
-            left_width,
-            preview_right,
+            left_width + 9,
+            preview_right - 3,
             width,
             toolbar_bottom,
             timeline_top,
         );
         qicut_draw_inspector(hdc, state, preview_right, width, timeline_top);
         qicut_draw_timeline(hdc, state, timeline_left, width, timeline_top, height);
+        qicut_draw_panel_border(
+            hdc,
+            RECT {
+                left: 6,
+                top: timeline_top,
+                right: width - 6,
+                bottom: height - 6,
+            },
+        );
         let resize_grip_left = (width / 2 - 22).max(0);
         qicut_fill_rect(
             hdc,
@@ -3174,16 +3159,6 @@ unsafe fn qicut_draw_inspector_content(
     bottom: i32,
 ) {
     unsafe {
-        qicut_fill_rect(
-            hdc,
-            RECT {
-                left,
-                top: 47,
-                right: left + 1,
-                bottom,
-            },
-            QICUT_BORDER,
-        );
         if !state.canvas_panel_open && !state.sequence_settings_open && !state.review_panel_open {
             for (index, (label, mode)) in super::qicut_workspace_layout::QICUT_INSPECTOR_TABS
                 .iter()
@@ -11139,6 +11114,46 @@ unsafe fn qicut_draw_panel_border(hdc: windows_sys::Win32::Graphics::Gdi::HDC, r
         SelectObject(hdc, old_brush);
         SelectObject(hdc, old_pen);
         DeleteObject(pen.cast());
+    }
+}
+
+/// Paint a rounded workspace surface with a matching fill-colored edge.
+unsafe fn qicut_fill_round_rect(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    rect: RECT,
+    color: COLORREF,
+    radius: i32,
+) {
+    if rect.right <= rect.left || rect.bottom <= rect.top {
+        return;
+    }
+    let brush = unsafe { CreateSolidBrush(color) };
+    let pen = unsafe { CreatePen(PS_SOLID, 1, color) };
+    if brush.is_null() || pen.is_null() {
+        if !brush.is_null() {
+            unsafe { DeleteObject(brush.cast()) };
+        }
+        if !pen.is_null() {
+            unsafe { DeleteObject(pen.cast()) };
+        }
+        return;
+    }
+    unsafe {
+        let old_brush = SelectObject(hdc, brush.cast());
+        let old_pen = SelectObject(hdc, pen.cast());
+        RoundRect(
+            hdc,
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            radius,
+            radius,
+        );
+        SelectObject(hdc, old_pen);
+        SelectObject(hdc, old_brush);
+        DeleteObject(pen.cast());
+        DeleteObject(brush.cast());
     }
 }
 
