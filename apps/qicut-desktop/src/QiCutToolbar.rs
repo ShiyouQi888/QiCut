@@ -110,6 +110,44 @@ unsafe fn qicut_draw_track_control_icon(item: &DRAWITEMSTRUCT, id: u16, label: &
     true
 }
 
+unsafe fn qicut_draw_upload_icon(
+    item: &DRAWITEMSTRUCT,
+    center_x: i32,
+    center_y: i32,
+    color: u32,
+    compact: bool,
+) {
+    let pen = unsafe { CreatePen(PS_SOLID, 2, color) };
+    if pen.is_null() {
+        return;
+    }
+    unsafe {
+        let previous_pen = SelectObject(item.hDC, pen.cast());
+        let previous_brush = SelectObject(item.hDC, GetStockObject(NULL_BRUSH));
+        let arrow_top = center_y - 7;
+        let tray_half_width = if compact { 6 } else { 7 };
+
+        let _ = MoveToEx(item.hDC, center_x, center_y + 1, std::ptr::null_mut());
+        let _ = LineTo(item.hDC, center_x, arrow_top);
+        let _ = MoveToEx(item.hDC, center_x - 4, center_y - 3, std::ptr::null_mut());
+        let _ = LineTo(item.hDC, center_x, arrow_top);
+        let _ = LineTo(item.hDC, center_x + 4, center_y - 3);
+        let _ = MoveToEx(
+            item.hDC,
+            center_x - tray_half_width,
+            center_y + 2,
+            std::ptr::null_mut(),
+        );
+        let _ = LineTo(item.hDC, center_x - tray_half_width, center_y + 7);
+        let _ = LineTo(item.hDC, center_x + tray_half_width, center_y + 7);
+        let _ = LineTo(item.hDC, center_x + tray_half_width, center_y + 2);
+
+        SelectObject(item.hDC, previous_brush);
+        SelectObject(item.hDC, previous_pen);
+        DeleteObject(pen.cast());
+    }
+}
+
 pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
     let is_window_control = matches!(
         id,
@@ -296,15 +334,13 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
             label = icon.encode_utf16().collect();
             count = label.len() as i32;
         }
+        let text_color = if item.itemState & ODS_DISABLED != 0 {
+            0x00858079
+        } else {
+            0x00ECE9E6
+        };
         SetBkMode(item.hDC, TRANSPARENT as i32);
-        SetTextColor(
-            item.hDC,
-            if item.itemState & ODS_DISABLED != 0 {
-                0x00858079
-            } else {
-                0x00ECE9E6
-            },
-        );
+        SetTextColor(item.hDC, text_color);
         // The toolbar uses centered text, with the default UI font selected by Windows.
         let mut extent = windows_sys::Win32::Foundation::SIZE::default();
         windows_sys::Win32::Graphics::Gdi::GetTextExtentPoint32W(
@@ -313,9 +349,24 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
             count,
             &mut extent,
         );
+        let icon_button = matches!(id, super::QICUT_BUTTON_SHARE | super::QICUT_BUTTON_EXPORT);
+        let text_x = if icon_button {
+            let group_width = 16 + 8 + extent.cx;
+            let group_left = rect.left + ((rect.right - rect.left - group_width) / 2).max(6);
+            qicut_draw_upload_icon(
+                item,
+                group_left + 8,
+                (rect.top + rect.bottom) / 2,
+                text_color,
+                id == super::QICUT_BUTTON_SHARE,
+            );
+            group_left + 24
+        } else {
+            rect.left + ((rect.right - rect.left - extent.cx) / 2).max(2)
+        };
         TextOutW(
             item.hDC,
-            rect.left + ((rect.right - rect.left - extent.cx) / 2).max(2),
+            text_x,
             rect.top + ((rect.bottom - rect.top - extent.cy) / 2).max(0),
             label.as_ptr(),
             count,
