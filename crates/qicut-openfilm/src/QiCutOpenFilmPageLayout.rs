@@ -30,6 +30,14 @@ struct QiCutOpenFilmFlexItem {
     max_main: f64,
 }
 
+#[derive(Clone, Copy)]
+struct QiCutOpenFilmFlexFlow {
+    direction: &'static str,
+    reverse_main: bool,
+    wrap: &'static str,
+    reverse_cross: bool,
+}
+
 fn qicut_page_flex_alignment<'a>(value: &'a str, direction: &str) -> Option<&'a str> {
     if value.trim().eq_ignore_ascii_case("baseline") {
         return Some(if direction == "row" {
@@ -41,28 +49,43 @@ fn qicut_page_flex_alignment<'a>(value: &'a str, direction: &str) -> Option<&'a 
     qicut_page_grid_alignment(value)
 }
 
-fn qicut_page_parse_flex_flow(value: &str) -> Option<(&'static str, &'static str)> {
+fn qicut_page_parse_flex_flow(value: &str) -> Option<QiCutOpenFilmFlexFlow> {
     let mut direction = None;
     let mut wrap = None;
     for token in value.split_ascii_whitespace() {
         match token.to_ascii_lowercase().as_str() {
             "row" => {
-                if direction.replace("row").is_some() {
+                if direction.replace(("row", false)).is_some() {
+                    return None;
+                }
+            }
+            "row-reverse" => {
+                if direction.replace(("row", true)).is_some() {
                     return None;
                 }
             }
             "column" => {
-                if direction.replace("column").is_some() {
+                if direction.replace(("column", false)).is_some() {
+                    return None;
+                }
+            }
+            "column-reverse" => {
+                if direction.replace(("column", true)).is_some() {
                     return None;
                 }
             }
             "nowrap" => {
-                if wrap.replace("nowrap").is_some() {
+                if wrap.replace(("nowrap", false)).is_some() {
                     return None;
                 }
             }
             "wrap" => {
-                if wrap.replace("wrap").is_some() {
+                if wrap.replace(("wrap", false)).is_some() {
+                    return None;
+                }
+            }
+            "wrap-reverse" => {
+                if wrap.replace(("wrap", true)).is_some() {
                     return None;
                 }
             }
@@ -72,10 +95,17 @@ fn qicut_page_parse_flex_flow(value: &str) -> Option<(&'static str, &'static str
     if direction.is_none() && wrap.is_none() {
         return None;
     }
-    Some((direction.unwrap_or("row"), wrap.unwrap_or("nowrap")))
+    let (direction, reverse_main) = direction.unwrap_or(("row", false));
+    let (wrap, reverse_cross) = wrap.unwrap_or(("nowrap", false));
+    Some(QiCutOpenFilmFlexFlow {
+        direction,
+        reverse_main,
+        wrap,
+        reverse_cross,
+    })
 }
 
-fn qicut_page_flex_flow(style: &[(String, String)]) -> Option<(&'static str, &'static str)> {
+fn qicut_page_flex_flow(style: &[(String, String)]) -> Option<QiCutOpenFilmFlexFlow> {
     let mut direction = None;
     let mut wrap = None;
     for (index, (property, value)) in style.iter().enumerate() {
@@ -83,33 +113,40 @@ fn qicut_page_flex_flow(style: &[(String, String)]) -> Option<(&'static str, &'s
         let value = value.trim().to_ascii_lowercase();
         match property.as_str() {
             "flex-flow" => {
-                let (flow_direction, flow_wrap) = qicut_page_parse_flex_flow(&value)?;
-                direction = Some((index, flow_direction));
-                wrap = Some((index, flow_wrap));
+                let flow = qicut_page_parse_flex_flow(&value)?;
+                direction = Some((index, flow.direction, flow.reverse_main));
+                wrap = Some((index, flow.wrap, flow.reverse_cross));
             }
             "flex-direction" => {
                 let flow_direction = match value.as_str() {
-                    "row" => "row",
-                    "column" => "column",
+                    "row" => ("row", false),
+                    "row-reverse" => ("row", true),
+                    "column" => ("column", false),
+                    "column-reverse" => ("column", true),
                     _ => return None,
                 };
-                direction = Some((index, flow_direction));
+                direction = Some((index, flow_direction.0, flow_direction.1));
             }
             "flex-wrap" => {
                 let flow_wrap = match value.as_str() {
-                    "nowrap" => "nowrap",
-                    "wrap" => "wrap",
+                    "nowrap" => ("nowrap", false),
+                    "wrap" => ("wrap", false),
+                    "wrap-reverse" => ("wrap", true),
                     _ => return None,
                 };
-                wrap = Some((index, flow_wrap));
+                wrap = Some((index, flow_wrap.0, flow_wrap.1));
             }
             _ => {}
         }
     }
-    Some((
-        direction.map_or("row", |(_, value)| value),
-        wrap.map_or("nowrap", |(_, value)| value),
-    ))
+    let (_, direction, reverse_main) = direction.unwrap_or((0, "row", false));
+    let (_, wrap, reverse_cross) = wrap.unwrap_or((0, "nowrap", false));
+    Some(QiCutOpenFilmFlexFlow {
+        direction,
+        reverse_main,
+        wrap,
+        reverse_cross,
+    })
 }
 
 struct QiCutOpenFilmBaselineContext<'a> {
@@ -917,7 +954,9 @@ fn qicut_page_resolve_flex_item_box_at_depth(
     {
         return None;
     }
-    let (direction, flex_wrap) = qicut_page_flex_flow(parent_style)?;
+    let flex_flow = qicut_page_flex_flow(parent_style)?;
+    let direction = flex_flow.direction;
+    let flex_wrap = flex_flow.wrap;
     if !qicut_page_css_value(parent_style, "direction")
         .unwrap_or("ltr")
         .trim()
@@ -1066,8 +1105,20 @@ fn qicut_page_resolve_flex_item_box_at_depth(
     }
     items.sort_by_key(|item| (item.order, item.node_index));
     let target_position = items.iter().position(|item| item.node_index == index)?;
-    let main_start_margin = if direction == "row" { 3 } else { 0 };
-    let main_end_margin = if direction == "row" { 1 } else { 2 };
+    let main_start_margin = match (direction, flex_flow.reverse_main) {
+        ("row", false) => 3,
+        ("row", true) => 1,
+        ("column", false) => 0,
+        ("column", true) => 2,
+        _ => return None,
+    };
+    let main_end_margin = match (direction, flex_flow.reverse_main) {
+        ("row", false) => 1,
+        ("row", true) => 3,
+        ("column", false) => 2,
+        ("column", true) => 0,
+        _ => return None,
+    };
     let item_main_margins = |item: &QiCutOpenFilmFlexItem| {
         item.margin[main_start_margin] + item.margin[main_end_margin]
     };
@@ -1227,6 +1278,10 @@ fn qicut_page_resolve_flex_item_box_at_depth(
         target_line_cross_offset += size + distributed_line_gap;
     }
     let target_line_cross_size = line_cross_sizes[target_line];
+    if flex_flow.reverse_cross {
+        target_line_cross_offset =
+            cross_available - target_line_cross_offset - target_line_cross_size;
+    }
     let line_items = &items[target_line_start..target_line_end];
     let line_target_position = target_position - target_line_start;
     let justify_value =
@@ -1247,7 +1302,17 @@ fn qicut_page_resolve_flex_item_box_at_depth(
         .filter(|value| !value.eq_ignore_ascii_case("auto"))
         .or_else(|| qicut_page_css_value(parent_style, "align-items"))
         .unwrap_or("stretch");
-    let align = qicut_page_flex_alignment(align_value, direction)?.to_owned();
+    let align = qicut_page_flex_alignment(align_value, direction)?;
+    let align = if flex_flow.reverse_cross {
+        match align {
+            "start" => "end",
+            "end" => "start",
+            value => value,
+        }
+    } else {
+        align
+    };
+    let align = align.to_owned();
     let main_sizes = qicut_page_flex_main_sizes(line_items, direction, main_available, gap)?;
     let total_main = main_sizes.iter().sum::<f64>()
         + line_items.iter().map(item_main_margins).sum::<f64>()
@@ -1286,16 +1351,16 @@ fn qicut_page_resolve_flex_item_box_at_depth(
     main_offset += items[target_position].margin[main_start_margin];
     let target_margin = items[target_position].margin;
     let cross_available = target_line_cross_size;
-    let cross_start_margin = if direction == "row" {
-        target_margin[0]
-    } else {
-        target_margin[3]
-    };
-    let cross_end_margin = if direction == "row" {
-        target_margin[2]
-    } else {
-        target_margin[1]
-    };
+    let (cross_start_margin_index, cross_end_margin_index) =
+        match (direction, flex_flow.reverse_cross) {
+            ("row", false) => (0, 2),
+            ("row", true) => (2, 0),
+            ("column", false) => (3, 1),
+            ("column", true) => (1, 3),
+            _ => return None,
+        };
+    let cross_start_margin = target_margin[cross_start_margin_index];
+    let cross_end_margin = target_margin[cross_end_margin_index];
     let cross_dimension = if direction == "row" {
         "height"
     } else {
@@ -1316,33 +1381,37 @@ fn qicut_page_resolve_flex_item_box_at_depth(
             }
             cross_start_margin
         }
-        ("row", "flex-start" | "start" | "stretch") => target_margin[0],
+        ("row", "flex-start" | "start" | "stretch") => cross_start_margin,
         ("row", "center") => {
-            (cross_available - f64::from(item_height) - target_margin[0] - target_margin[2]) / 2.0
-                + target_margin[0]
+            (cross_available - f64::from(item_height) - cross_start_margin - cross_end_margin) / 2.0
+                + cross_start_margin
         }
-        ("row", "flex-end" | "end") => cross_available - f64::from(item_height) - target_margin[2],
+        ("row", "flex-end" | "end") => cross_available - f64::from(item_height) - cross_end_margin,
         ("row", "baseline") => line_baselines[target_line]? - items[target_position].baseline,
-        ("column", "flex-start" | "start" | "stretch") => target_margin[3],
+        ("column", "flex-start" | "start" | "stretch") => cross_start_margin,
         ("column", "center") => {
-            (cross_available - f64::from(item_width) - target_margin[3] - target_margin[1]) / 2.0
-                + target_margin[3]
+            (cross_available - f64::from(item_width) - cross_start_margin - cross_end_margin) / 2.0
+                + cross_start_margin
         }
         ("column", "flex-end" | "end") => {
-            cross_available - f64::from(item_width) - target_margin[1]
+            cross_available - f64::from(item_width) - cross_end_margin
         }
         _ => return None,
     };
     let (item_x, item_y) = if direction == "row" {
-        (
-            content_x + main_offset,
-            content_y + target_line_cross_offset + cross_offset,
-        )
+        let main_x = if flex_flow.reverse_main {
+            content_x + main_available - main_offset - f64::from(item_width)
+        } else {
+            content_x + main_offset
+        };
+        (main_x, content_y + target_line_cross_offset + cross_offset)
     } else {
-        (
-            content_x + target_line_cross_offset + cross_offset,
-            content_y + main_offset,
-        )
+        let main_y = if flex_flow.reverse_main {
+            content_y + main_available - main_offset - f64::from(item_height)
+        } else {
+            content_y + main_offset
+        };
+        (content_x + target_line_cross_offset + cross_offset, main_y)
     };
     Some((item_x, item_y, item_width, item_height))
 }
@@ -1801,7 +1870,9 @@ fn qicut_page_flex_intrinsic_dimensions(
     depth: usize,
 ) -> Option<(u32, u32)> {
     let style = styles.get(index)?;
-    let (direction, flex_wrap) = qicut_page_flex_flow(style)?;
+    let flex_flow = qicut_page_flex_flow(style)?;
+    let direction = flex_flow.direction;
+    let flex_wrap = flex_flow.wrap;
     let containing = qicut_page_containing_dimensions(index, nodes, styles, viewport);
     let padding = qicut_page_padding(style, font_size, viewport, containing.0).ok()?;
     let wrapping = flex_wrap == "wrap";
@@ -2267,10 +2338,13 @@ fn qicut_page_grid_tracks_are_supported(style: &[(String, String)]) -> bool {
 
 pub(super) fn qicut_page_layout_property_is_supported(property: &str, value: &str) -> bool {
     match property.to_ascii_lowercase().as_str() {
-        "flex-direction" => matches!(value.trim().to_ascii_lowercase().as_str(), "row" | "column"),
+        "flex-direction" => matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "row" | "row-reverse" | "column" | "column-reverse"
+        ),
         "flex-wrap" => matches!(
             value.trim().to_ascii_lowercase().as_str(),
-            "nowrap" | "wrap"
+            "nowrap" | "wrap" | "wrap-reverse"
         ),
         "flex-flow" => qicut_page_parse_flex_flow(value).is_some(),
         "flex-grow" => value
