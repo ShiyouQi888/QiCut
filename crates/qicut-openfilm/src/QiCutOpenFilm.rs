@@ -4515,7 +4515,7 @@ fn qicut_resolve_page_text_fills(
                 .ok()
             })
             .ok_or_else(|| {
-                "text fill supports one bounded linear-gradient or centered circle/ellipse radial-gradient with 2–16 ordered alpha-aware color stops, in-range stop positions, percentage background size, and percentage or keyword background position".to_owned()
+                "text fill supports one bounded linear, centered circle/ellipse radial, or conic/repeating-conic gradient with bounded percentage or keyword conic centers, 2–16 ordered alpha-aware color stops, in-range stop positions, percentage background size, and percentage or keyword position".to_owned()
             })?;
         return Ok((None, Some(gradient)));
     }
@@ -4587,7 +4587,13 @@ fn qicut_parse_page_text_gradient_with_background_suffix(
     if !(2..=17).contains(&arguments.len()) {
         return None;
     }
-    let mut angle_deg = 180.0;
+    let mut angle_deg = if kind == QiCutTextGradientKind::Conic {
+        0.0
+    } else {
+        180.0
+    };
+    let mut conic_center_x_percent = 50.0;
+    let mut conic_center_y_percent = 50.0;
     let mut radial_shape = QiCutTextGradientRadialShape::Ellipse;
     let mut first_stop = 0;
     match kind {
@@ -4616,8 +4622,12 @@ fn qicut_parse_page_text_gradient_with_background_suffix(
         }
         QiCutTextGradientKind::Conic => {
             if let Some(prelude) = arguments.first() {
-                if let Some(angle) = qicut_parse_page_conic_gradient_prelude(prelude) {
+                if let Some((angle, center_x, center_y)) =
+                    qicut_parse_page_conic_gradient_prelude(prelude)
+                {
                     angle_deg = angle;
+                    conic_center_x_percent = center_x;
+                    conic_center_y_percent = center_y;
                     first_stop = 1;
                 } else {
                     let is_color = qicut_page_color_to_native(prelude)
@@ -4710,6 +4720,8 @@ fn qicut_parse_page_text_gradient_with_background_suffix(
         size_height_percent: 100.0,
         position_x_percent: 0.0,
         position_y_percent: 0.0,
+        center_x_percent: conic_center_x_percent,
+        center_y_percent: conic_center_y_percent,
         stops: std::mem::take(&mut stops),
     })
 }
@@ -4741,10 +4753,11 @@ fn qicut_parse_page_radial_gradient_prelude(value: &str) -> Option<QiCutTextGrad
     }
 }
 
-fn qicut_parse_page_conic_gradient_prelude(value: &str) -> Option<f64> {
+fn qicut_parse_page_conic_gradient_prelude(value: &str) -> Option<(f64, f64, f64)> {
     let tokens = qicut_page_css_space_tokens(value);
     let mut cursor = 0;
     let mut angle = 0.0;
+    let mut center = (50.0, 50.0);
     if tokens
         .first()
         .is_some_and(|token| token.eq_ignore_ascii_case("from"))
@@ -4756,7 +4769,9 @@ fn qicut_parse_page_conic_gradient_prelude(value: &str) -> Option<f64> {
         .get(cursor)
         .is_some_and(|token| token.eq_ignore_ascii_case("at"))
     {
-        cursor = qicut_parse_page_conic_center_position(&tokens, cursor)?;
+        let (parsed_center, next_cursor) = qicut_parse_page_conic_center_position(&tokens, cursor)?;
+        center = parsed_center;
+        cursor = next_cursor;
     }
     if tokens
         .get(cursor)
@@ -4765,24 +4780,58 @@ fn qicut_parse_page_conic_gradient_prelude(value: &str) -> Option<f64> {
         angle = qicut_parse_page_css_angle(tokens.get(cursor + 1)?)?;
         cursor += 2;
     }
-    (cursor == tokens.len()).then_some(angle.rem_euclid(360.0))
+    (cursor == tokens.len()).then_some((angle.rem_euclid(360.0), center.0, center.1))
 }
 
-fn qicut_parse_page_conic_center_position(tokens: &[&str], start: usize) -> Option<usize> {
-    if !tokens
-        .get(start + 1)
-        .is_some_and(|token| token.eq_ignore_ascii_case("center"))
-    {
-        return None;
-    }
-    let mut cursor = start + 2;
-    if tokens
-        .get(cursor)
-        .is_some_and(|token| token.eq_ignore_ascii_case("center"))
+fn qicut_parse_page_conic_center_position(
+    tokens: &[&str],
+    start: usize,
+) -> Option<((f64, f64), usize)> {
+    let mut cursor = start + 1;
+    let position_start = cursor;
+    while cursor < tokens.len()
+        && !tokens[cursor].eq_ignore_ascii_case("from")
+        && !tokens[cursor].eq_ignore_ascii_case("at")
     {
         cursor += 1;
     }
-    Some(cursor)
+    let position_tokens = &tokens[position_start..cursor];
+    if !(1..=2).contains(&position_tokens.len()) {
+        return None;
+    }
+    let component = |value: &str, horizontal: bool| -> Option<f64> {
+        let keyword = value.to_ascii_lowercase();
+        match keyword.as_str() {
+            "left" if horizontal => Some(0.0),
+            "right" if horizontal => Some(100.0),
+            "top" if !horizontal => Some(0.0),
+            "bottom" if !horizontal => Some(100.0),
+            "center" => Some(50.0),
+            _ => {
+                let percent = value.trim().strip_suffix('%')?.trim().parse::<f64>().ok()?;
+                (percent.is_finite() && (-10_000.0..=10_000.0).contains(&percent))
+                    .then_some(percent)
+            }
+        }
+    };
+    let center = match position_tokens {
+        [one] if matches!(one.to_ascii_lowercase().as_str(), "top" | "bottom") => {
+            (50.0, component(one, false)?)
+        }
+        [one] => (component(one, true)?, 50.0),
+        [first, second]
+            if matches!(first.to_ascii_lowercase().as_str(), "top" | "bottom")
+                && !matches!(second.to_ascii_lowercase().as_str(), "top" | "bottom") =>
+        {
+            (component(second, true)?, component(first, false)?)
+        }
+        [first, second] if matches!(second.to_ascii_lowercase().as_str(), "left" | "right") => {
+            (component(second, true)?, component(first, false)?)
+        }
+        [first, second] => (component(first, true)?, component(second, false)?),
+        _ => return None,
+    };
+    Some((center, cursor))
 }
 
 fn qicut_parse_page_css_angle(value: &str) -> Option<f64> {
@@ -5753,7 +5802,7 @@ fn qicut_page_background_paints(
             paints.push(QiCutOpenFilmPageBackgroundPaint::Gradient(gradient));
         } else {
             unsupported = Some(
-                "background-image supports one bounded linear-gradient, centered circle/ellipse radial-gradient, conic-gradient, or repeating-conic-gradient with percentage size and percentage/keyword background-position; conic centers must be at center, while images and repeating linear/radial gradients are not converted"
+                "background-image supports one bounded linear-gradient, centered circle/ellipse radial-gradient, conic-gradient or repeating-conic-gradient with bounded percentage/keyword conic centers and percentage size/background-position; pixel/calc conic centers, images, and repeating linear/radial gradients are not converted"
                     .to_owned(),
             );
         }
@@ -5767,7 +5816,7 @@ fn qicut_page_background_paints(
             }
         } else if !background.eq_ignore_ascii_case("transparent") {
             unsupported = Some(
-                "background supports a simple CSS color or one bounded linear-gradient, centered circle/ellipse radial-gradient, conic-gradient, or repeating-conic-gradient with percentage size and percentage/keyword background-position; conic centers must be at center"
+                "background supports a simple CSS color or one bounded linear-gradient, centered circle/ellipse radial-gradient, conic-gradient or repeating-conic-gradient with bounded percentage/keyword conic centers and percentage size/background-position; pixel/calc conic centers are not converted"
                     .to_owned(),
             );
         }

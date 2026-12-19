@@ -137,8 +137,14 @@ fn qicut_text_gradient_position(filter: &QiCutTextGradientFilter<'_>) -> String 
             )
         }
         QiCutTextGradientKind::Conic => {
-            let center_x = format!("((X+({origin_x}))-({width}/2))");
-            let center_y = format!("((Y+({origin_y}))-({height}/2))");
+            let center_x = format!(
+                "((X+({origin_x})-({width}*{} /100)))",
+                qicut_text_gradient_decimal(filter.fill.center_x_percent)
+            );
+            let center_y = format!(
+                "((Y+({origin_y})-({height}*{} /100)))",
+                qicut_text_gradient_decimal(filter.fill.center_y_percent)
+            );
             let cycle = qicut_text_gradient_decimal(std::f64::consts::TAU);
             let angle = qicut_text_gradient_decimal(filter.fill.angle_deg.to_radians());
             let position = format!(

@@ -906,13 +906,15 @@ fn qicut_openfilm_page_gradient_image(
             format!("radial-gradient({shape} farthest-corner at center, {stops})")
         }
         qicut_project::QiCutTextGradientKind::Conic => format!(
-            "{}(from {}deg at center, {stops})",
+            "{}(from {}deg at {}% {}%, {stops})",
             if gradient.repeating {
                 "repeating-conic-gradient"
             } else {
                 "conic-gradient"
             },
-            qicut_openfilm_page_number(gradient.angle_deg)
+            qicut_openfilm_page_number(gradient.angle_deg),
+            qicut_openfilm_page_number(gradient.center_x_percent),
+            qicut_openfilm_page_number(gradient.center_y_percent),
         ),
     })
 }

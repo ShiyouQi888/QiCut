@@ -117,6 +117,10 @@ pub fn qicut_vector_svg_css_background_gradient(
         || !(-10_000.0..=10_000.0).contains(&fill.position_x_percent)
         || !fill.position_y_percent.is_finite()
         || !(-10_000.0..=10_000.0).contains(&fill.position_y_percent)
+        || !fill.center_x_percent.is_finite()
+        || !(-10_000.0..=10_000.0).contains(&fill.center_x_percent)
+        || !fill.center_y_percent.is_finite()
+        || !(-10_000.0..=10_000.0).contains(&fill.center_y_percent)
         || fill
             .stops
             .iter()
@@ -235,10 +239,10 @@ fn qicut_vector_svg_conic_background_gradient(
     let box_height = f64::from(height);
     let gradient_width = box_width * fill.size_width_percent / 100.0;
     let gradient_height = box_height * fill.size_height_percent / 100.0;
-    let center_x =
-        (box_width - gradient_width) * fill.position_x_percent / 100.0 + gradient_width / 2.0;
-    let center_y =
-        (box_height - gradient_height) * fill.position_y_percent / 100.0 + gradient_height / 2.0;
+    let center_x = (box_width - gradient_width) * fill.position_x_percent / 100.0
+        + gradient_width * fill.center_x_percent / 100.0;
+    let center_y = (box_height - gradient_height) * fill.position_y_percent / 100.0
+        + gradient_height * fill.center_y_percent / 100.0;
     let radius = [
         (center_x * center_x + center_y * center_y).sqrt(),
         ((box_width - center_x).powi(2) + center_y.powi(2)).sqrt(),

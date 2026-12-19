@@ -1826,9 +1826,17 @@ fn qicut_format_composition_text_gradient(
         qicut_project::QiCutTextGradientKind::Linear => gradient.angle_deg.to_string(),
         qicut_project::QiCutTextGradientKind::Radial => format!("radial {shape}"),
         qicut_project::QiCutTextGradientKind::Conic => format!(
-            "{}conic {}",
+            "{}conic {}{}",
             if gradient.repeating { "repeating " } else { "" },
-            gradient.angle_deg
+            gradient.angle_deg,
+            if gradient.center_x_percent == 50.0 && gradient.center_y_percent == 50.0 {
+                String::new()
+            } else {
+                format!(
+                    " at {}% {}%",
+                    gradient.center_x_percent, gradient.center_y_percent
+                )
+            }
         ),
     };
     let mut parts = vec![direction, stops];
@@ -1862,7 +1870,12 @@ fn qicut_parse_composition_text_gradient(
         "Gradient format is angle | color@offset; color@offset (for example: 90 | #FF6B35@0; #7B61FF@1)".to_owned()
     })?;
     let direction = angle_text.trim();
-    let (kind, radial_shape, angle_deg, repeating) =
+    let repeating_conic = direction.strip_prefix("repeating conic ");
+    let conic_prelude = repeating_conic
+        .or_else(|| direction.strip_prefix("conic "))
+        .map(qicut_parse_text_conic_prelude)
+        .transpose()?;
+    let (kind, radial_shape, angle_deg, repeating, center_x_percent, center_y_percent) =
         if let Some(shape) = direction.strip_prefix("radial ").map(str::trim) {
             let radial_shape = match shape.to_ascii_lowercase().as_str() {
                 "circle" => qicut_project::QiCutTextGradientRadialShape::Circle,
@@ -1874,42 +1887,17 @@ fn qicut_parse_composition_text_gradient(
                 radial_shape,
                 180.0,
                 false,
+                50.0,
+                50.0,
             )
-        } else if let Some(conic) = direction.strip_prefix("repeating conic ") {
-            let angle_deg = conic
-                .trim()
-                .strip_prefix("from ")
-                .unwrap_or(conic.trim())
-                .parse::<f64>()
-                .map_err(|_| {
-                    "Conic gradient angle must be a number from 0 to 360 degrees".to_owned()
-                })?;
-            if !angle_deg.is_finite() || !(0.0..=360.0).contains(&angle_deg) {
-                return Err("Conic gradient angle must be from 0 to 360 degrees".to_owned());
-            }
+        } else if let Some((angle, center_x, center_y)) = conic_prelude {
             (
                 qicut_project::QiCutTextGradientKind::Conic,
                 qicut_project::QiCutTextGradientRadialShape::Ellipse,
-                angle_deg,
-                true,
-            )
-        } else if let Some(conic) = direction.strip_prefix("conic ") {
-            let angle_deg = conic
-                .trim()
-                .strip_prefix("from ")
-                .unwrap_or(conic.trim())
-                .parse::<f64>()
-                .map_err(|_| {
-                    "Conic gradient angle must be a number from 0 to 360 degrees".to_owned()
-                })?;
-            if !angle_deg.is_finite() || !(0.0..=360.0).contains(&angle_deg) {
-                return Err("Conic gradient angle must be from 0 to 360 degrees".to_owned());
-            }
-            (
-                qicut_project::QiCutTextGradientKind::Conic,
-                qicut_project::QiCutTextGradientRadialShape::Ellipse,
-                angle_deg,
-                false,
+                angle,
+                repeating_conic.is_some(),
+                center_x,
+                center_y,
             )
         } else {
             let angle_text = direction.strip_prefix("linear ").unwrap_or(direction);
@@ -1925,6 +1913,8 @@ fn qicut_parse_composition_text_gradient(
                 qicut_project::QiCutTextGradientRadialShape::Ellipse,
                 angle_deg,
                 false,
+                50.0,
+                50.0,
             )
         };
     let entries = stops_text
@@ -1979,6 +1969,8 @@ fn qicut_parse_composition_text_gradient(
         size_height_percent: 100.0,
         position_x_percent: 0.0,
         position_y_percent: 0.0,
+        center_x_percent,
+        center_y_percent,
         stops,
     };
     for section in sections {
@@ -2015,6 +2007,115 @@ fn qicut_parse_composition_text_gradient(
         }
     }
     Ok(Some(gradient))
+}
+
+fn qicut_parse_text_conic_prelude(value: &str) -> Result<(f64, f64, f64), String> {
+    let tokens = value.split_whitespace().collect::<Vec<_>>();
+    let mut cursor = 0;
+    let mut angle_deg = 0.0;
+    if tokens
+        .first()
+        .is_some_and(|token| token.eq_ignore_ascii_case("from"))
+    {
+        cursor += 1;
+        angle_deg = qicut_parse_text_gradient_angle(
+            tokens
+                .get(cursor)
+                .ok_or_else(|| "Conic gradient `from` needs an angle".to_owned())?,
+        )?;
+        cursor += 1;
+    } else if tokens
+        .first()
+        .is_some_and(|token| !token.eq_ignore_ascii_case("at"))
+    {
+        angle_deg = qicut_parse_text_gradient_angle(tokens[0])?;
+        cursor = 1;
+    }
+    let mut center = (50.0, 50.0);
+    if tokens
+        .get(cursor)
+        .is_some_and(|token| token.eq_ignore_ascii_case("at"))
+    {
+        cursor += 1;
+        let positions = &tokens[cursor..];
+        if !(1..=2).contains(&positions.len()) {
+            return Err(
+                "Conic center must use one or two percentages or position keywords".to_owned(),
+            );
+        }
+        let parse_axis = |token: &str, horizontal: bool| {
+            let keyword = token.to_ascii_lowercase();
+            let keyword_percent = match keyword.as_str() {
+                "left" if horizontal => Some(0.0),
+                "right" if horizontal => Some(100.0),
+                "top" if !horizontal => Some(0.0),
+                "bottom" if !horizontal => Some(100.0),
+                "center" => Some(50.0),
+                _ => None,
+            };
+            if let Some(percent) = keyword_percent {
+                return Ok(percent);
+            }
+            let percent = token
+                .trim()
+                .strip_suffix('%')
+                .ok_or_else(|| {
+                    "Conic center coordinates must use percentages or position keywords".to_owned()
+                })?
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| "Conic center percentages must be finite numbers".to_owned())?;
+            if !percent.is_finite() || !(-10_000.0..=10_000.0).contains(&percent) {
+                return Err("Conic center percentages must be from -10000% to 10000%".to_owned());
+            }
+            Ok(percent)
+        };
+        center = match positions {
+            [one] if matches!(one.to_ascii_lowercase().as_str(), "top" | "bottom") => {
+                (50.0, parse_axis(one, false)?)
+            }
+            [one] => (parse_axis(one, true)?, 50.0),
+            [first, second]
+                if matches!(first.to_ascii_lowercase().as_str(), "top" | "bottom")
+                    && !matches!(second.to_ascii_lowercase().as_str(), "top" | "bottom") =>
+            {
+                (parse_axis(second, true)?, parse_axis(first, false)?)
+            }
+            [first, second] if matches!(second.to_ascii_lowercase().as_str(), "left" | "right") => {
+                (parse_axis(second, true)?, parse_axis(first, false)?)
+            }
+            [first, second] => (parse_axis(first, true)?, parse_axis(second, false)?),
+            _ => unreachable!("one or two conic center positions were checked"),
+        };
+        cursor = tokens.len();
+    }
+    if cursor != tokens.len() {
+        return Err("Conic gradient syntax is `conic ANGLE at X% Y%`".to_owned());
+    }
+    if !angle_deg.is_finite() || !(0.0..=360.0).contains(&angle_deg) {
+        return Err("Conic gradient angle must be from 0 to 360 degrees".to_owned());
+    }
+    Ok((angle_deg, center.0, center.1))
+}
+
+fn qicut_parse_text_gradient_angle(value: &str) -> Result<f64, String> {
+    let value = value.trim().to_ascii_lowercase();
+    let (number, multiplier) = if let Some(value) = value.strip_suffix("deg") {
+        (value, 1.0)
+    } else if let Some(value) = value.strip_suffix("turn") {
+        (value, 360.0)
+    } else if let Some(value) = value.strip_suffix("grad") {
+        (value, 0.9)
+    } else if let Some(value) = value.strip_suffix("rad") {
+        (value, 180.0 / std::f64::consts::PI)
+    } else {
+        (value.as_str(), 1.0)
+    };
+    number
+        .trim()
+        .parse::<f64>()
+        .map(|number| number * multiplier)
+        .map_err(|_| "Conic gradient angle must be a number from 0 to 360 degrees".to_owned())
 }
 
 fn qicut_parse_text_gradient_percent(value: &str) -> Result<f64, String> {

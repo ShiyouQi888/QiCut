@@ -2429,6 +2429,10 @@ fn qicut_default_text_gradient_position_percent() -> f64 {
     0.0
 }
 
+fn qicut_default_text_gradient_center_percent() -> f64 {
+    50.0
+}
+
 /// One glyph-fill color stop. Offsets are normalized to `0..=1`; color alpha is preserved.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct QiCutTextGradientStop {
@@ -2470,6 +2474,14 @@ pub struct QiCutTextGradientFill {
     #[serde(default = "qicut_default_text_gradient_position_percent")]
     #[schemars(range(min = -10000.0, max = 10000.0))]
     pub position_y_percent: f64,
+    /// Conic-gradient center along the gradient image's horizontal axis.
+    #[serde(default = "qicut_default_text_gradient_center_percent")]
+    #[schemars(range(min = -10000.0, max = 10000.0))]
+    pub center_x_percent: f64,
+    /// Conic-gradient center along the gradient image's vertical axis.
+    #[serde(default = "qicut_default_text_gradient_center_percent")]
+    #[schemars(range(min = -10000.0, max = 10000.0))]
+    pub center_y_percent: f64,
     #[schemars(length(min = 2, max = 16))]
     pub stops: Vec<QiCutTextGradientStop>,
 }
@@ -6228,6 +6240,10 @@ fn qicut_text_gradient_fill_is_valid(gradient: &QiCutTextGradientFill) -> bool {
         && gradient.position_x_percent.is_finite()
         && (-10_000.0..=10_000.0).contains(&gradient.position_y_percent)
         && gradient.position_y_percent.is_finite()
+        && (-10_000.0..=10_000.0).contains(&gradient.center_x_percent)
+        && gradient.center_x_percent.is_finite()
+        && (-10_000.0..=10_000.0).contains(&gradient.center_y_percent)
+        && gradient.center_y_percent.is_finite()
         && (2..=16).contains(&gradient.stops.len())
         && gradient.stops.iter().all(|stop| {
             stop.offset.is_finite()
