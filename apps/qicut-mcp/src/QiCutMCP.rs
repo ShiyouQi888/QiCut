@@ -6039,6 +6039,18 @@ pub struct QiCutClipStateInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipEnabledBatchInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+    /// One to 999 unique clip IDs from the project; every affected track must be unlocked.
+    #[schemars(length(min = 1, max = 999))]
+    pub clip_ids: Vec<String>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipAudioFadesInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -7628,6 +7640,7 @@ impl QiCutMcpServer {
                 "clip.link",
                 "clip.unlink",
                 "clip.set_state",
+                "clip.set_enabled_batch",
                 "clip.set_audio_fades",
                 "clip.set_visual_fades",
                 "clip.set_visual",
@@ -32560,6 +32573,33 @@ impl QiCutMcpServer {
             enabled: input.enabled,
             audio_gain: input.audio_gain,
             audio_pan: input.audio_pan,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "clip.set_enabled_batch",
+        description = "Enable or disable 1–999 timeline clips in one revision-checked, undoable transaction. Every clip ID must be unique and every affected track unlocked. Disabled clips remain on the timeline and continue to determine sequence duration. The native editor uses this same batch command for Shift+E and the clip context menu."
+    )]
+    async fn clip_set_enabled_batch(
+        &self,
+        Parameters(input): Parameters<QiCutClipEnabledBatchInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetClipsEnabled {
+            clip_ids: input.clip_ids,
+            enabled: input.enabled,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

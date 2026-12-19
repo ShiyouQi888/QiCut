@@ -10078,6 +10078,7 @@ fn qicut_clamp_timeline_track_scroll(state: &mut QiCutDesktopState) {
 #[derive(Clone, Copy)]
 pub(super) struct QiCutTimelineClipContextState {
     pub(super) selected_clip_count: usize,
+    pub(super) all_disabled: bool,
     pub(super) can_edit: bool,
     pub(super) can_split: bool,
     pub(super) can_roll_start: bool,
@@ -10136,6 +10137,7 @@ pub(super) fn qicut_selected_timeline_clip_context_state()
     let mut can_roll_start = false;
     let mut can_roll_end = false;
     let mut can_change_speed = clip_ids.len() == 1 && !state.busy;
+    let mut all_disabled = true;
     let mut linked_clip_count = 0_usize;
     let mut linked_group_ids = HashSet::new();
     for clip_id in &clip_ids {
@@ -10151,6 +10153,7 @@ pub(super) fn qicut_selected_timeline_clip_context_state()
             })
             .ok_or_else(|| format!("Selected clip {clip_id} no longer exists"))?;
         can_edit &= !track.locked;
+        all_disabled &= !clip.enabled;
         can_change_speed &= !track.locked
             && clip.source_out_us > clip.source_in_us
             && matches!(
@@ -10196,6 +10199,7 @@ pub(super) fn qicut_selected_timeline_clip_context_state()
     let can_unlink = can_edit && linked_clip_count > 0;
     Ok(QiCutTimelineClipContextState {
         selected_clip_count: clip_ids.len(),
+        all_disabled,
         can_edit,
         can_split,
         can_roll_start,
@@ -19361,6 +19365,77 @@ pub(super) fn qicut_adjust_selected_clip_property(
             visual,
         },
         status,
+    )
+}
+
+pub(super) fn qicut_toggle_selected_clips_enabled() -> Result<(), String> {
+    let (project_revision, clip_ids, enabled) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        let Some(sequence_id) = state.selected_sequence_id.as_deref() else {
+            return Ok(());
+        };
+        let Some(project) = state.project.as_ref() else {
+            return Ok(());
+        };
+        let Some(sequence) = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == sequence_id)
+        else {
+            return Err("The selected sequence no longer exists".to_owned());
+        };
+        let mut clip_ids = state.selected_clip_ids.clone();
+        if clip_ids.is_empty() {
+            let Some(clip_id) = state.selected_clip_id.clone() else {
+                return Ok(());
+            };
+            clip_ids.push(clip_id);
+        }
+        clip_ids.sort_unstable();
+        clip_ids.dedup();
+        if clip_ids.len() > 999 {
+            return Err("Clip enable batches are limited to 999 selected clips".to_owned());
+        }
+
+        let mut all_disabled = true;
+        for clip_id in &clip_ids {
+            let Some((track, clip)) = sequence.tracks.iter().find_map(|track| {
+                track
+                    .clips
+                    .iter()
+                    .find(|clip| clip.id == *clip_id)
+                    .map(|clip| (track, clip))
+            }) else {
+                return Err(format!("Selected clip {clip_id} no longer exists"));
+            };
+            if track.locked {
+                return Err(format!(
+                    "Cannot enable or disable clips on locked track {}",
+                    track.id
+                ));
+            }
+            all_disabled &= !clip.enabled;
+        }
+        (project.revision, clip_ids, all_disabled)
+    };
+    if clip_ids.is_empty() {
+        return Ok(());
+    }
+    let clip_count = clip_ids.len();
+    let status = match (enabled, clip_count) {
+        (true, 1) => "Enabled clip".to_owned(),
+        (false, 1) => "Disabled clip".to_owned(),
+        (true, count) => format!("Enabled {count} selected clips"),
+        (false, count) => format!("Disabled {count} selected clips"),
+    };
+    qicut_apply_command_at_revision(
+        QiCutEditCommand::SetClipsEnabled { clip_ids, enabled },
+        status,
+        project_revision,
     )
 }
 

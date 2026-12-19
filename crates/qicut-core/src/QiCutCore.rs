@@ -953,6 +953,10 @@ pub enum QiCutEditCommand {
         #[serde(default)]
         audio_pan: Option<f64>,
     },
+    SetClipsEnabled {
+        clip_ids: Vec<String>,
+        enabled: bool,
+    },
     SetClipAudioFades {
         clip_id: String,
         fade_in_us: Option<u64>,
@@ -4406,6 +4410,66 @@ fn qicut_clip_batch_changed_ids(targets: &[QiCutClipBatchTarget]) -> Vec<String>
         }
     }
     changed_ids
+}
+
+fn qicut_set_clips_enabled(
+    project: &mut QiCutProject,
+    clip_ids: Vec<String>,
+    enabled: bool,
+) -> Result<Vec<String>, QiCutCoreError> {
+    if clip_ids.is_empty() || clip_ids.len() > QICUT_EDIT_CLIP_BATCH_LIMIT {
+        return Err(QiCutCoreError::InvalidOperation(format!(
+            "clip enable batch must target 1-{QICUT_EDIT_CLIP_BATCH_LIMIT} clips"
+        )));
+    }
+
+    let mut seen_ids = HashSet::with_capacity(clip_ids.len());
+    let mut targets = Vec::with_capacity(clip_ids.len());
+    for clip_id in clip_ids {
+        if !seen_ids.insert(clip_id.clone()) {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "duplicate clip enable target: {clip_id}"
+            )));
+        }
+        let mut location = None;
+        for (sequence_index, sequence) in project.sequences.iter().enumerate() {
+            for (track_index, track) in sequence.tracks.iter().enumerate() {
+                if let Some(clip_index) = track.clips.iter().position(|clip| clip.id == clip_id) {
+                    if track.locked {
+                        return Err(QiCutCoreError::InvalidOperation(format!(
+                            "clip enable batch cannot edit locked track {}",
+                            track.id
+                        )));
+                    }
+                    location = Some((
+                        sequence_index,
+                        track_index,
+                        clip_index,
+                        sequence.id.clone(),
+                        track.id.clone(),
+                        clip_id.clone(),
+                    ));
+                    break;
+                }
+            }
+            if location.is_some() {
+                break;
+            }
+        }
+        targets.push(location.ok_or_else(|| QiCutCoreError::NotFound(clip_id.clone()))?);
+    }
+
+    let mut changed_ids = Vec::with_capacity(targets.len().saturating_mul(3));
+    let mut seen_changed_ids = HashSet::with_capacity(targets.len().saturating_mul(3));
+    for (sequence_index, track_index, clip_index, sequence_id, track_id, clip_id) in targets {
+        project.sequences[sequence_index].tracks[track_index].clips[clip_index].enabled = enabled;
+        for id in [sequence_id, track_id, clip_id] {
+            if seen_changed_ids.insert(id.clone()) {
+                changed_ids.push(id);
+            }
+        }
+    }
+    Ok(changed_ids)
 }
 
 fn qicut_set_clip_color_batch(
@@ -9252,6 +9316,9 @@ fn apply_command(
                 }
             }
             Err(QiCutCoreError::NotFound(clip_id))
+        }
+        QiCutEditCommand::SetClipsEnabled { clip_ids, enabled } => {
+            qicut_set_clips_enabled(project, clip_ids, enabled)
         }
         QiCutEditCommand::SetClipAudioFades {
             clip_id,

@@ -180,6 +180,7 @@ const QICUT_MENU_ROLL_START_EARLIER: u32 = 0xD512;
 const QICUT_MENU_ROLL_START_LATER: u32 = 0xD513;
 const QICUT_MENU_ROLL_END_EARLIER: u32 = 0xD514;
 const QICUT_MENU_ROLL_END_LATER: u32 = 0xD515;
+const QICUT_MENU_TOGGLE_CLIPS_ENABLED: u32 = 0xD516;
 static QICUT_MOUSE_LEAVE_TRACKED: AtomicBool = AtomicBool::new(false);
 static QICUT_MEDIA_SEARCH_PLACEHOLDER: AtomicBool = AtomicBool::new(false);
 static QICUT_EDIT_BACKGROUND_BRUSH: OnceLock<isize> = OnceLock::new();
@@ -14345,6 +14346,11 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     let duplicate_label = format!("Duplicate {selected_clip_label}");
     let delete_label = format!("Delete {selected_clip_label}");
     let ripple_delete_label = format!("Ripple delete {selected_clip_label}");
+    let toggle_clip_label = if context_state.all_disabled {
+        format!("Enable {selected_clip_label}")
+    } else {
+        format!("Disable {selected_clip_label}")
+    };
     let mut populated = append_action(
         QICUT_MENU_SPLIT_CLIP,
         "Split at playhead",
@@ -14374,6 +14380,11 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
         "Roll end cut 1 frame later",
         context_state.can_roll_end,
     ) && unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) != 0 }
+        && append_action(
+            QICUT_MENU_TOGGLE_CLIPS_ENABLED,
+            &toggle_clip_label,
+            context_state.can_edit,
+        )
         && unsafe {
             let label = qicut_wide("Speed edge editing");
             let flags = MF_STRING
@@ -14485,6 +14496,7 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
             qicut_editor::qicut_roll_selected_cut_one_frame(qicut_core::QiCutClipTrimEdge::End, 1)
         }
         QICUT_MENU_TOGGLE_SPEED_MODE => qicut_editor::qicut_toggle_selected_clip_speed_mode(),
+        QICUT_MENU_TOGGLE_CLIPS_ENABLED => qicut_editor::qicut_toggle_selected_clips_enabled(),
         QICUT_MENU_REPLACE_CLIP_ASSET => {
             qicut_editor::qicut_replace_selected_clip_with_selected_asset()
         }
@@ -17926,6 +17938,13 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
             unsafe { qicut_sync_timeline_switch_controls(hwnd) };
             unsafe { InvalidateRect(hwnd, null(), 0) };
         }
+        return;
+    }
+    if !canvas_open && !control_down && shift_down && !alt_down && key == u32::from(b'E') {
+        if !key_repeat && let Err(error) = qicut_editor::qicut_toggle_selected_clips_enabled() {
+            qicut_set_status(error);
+        }
+        unsafe { InvalidateRect(hwnd, null(), 0) };
         return;
     }
     if !control_down && !shift_down && (key == u32::from(VK_LEFT) || key == u32::from(VK_RIGHT)) {
