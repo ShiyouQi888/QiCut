@@ -828,6 +828,8 @@ Use `caption.set` to add or replace a cue directly. Its `cue` object has `id`, `
 
 `caption.set_visual_style` also accepts ordered `shadow_layers` for up to eight typed text-shadow layers. Each layer can use `offset_x_px` or `offset_x_em`, `offset_y_px` or `offset_y_em`, optional `blur_px` or `blur_em`, and a supported CSS `color`; px/em variants are mutually exclusive for each measurement. `shadow_layers: []` clears the shadow. The array cannot be combined with the legacy scalar shadow fields, which remain supported when the array is omitted. The Win32 visual panel exposes the same array as JSON and keeps the scalar controls for a single layer.
 
+For caption backgrounds, `caption.set_visual_style` accepts `background_padding_x_em` and `background_padding_y_em` from 0 through 2 em. Preview and export map static rectangular padding to independent horizontal and vertical ASS box borders; the raw CSS editor also accepts static `padding` with one or two nonnegative px/em/pt values up to 2 em per axis. Rounded corners and animated padding are unsupported. When an opaque caption box is active, ASS uses the same border channel for box padding and glyph outline, so the two cannot be rendered independently.
+
 Static and animated `text-transform` accepts `none`, `capitalize`, `uppercase`, and `lowercase`. `capitalize` uses Unicode alphanumeric word boundaries and is not locale-sensitive browser word segmentation.
 `font-variant` and `font-variant-caps` support only `normal` and `small-caps`, which map to ASS `\scaps`; other caps variants are unsupported.
 

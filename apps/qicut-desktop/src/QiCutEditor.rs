@@ -12775,6 +12775,18 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
     } else {
         qicut_caption_style_batch_ids(&state, &sequence_id, track).map(<[String]>::to_vec)
     };
+    let existing_padding_style = selected_caption_batch
+        .as_ref()
+        .and_then(|caption_ids| caption_ids.first().map(String::as_str))
+        .or_else(|| {
+            (!qicut_caption_style_apply_all())
+                .then_some(state.selected_caption_id.as_deref())
+                .flatten()
+        })
+        .map_or_else(
+            || qicut_caption_visual_style_from_styles(&track.caption_styles),
+            |caption_id| qicut_caption_visual_style_for_cue(&track.caption_styles, caption_id),
+        );
     let (
         shadow_offset_x_px,
         shadow_offset_x_em,
@@ -12803,6 +12815,8 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
         line_height_multiplier,
         text_color,
         background_color,
+        background_padding_x_em: existing_padding_style.background_padding_x_em,
+        background_padding_y_em: existing_padding_style.background_padding_y_em,
         opacity_percent,
         letter_spacing_px,
         letter_spacing_em,

@@ -4,7 +4,7 @@
 //! the static WebVTT CSS subset that can be represented by ASS/libass, plus bounded `::cue`
 //! opacity, font-family, font-size, font-stretch, letter-spacing, color, background-color,
 //! solid-color background shorthand, text-shadow, text-transform, font-style, text-decoration,
-//! and threshold-mapped font-weight keyframes, plus bounded static 2D scale/rotation transforms,
+//! threshold-mapped font-weight keyframes, bounded static cue-box padding, plus bounded static 2D scale/rotation transforms,
 //! rather than relying on a browser
 //! subtitle renderer. Explicit CSS line-height is rendered for static multiline
 //! cues whose lines fit within the cue width
@@ -97,6 +97,8 @@ struct QiCutCaptionStyle {
     opacity: u8,
     background: Option<QiCutCaptionColor>,
     background_box_may_be_used: bool,
+    background_padding_x_css: Option<String>,
+    background_padding_y_css: Option<String>,
     outline_color: QiCutCaptionColor,
     outline_px: u8,
     shadows: Vec<QiCutCaptionStaticShadow>,
@@ -134,6 +136,8 @@ impl QiCutCaptionStyle {
             opacity: 255,
             background: None,
             background_box_may_be_used: false,
+            background_padding_x_css: None,
+            background_padding_y_css: None,
             outline_color: QiCutCaptionColor::default(),
             outline_px: 2,
             shadows: Vec::new(),
@@ -171,6 +175,20 @@ impl QiCutCaptionStyle {
                         self.background = None;
                     } else if let Some(color) = qicut_parse_css_color(value) {
                         self.background = (color.alpha > 0).then_some(color);
+                    }
+                }
+                "padding" => {
+                    let values = qicut_caption_css_top_level_words(value);
+                    if values.len() == 1 && qicut_caption_padding_length_is_supported(values[0]) {
+                        self.background_padding_x_css = Some(values[0].to_owned());
+                        self.background_padding_y_css = Some(values[0].to_owned());
+                    } else if values.len() == 2
+                        && values
+                            .iter()
+                            .all(|value| qicut_caption_padding_length_is_supported(value))
+                    {
+                        self.background_padding_y_css = Some(values[0].to_owned());
+                        self.background_padding_x_css = Some(values[1].to_owned());
                     }
                 }
                 "font-family" => {
@@ -325,6 +343,19 @@ impl QiCutCaptionStyle {
             self.outline_color.ass_bgr(),
             self.outline_px,
         );
+        if self.background.is_some() || self.background_box_may_be_used {
+            let horizontal = self
+                .background_padding_x_css
+                .as_deref()
+                .and_then(|padding| qicut_caption_background_padding_px(padding, self.font_size_px))
+                .unwrap_or_default();
+            let vertical = self
+                .background_padding_y_css
+                .as_deref()
+                .and_then(|padding| qicut_caption_background_padding_px(padding, self.font_size_px))
+                .unwrap_or_default();
+            tags.push_str(&format!("\\xbord{horizontal:.2}\\ybord{vertical:.2}"));
+        }
         if let Some(shadow) = self.shadows.first().copied()
             && !self.background_box_may_be_used
             && self.background.is_none()
@@ -1563,6 +1594,26 @@ fn qicut_caption_shadow_length_px(value: &str, font_size_px: u32) -> Option<f64>
     };
     let number = number.parse::<f64>().ok()? * multiplier;
     number.is_finite().then_some(number)
+}
+
+fn qicut_caption_padding_length_is_supported(value: &str) -> bool {
+    if value == "0" {
+        return true;
+    }
+    let value = value.to_ascii_lowercase();
+    let number = value
+        .strip_suffix("px")
+        .or_else(|| value.strip_suffix("em"))
+        .or_else(|| value.strip_suffix("pt"));
+    number
+        .and_then(|number| number.trim().parse::<f64>().ok())
+        .is_some_and(|number| number.is_finite() && number >= 0.0)
+}
+
+fn qicut_caption_background_padding_px(value: &str, font_size_px: u32) -> Option<f64> {
+    let padding = qicut_caption_shadow_length_px(value, font_size_px)?;
+    (padding.is_finite() && (0.0..=f64::from(font_size_px) * 2.0).contains(&padding))
+        .then_some(padding)
 }
 
 fn qicut_caption_parse_text_stroke(

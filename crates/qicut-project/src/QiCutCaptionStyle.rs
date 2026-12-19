@@ -75,6 +75,14 @@ pub struct QiCutCaptionVisualStyle {
     #[schemars(length(max = 32))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_color: Option<String>,
+    /// Horizontal caption background padding relative to the computed font size, from 0 through 2 em.
+    #[schemars(range(min = 0, max = 2))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_padding_x_em: Option<f64>,
+    /// Vertical caption background padding relative to the computed font size, from 0 through 2 em.
+    #[schemars(range(min = 0, max = 2))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_padding_y_em: Option<f64>,
     /// Caption opacity as a percentage from 0 through 100.
     #[schemars(range(min = 0, max = 100))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -244,6 +252,22 @@ fn qicut_caption_visual_style_parse_block(style: &str, visual: &mut QiCutCaption
                 if let Ok(Some(color)) = qicut_caption_visual_color(Some(value), "Background color")
                 {
                     visual.background_color = Some(color);
+                }
+            }
+            "padding" => {
+                let lengths = normalized_value
+                    .split_ascii_whitespace()
+                    .collect::<Vec<_>>();
+                if lengths.len() == 2
+                    && let Some((vertical, true)) = qicut_caption_css_visual_length(lengths[0])
+                    && let Some((horizontal, true)) = qicut_caption_css_visual_length(lengths[1])
+                {
+                    if (0.0..=2.0).contains(&vertical) {
+                        visual.background_padding_y_em = Some(vertical);
+                    }
+                    if (0.0..=2.0).contains(&horizontal) {
+                        visual.background_padding_x_em = Some(horizontal);
+                    }
                 }
             }
             "opacity" => {
@@ -482,6 +506,15 @@ pub fn qicut_update_caption_visual_styles(
     let text_color = qicut_caption_visual_color(visual.text_color.as_deref(), "Text color")?;
     let background_color =
         qicut_caption_visual_color(visual.background_color.as_deref(), "Background")?;
+    if visual
+        .background_padding_x_em
+        .is_some_and(|padding| !padding.is_finite() || !(0.0..=2.0).contains(&padding))
+        || visual
+            .background_padding_y_em
+            .is_some_and(|padding| !padding.is_finite() || !(0.0..=2.0).contains(&padding))
+    {
+        return Err("Caption background padding must be from 0 to 2 em per axis".to_owned());
+    }
     let outline_color =
         qicut_caption_visual_color(visual.outline_color.as_deref(), "Outline color")?;
     let shadow_color = qicut_caption_visual_color(visual.shadow_color.as_deref(), "Shadow color")?;
@@ -583,6 +616,8 @@ pub fn qicut_update_caption_visual_styles(
         && visual.line_height_multiplier.is_none()
         && text_color.is_none()
         && background_color.is_none()
+        && visual.background_padding_x_em.is_none()
+        && visual.background_padding_y_em.is_none()
         && visual.opacity_percent.is_none()
         && visual.letter_spacing_px.is_none()
         && visual.letter_spacing_em.is_none()
@@ -627,6 +662,11 @@ pub fn qicut_update_caption_visual_styles(
     }
     if let Some(background_color) = background_color {
         declarations.push(format!("  background-color: {background_color};"));
+    }
+    if visual.background_padding_x_em.is_some() || visual.background_padding_y_em.is_some() {
+        let horizontal = visual.background_padding_x_em.unwrap_or_default();
+        let vertical = visual.background_padding_y_em.unwrap_or_default();
+        declarations.push(format!("  padding: {vertical:.3}em {horizontal:.3}em;"));
     }
     if let Some(opacity_percent) = visual.opacity_percent {
         declarations.push(format!(
