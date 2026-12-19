@@ -7814,6 +7814,12 @@ impl QiCutMcpServer {
                 "discrete_fallback": "incompatible CSS values and layout changes switch discretely; unsupported values remain retained and produce diagnostics",
                 "limits": {"custom_css_keyframes_per_track": 32, "combined_custom_css_bytes_per_track": 262144, "requires_static_geometric_mask_for_geometric_keyframes": true},
                 "loss_diagnostics": ["shape-incompatible geometric parameters", "custom CSS animation combined with geometric mask animation", "custom CSS animation combined with fades or strokes", "unsupported CSS syntax or layer-layout changes"]
+            }, {
+                "feature": "plugin.native_declarative_workbench",
+                "available_tools": ["plugin.manifest_schema", "plugin.manifest_validate", "plugin.list", "plugin.workbench_inspect", "plugin.workbench_apply", "plugin.install", "plugin.update", "plugin.uninstall", "plugin.set_enabled"],
+                "implemented": ["bounded OpenFilm-shaped project-local manifests and declared skills", "read-only versioned native workbench JSON Schema and manifest validation", "native workbench versions 1–4 for validated effects, animation tracks, and clip transform patches", "Win32 workbench routing and revision-checked undoable MCP actions", "configured QiCut HTTP service and explicitly trusted local MCP server references"],
+                "limits": ["actions apply to one clip per revision-checked command", "project package metadata cannot provide process commands, arguments, environment values, arbitrary headers, HTML, JavaScript, or package scripts"],
+                "arbitrary_plugin_code_execution": false
             }],
             "not_yet_available": [
                 "canvas.ai_generation_other_media_providers",
@@ -7822,8 +7828,7 @@ impl QiCutMcpServer {
                 "masks.arbitrary_css_mask_runtime_and_compositing",
                 "media.video_generation_external_video_audio_references",
                 "media.video_generation_other_providers",
-                "plugin.sdk",
-                "plugin.local_manifest_runtime",
+                "plugin.arbitrary_workbench_code_runtime",
                 "openfilm.arbitrary_html_script_webgl_execution",
                 "project.nle.edl_cross_editor_effect_fidelity"
             ],
@@ -17235,7 +17240,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "plugin.list",
-        description = "Discover bounded OpenFilm-shaped plugin metadata, declared skills, and MCP service bindings. HTTP URLs must exactly match a configured QiCut service; stdio IDs must match a user-trusted local server. Project commands, arguments, environment values, and headers are never used. Plugin code, package scripts, browser content, and workbenches are not executed."
+        description = "Discover bounded OpenFilm-shaped plugin metadata, declared skills, and MCP service bindings. HTTP URLs must exactly match a configured QiCut service; stdio IDs must match a user-trusted local server. Project commands, arguments, environment values, and headers are never used. Plugin HTML, JavaScript, package scripts, and arbitrary workbench code are not executed. For a native declarative workbench, inspect its actions with plugin.workbench_inspect, then apply one action to one clip with plugin.workbench_apply; that operation is revision-checked and undoable."
     )]
     async fn plugin_list(
         &self,
