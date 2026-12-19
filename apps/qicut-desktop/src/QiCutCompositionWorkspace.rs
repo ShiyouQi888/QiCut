@@ -1823,8 +1823,19 @@ fn qicut_format_composition_text_gradient(
         qicut_project::QiCutTextGradientRadialShape::Ellipse => "ellipse",
     };
     let direction = match gradient.kind {
-        qicut_project::QiCutTextGradientKind::Linear => gradient.angle_deg.to_string(),
-        qicut_project::QiCutTextGradientKind::Radial => format!("radial {shape}"),
+        qicut_project::QiCutTextGradientKind::Linear => format!(
+            "{}{}",
+            if gradient.repeating {
+                "repeating linear "
+            } else {
+                ""
+            },
+            gradient.angle_deg
+        ),
+        qicut_project::QiCutTextGradientKind::Radial => format!(
+            "{}radial {shape}",
+            if gradient.repeating { "repeating " } else { "" }
+        ),
         qicut_project::QiCutTextGradientKind::Conic => format!(
             "{}conic {}{}",
             if gradient.repeating { "repeating " } else { "" },
@@ -1870,13 +1881,17 @@ fn qicut_parse_composition_text_gradient(
         "Gradient format is angle | color@offset; color@offset (for example: 90 | #FF6B35@0; #7B61FF@1)".to_owned()
     })?;
     let direction = angle_text.trim();
+    let repeating_linear = direction.strip_prefix("repeating linear ");
+    let repeating_radial = direction.strip_prefix("repeating radial ");
     let repeating_conic = direction.strip_prefix("repeating conic ");
+    let linear_prelude = repeating_linear.or_else(|| direction.strip_prefix("linear "));
+    let radial_prelude = repeating_radial.or_else(|| direction.strip_prefix("radial "));
     let conic_prelude = repeating_conic
         .or_else(|| direction.strip_prefix("conic "))
         .map(qicut_parse_text_conic_prelude)
         .transpose()?;
     let (kind, radial_shape, angle_deg, repeating, center_x_percent, center_y_percent) =
-        if let Some(shape) = direction.strip_prefix("radial ").map(str::trim) {
+        if let Some(shape) = radial_prelude.map(str::trim) {
             let radial_shape = match shape.to_ascii_lowercase().as_str() {
                 "circle" => qicut_project::QiCutTextGradientRadialShape::Circle,
                 "ellipse" => qicut_project::QiCutTextGradientRadialShape::Ellipse,
@@ -1886,7 +1901,7 @@ fn qicut_parse_composition_text_gradient(
                 qicut_project::QiCutTextGradientKind::Radial,
                 radial_shape,
                 180.0,
-                false,
+                repeating_radial.is_some(),
                 50.0,
                 50.0,
             )
@@ -1900,7 +1915,7 @@ fn qicut_parse_composition_text_gradient(
                 center_y,
             )
         } else {
-            let angle_text = direction.strip_prefix("linear ").unwrap_or(direction);
+            let angle_text = linear_prelude.unwrap_or(direction);
             let angle_deg = angle_text
                 .trim()
                 .parse::<f64>()
@@ -1912,7 +1927,7 @@ fn qicut_parse_composition_text_gradient(
                 qicut_project::QiCutTextGradientKind::Linear,
                 qicut_project::QiCutTextGradientRadialShape::Ellipse,
                 angle_deg,
-                false,
+                repeating_linear.is_some(),
                 50.0,
                 50.0,
             )
@@ -1956,9 +1971,7 @@ fn qicut_parse_composition_text_gradient(
             .last()
             .is_none_or(|last| last.offset <= stops[0].offset)
     {
-        return Err(
-            "A repeating conic gradient needs a positive first-to-last stop interval".to_owned(),
-        );
+        return Err("A repeating gradient needs a positive first-to-last stop interval".to_owned());
     }
     let mut gradient = qicut_project::QiCutTextGradientFill {
         kind,

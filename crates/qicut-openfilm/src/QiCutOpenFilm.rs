@@ -4515,7 +4515,7 @@ fn qicut_resolve_page_text_fills(
                 .ok()
             })
             .ok_or_else(|| {
-                "text fill supports one bounded linear, centered circle/ellipse radial, or conic/repeating-conic gradient with bounded percentage or keyword conic centers, 2–16 ordered alpha-aware color stops, in-range stop positions, percentage background size, and percentage or keyword position".to_owned()
+                "text fill supports one bounded linear/repeating-linear, centered circle/ellipse radial/repeating-radial, or conic/repeating-conic gradient with bounded percentage or keyword conic centers, 2–16 ordered alpha-aware color stops, in-range stop positions, percentage background size, and percentage or keyword position".to_owned()
             })?;
         return Ok((None, Some(gradient)));
     }
@@ -4555,7 +4555,9 @@ fn qicut_parse_page_text_gradient_with_background_suffix(
     let open = body.find('(')?;
     let (kind, repeating) = match body[..open].trim().to_ascii_lowercase().as_str() {
         "linear-gradient" => (QiCutTextGradientKind::Linear, false),
+        "repeating-linear-gradient" => (QiCutTextGradientKind::Linear, true),
         "radial-gradient" => (QiCutTextGradientKind::Radial, false),
+        "repeating-radial-gradient" => (QiCutTextGradientKind::Radial, true),
         "conic-gradient" => (QiCutTextGradientKind::Conic, false),
         "repeating-conic-gradient" => (QiCutTextGradientKind::Conic, true),
         _ => return None,
@@ -4865,6 +4867,9 @@ fn qicut_parse_page_gradient_stop_position(
             qicut_parse_page_css_angle(value)? / 360.0
         };
         return (0.0..=1.0).contains(&position).then_some(position);
+    }
+    if value.trim().parse::<f64>().ok() == Some(0.0) {
+        return Some(0.0);
     }
     let percentage = value.strip_suffix('%')?.trim().parse::<f64>().ok()?;
     (percentage.is_finite() && (0.0..=100.0).contains(&percentage)).then_some(percentage / 100.0)
@@ -5802,7 +5807,7 @@ fn qicut_page_background_paints(
             paints.push(QiCutOpenFilmPageBackgroundPaint::Gradient(gradient));
         } else {
             unsupported = Some(
-                "background-image supports one bounded linear-gradient, centered circle/ellipse radial-gradient, conic-gradient or repeating-conic-gradient with bounded percentage/keyword conic centers and percentage size/background-position; pixel/calc conic centers, images, and repeating linear/radial gradients are not converted"
+                "background-image supports one bounded linear/repeating-linear gradient, centered circle/ellipse radial/repeating-radial gradient, or conic/repeating-conic gradient with bounded percentage/keyword conic centers and percentage stop positions/background geometry; pixel/calc conic centers, images, and non-percentage stop positions are not converted"
                     .to_owned(),
             );
         }
@@ -5816,7 +5821,7 @@ fn qicut_page_background_paints(
             }
         } else if !background.eq_ignore_ascii_case("transparent") {
             unsupported = Some(
-                "background supports a simple CSS color or one bounded linear-gradient, centered circle/ellipse radial-gradient, conic-gradient or repeating-conic-gradient with bounded percentage/keyword conic centers and percentage size/background-position; pixel/calc conic centers are not converted"
+                "background supports a simple CSS color or one bounded linear/repeating-linear gradient, centered circle/ellipse radial/repeating-radial gradient, or conic/repeating-conic gradient with bounded percentage/keyword conic centers and percentage stop positions/background geometry; pixel/calc conic centers and non-percentage stop positions are not converted"
                     .to_owned(),
             );
         }

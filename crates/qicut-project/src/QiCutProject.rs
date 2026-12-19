@@ -2451,7 +2451,7 @@ pub struct QiCutTextGradientFill {
     /// Radial gradients use the centered farthest-corner extent.
     #[serde(default)]
     pub radial_shape: QiCutTextGradientRadialShape,
-    /// Repeats the conic gradient's first-to-last stop interval around the full turn.
+    /// Repeats the gradient's first-to-last stop interval across its paint geometry.
     #[serde(default)]
     pub repeating: bool,
     /// CSS angle convention: zero points up and ninety points right.
@@ -6225,7 +6225,6 @@ fn qicut_face_retouch_color_is_valid(color: &str) -> bool {
 fn qicut_text_gradient_fill_is_valid(gradient: &QiCutTextGradientFill) -> bool {
     (0.0..=360.0).contains(&gradient.angle_deg)
         && gradient.angle_deg.is_finite()
-        && (!gradient.repeating || gradient.kind == QiCutTextGradientKind::Conic)
         && (!gradient.repeating
             || gradient
                 .stops

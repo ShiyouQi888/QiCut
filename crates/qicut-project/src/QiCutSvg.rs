@@ -132,9 +132,17 @@ pub fn qicut_vector_svg_css_background_gradient(
     {
         return Err("CSS gradient background needs 2–16 ordered color stops".to_owned());
     }
-    if !fill.angle_deg.is_finite() || (fill.repeating && fill.kind != QiCutTextGradientKind::Conic)
-    {
+    if !fill.angle_deg.is_finite() {
         return Err("CSS gradient geometry or repeat mode is invalid".to_owned());
+    }
+    if fill.repeating
+        && fill
+            .stops
+            .first()
+            .zip(fill.stops.last())
+            .is_none_or(|(first, last)| last.offset <= first.offset)
+    {
+        return Err("repeating CSS gradients need a positive stop interval".to_owned());
     }
     if fill.kind == QiCutTextGradientKind::Conic {
         return qicut_vector_svg_conic_background_gradient(fill, width, height);
@@ -159,7 +167,12 @@ pub fn qicut_vector_svg_css_background_gradient(
             let center_x = gradient_width / 2.0;
             let center_y = gradient_height / 2.0;
             format!(
-                "<linearGradient id=\"qicut_background_gradient\" gradientUnits=\"userSpaceOnUse\" x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\">",
+                "<linearGradient id=\"qicut_background_gradient\" gradientUnits=\"userSpaceOnUse\"{} x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\">",
+                if fill.repeating {
+                    " spreadMethod=\"repeat\""
+                } else {
+                    ""
+                },
                 qicut_svg_gradient_number(origin_x + center_x - direction_x * half_length),
                 qicut_svg_gradient_number(origin_y + center_y - direction_y * half_length),
                 qicut_svg_gradient_number(origin_x + center_x + direction_x * half_length),
@@ -189,7 +202,12 @@ pub fn qicut_vector_svg_css_background_gradient(
                 ),
             };
             format!(
-                "<radialGradient id=\"qicut_background_gradient\" gradientUnits=\"userSpaceOnUse\" cx=\"0\" cy=\"0\" r=\"1\" gradientTransform=\"matrix({} 0 0 {} {} {})\">",
+                "<radialGradient id=\"qicut_background_gradient\" gradientUnits=\"userSpaceOnUse\"{} cx=\"0\" cy=\"0\" r=\"1\" gradientTransform=\"matrix({} 0 0 {} {} {})\">",
+                if fill.repeating {
+                    " spreadMethod=\"repeat\""
+                } else {
+                    ""
+                },
                 qicut_svg_gradient_number(radius_x),
                 qicut_svg_gradient_number(radius_y),
                 qicut_svg_gradient_number(origin_x + center_x),
@@ -211,7 +229,7 @@ pub fn qicut_vector_svg_css_background_gradient(
             .ok_or_else(|| format!("unsupported CSS gradient stop color `{}`", stop.color))?;
         svg.push_str(&format!(
             "<stop offset=\"{}%\" stop-color=\"{color}\" stop-opacity=\"{}\" />",
-            qicut_svg_gradient_number(stop.offset * 100.0),
+            qicut_svg_gradient_number(qicut_svg_gradient_stop_offset(fill, stop.offset) * 100.0),
             qicut_svg_gradient_number(f64::from(alpha) / 255.0),
         ));
     }
@@ -225,6 +243,19 @@ pub fn qicut_vector_svg_css_background_gradient(
     );
     qicut_validate_vector_svg(&svg)?;
     Ok(svg)
+}
+
+fn qicut_svg_gradient_stop_offset(fill: &QiCutTextGradientFill, offset: f64) -> f64 {
+    if !fill.repeating || fill.kind == QiCutTextGradientKind::Conic {
+        return offset;
+    }
+    let first = fill.stops.first().map_or(0.0, |stop| stop.offset);
+    let last = fill.stops.last().map_or(1.0, |stop| stop.offset);
+    let period = last - first;
+    if period <= 0.0 {
+        return offset;
+    }
+    ((offset - first) / period).clamp(0.0, 1.0)
 }
 
 const QICUT_SVG_CONIC_GRADIENT_SECTORS: usize = 4096;

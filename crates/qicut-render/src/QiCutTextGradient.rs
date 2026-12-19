@@ -100,7 +100,7 @@ fn qicut_text_gradient_position(filter: &QiCutTextGradientFilter<'_>) -> String 
         filter.fill.position_y_percent,
         filter.position_y_percent,
     );
-    match filter.fill.kind {
+    let position = match filter.fill.kind {
         QiCutTextGradientKind::Linear => {
             let angle = filter.fill.angle_deg.to_radians();
             let direction_x = angle.sin();
@@ -111,7 +111,7 @@ fn qicut_text_gradient_position(filter: &QiCutTextGradientFilter<'_>) -> String 
                 qicut_text_gradient_decimal(direction_y.abs())
             );
             format!(
-                "max(0,min(1,(((X+({origin_x}))-({width}/2))*{}-((Y+({origin_y}))-({height}/2))*{})/{half_length}+0.5))",
+                "((((X+({origin_x}))-({width}/2))*{}-((Y+({origin_y}))-({height}/2))*{})/{half_length}+0.5)",
                 qicut_text_gradient_decimal(direction_x),
                 qicut_text_gradient_decimal(direction_y)
             )
@@ -132,9 +132,7 @@ fn qicut_text_gradient_position(filter: &QiCutTextGradientFilter<'_>) -> String 
                     )
                 }
             };
-            format!(
-                "max(0,min(1,sqrt(pow({center_x}/({radius_x}),2)+pow({center_y}/({radius_y}),2))))"
-            )
+            format!("sqrt(pow({center_x}/({radius_x}),2)+pow({center_y}/({radius_y}),2))")
         }
         QiCutTextGradientKind::Conic => {
             let center_x = format!(
@@ -151,17 +149,18 @@ fn qicut_text_gradient_position(filter: &QiCutTextGradientFilter<'_>) -> String 
                 "mod(mod(atan2({center_y},{center_x})+{}-{angle}+{cycle},{cycle})+{cycle},{cycle})/{cycle}",
                 qicut_text_gradient_decimal(std::f64::consts::FRAC_PI_2)
             );
-            if filter.fill.repeating {
-                let first = filter.fill.stops.first().map_or(0.0, |stop| stop.offset);
-                let last = filter.fill.stops.last().map_or(1.0, |stop| stop.offset);
-                let period = last - first;
-                let first = qicut_text_gradient_decimal(first);
-                let period = qicut_text_gradient_decimal(period);
-                format!("(mod(mod(({position})-{first},{period})+{period},{period})+{first})")
-            } else {
-                position
-            }
+            position
         }
+    };
+    if filter.fill.repeating {
+        let first = filter.fill.stops.first().map_or(0.0, |stop| stop.offset);
+        let last = filter.fill.stops.last().map_or(1.0, |stop| stop.offset);
+        let period = last - first;
+        let first = qicut_text_gradient_decimal(first);
+        let period = qicut_text_gradient_decimal(period);
+        format!("(mod(mod(({position})-{first},{period})+{period},{period})+{first})")
+    } else {
+        position
     }
 }
 

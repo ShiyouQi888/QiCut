@@ -842,7 +842,6 @@ fn qicut_openfilm_page_gradient_fill_is_supported(
 ) -> bool {
     (0.0..=360.0).contains(&gradient.angle_deg)
         && gradient.angle_deg.is_finite()
-        && (!gradient.repeating || gradient.kind == qicut_project::QiCutTextGradientKind::Conic)
         && (0.01..=10_000.0).contains(&gradient.size_width_percent)
         && gradient.size_width_percent.is_finite()
         && (0.01..=10_000.0).contains(&gradient.size_height_percent)
@@ -895,7 +894,8 @@ fn qicut_openfilm_page_gradient_image(
         .join(", ");
     Some(match gradient.kind {
         qicut_project::QiCutTextGradientKind::Linear => format!(
-            "linear-gradient({}deg, {stops})",
+            "{}linear-gradient({}deg, {stops})",
+            if gradient.repeating { "repeating-" } else { "" },
             qicut_openfilm_page_number(gradient.angle_deg)
         ),
         qicut_project::QiCutTextGradientKind::Radial => {
@@ -903,7 +903,10 @@ fn qicut_openfilm_page_gradient_image(
                 qicut_project::QiCutTextGradientRadialShape::Circle => "circle",
                 qicut_project::QiCutTextGradientRadialShape::Ellipse => "ellipse",
             };
-            format!("radial-gradient({shape} farthest-corner at center, {stops})")
+            format!(
+                "{}radial-gradient({shape} farthest-corner at center, {stops})",
+                if gradient.repeating { "repeating-" } else { "" }
+            )
         }
         qicut_project::QiCutTextGradientKind::Conic => format!(
             "{}(from {}deg at {}% {}%, {stops})",
