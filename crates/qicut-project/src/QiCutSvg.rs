@@ -121,6 +121,16 @@ pub fn qicut_vector_svg_css_background_gradient(
         || !(-10_000.0..=10_000.0).contains(&fill.center_x_percent)
         || !fill.center_y_percent.is_finite()
         || !(-10_000.0..=10_000.0).contains(&fill.center_y_percent)
+        || fill.radial_radius_x_percent.is_some() != fill.radial_radius_y_percent.is_some()
+        || (fill.radial_radius_x_percent.is_some()
+            && (fill.kind != QiCutTextGradientKind::Radial
+                || fill.radial_shape != QiCutTextGradientRadialShape::Ellipse))
+        || fill
+            .radial_radius_x_percent
+            .is_some_and(|radius| !radius.is_finite() || !(0.01..=10_000.0).contains(&radius))
+        || fill
+            .radial_radius_y_percent
+            .is_some_and(|radius| !radius.is_finite() || !(0.01..=10_000.0).contains(&radius))
         || fill
             .stops
             .iter()
@@ -186,21 +196,30 @@ pub fn qicut_vector_svg_css_background_gradient(
             let gradient_height = box_height * fill.size_height_percent / 100.0;
             let origin_x = (box_width - gradient_width) * fill.position_x_percent / 100.0;
             let origin_y = (box_height - gradient_height) * fill.position_y_percent / 100.0;
-            let center_x = gradient_width / 2.0;
-            let center_y = gradient_height / 2.0;
-            let (radius_x, radius_y) = match fill.radial_shape {
-                QiCutTextGradientRadialShape::Circle => {
-                    let radius = (gradient_width * gradient_width
-                        + gradient_height * gradient_height)
-                        .sqrt()
-                        / 2.0;
-                    (radius, radius)
-                }
-                QiCutTextGradientRadialShape::Ellipse => (
-                    gradient_width / std::f64::consts::SQRT_2,
-                    gradient_height / std::f64::consts::SQRT_2,
-                ),
-            };
+            let center_x = gradient_width * fill.center_x_percent / 100.0;
+            let center_y = gradient_height * fill.center_y_percent / 100.0;
+            let farthest_x = center_x.abs().max((gradient_width - center_x).abs());
+            let farthest_y = center_y.abs().max((gradient_height - center_y).abs());
+            let (radius_x, radius_y) =
+                match (fill.radial_radius_x_percent, fill.radial_radius_y_percent) {
+                    (Some(radius_x), Some(radius_y)) => (
+                        gradient_width * radius_x / 100.0,
+                        gradient_height * radius_y / 100.0,
+                    ),
+                    _ => match fill.radial_shape {
+                        QiCutTextGradientRadialShape::Circle => {
+                            let radius = (farthest_x * farthest_x + farthest_y * farthest_y).sqrt();
+                            (radius, radius)
+                        }
+                        QiCutTextGradientRadialShape::Ellipse => {
+                            let farthest_corner_scale = std::f64::consts::SQRT_2;
+                            (
+                                farthest_x * farthest_corner_scale,
+                                farthest_y * farthest_corner_scale,
+                            )
+                        }
+                    },
+                };
             format!(
                 "<radialGradient id=\"qicut_background_gradient\" gradientUnits=\"userSpaceOnUse\"{} cx=\"0\" cy=\"0\" r=\"1\" gradientTransform=\"matrix({} 0 0 {} {} {})\">",
                 if fill.repeating {

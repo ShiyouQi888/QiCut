@@ -1833,8 +1833,21 @@ fn qicut_format_composition_text_gradient(
             gradient.angle_deg
         ),
         qicut_project::QiCutTextGradientKind::Radial => format!(
-            "{}radial {shape}",
-            if gradient.repeating { "repeating " } else { "" }
+            "{}radial {shape}{}{}",
+            if gradient.repeating { "repeating " } else { "" },
+            gradient
+                .radial_radius_x_percent
+                .zip(gradient.radial_radius_y_percent)
+                .map(|(radius_x, radius_y)| format!(" {radius_x}% {radius_y}%"))
+                .unwrap_or_default(),
+            if gradient.center_x_percent == 50.0 && gradient.center_y_percent == 50.0 {
+                String::new()
+            } else {
+                format!(
+                    " at {}% {}%",
+                    gradient.center_x_percent, gradient.center_y_percent
+                )
+            }
         ),
         qicut_project::QiCutTextGradientKind::Conic => format!(
             "{}conic {}{}",
@@ -1885,53 +1898,65 @@ fn qicut_parse_composition_text_gradient(
     let repeating_radial = direction.strip_prefix("repeating radial ");
     let repeating_conic = direction.strip_prefix("repeating conic ");
     let linear_prelude = repeating_linear.or_else(|| direction.strip_prefix("linear "));
-    let radial_prelude = repeating_radial.or_else(|| direction.strip_prefix("radial "));
+    let radial_prelude = repeating_radial
+        .or_else(|| direction.strip_prefix("radial "))
+        .map(qicut_parse_text_radial_prelude)
+        .transpose()?;
     let conic_prelude = repeating_conic
         .or_else(|| direction.strip_prefix("conic "))
         .map(qicut_parse_text_conic_prelude)
         .transpose()?;
-    let (kind, radial_shape, angle_deg, repeating, center_x_percent, center_y_percent) =
-        if let Some(shape) = radial_prelude.map(str::trim) {
-            let radial_shape = match shape.to_ascii_lowercase().as_str() {
-                "circle" => qicut_project::QiCutTextGradientRadialShape::Circle,
-                "ellipse" => qicut_project::QiCutTextGradientRadialShape::Ellipse,
-                _ => return Err("Radial gradient shape must be circle or ellipse".to_owned()),
-            };
-            (
-                qicut_project::QiCutTextGradientKind::Radial,
-                radial_shape,
-                180.0,
-                repeating_radial.is_some(),
-                50.0,
-                50.0,
-            )
-        } else if let Some((angle, center_x, center_y)) = conic_prelude {
-            (
-                qicut_project::QiCutTextGradientKind::Conic,
-                qicut_project::QiCutTextGradientRadialShape::Ellipse,
-                angle,
-                repeating_conic.is_some(),
-                center_x,
-                center_y,
-            )
-        } else {
-            let angle_text = linear_prelude.unwrap_or(direction);
-            let angle_deg = angle_text
-                .trim()
-                .parse::<f64>()
-                .map_err(|_| "Gradient angle must be a number from 0 to 360 degrees".to_owned())?;
-            if !angle_deg.is_finite() || !(0.0..=360.0).contains(&angle_deg) {
-                return Err("Gradient angle must be from 0 to 360 degrees".to_owned());
-            }
-            (
-                qicut_project::QiCutTextGradientKind::Linear,
-                qicut_project::QiCutTextGradientRadialShape::Ellipse,
-                angle_deg,
-                repeating_linear.is_some(),
-                50.0,
-                50.0,
-            )
-        };
+    let (
+        kind,
+        radial_shape,
+        angle_deg,
+        repeating,
+        center_x_percent,
+        center_y_percent,
+        radial_radius_x_percent,
+        radial_radius_y_percent,
+    ) = if let Some(radial) = radial_prelude {
+        (
+            qicut_project::QiCutTextGradientKind::Radial,
+            radial.shape,
+            180.0,
+            repeating_radial.is_some(),
+            radial.center_x_percent,
+            radial.center_y_percent,
+            radial.radius_x_percent,
+            radial.radius_y_percent,
+        )
+    } else if let Some((angle, center_x, center_y)) = conic_prelude {
+        (
+            qicut_project::QiCutTextGradientKind::Conic,
+            qicut_project::QiCutTextGradientRadialShape::Ellipse,
+            angle,
+            repeating_conic.is_some(),
+            center_x,
+            center_y,
+            None,
+            None,
+        )
+    } else {
+        let angle_text = linear_prelude.unwrap_or(direction);
+        let angle_deg = angle_text
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| "Gradient angle must be a number from 0 to 360 degrees".to_owned())?;
+        if !angle_deg.is_finite() || !(0.0..=360.0).contains(&angle_deg) {
+            return Err("Gradient angle must be from 0 to 360 degrees".to_owned());
+        }
+        (
+            qicut_project::QiCutTextGradientKind::Linear,
+            qicut_project::QiCutTextGradientRadialShape::Ellipse,
+            angle_deg,
+            repeating_linear.is_some(),
+            50.0,
+            50.0,
+            None,
+            None,
+        )
+    };
     let entries = stops_text
         .split(';')
         .map(str::trim)
@@ -1976,6 +2001,8 @@ fn qicut_parse_composition_text_gradient(
     let mut gradient = qicut_project::QiCutTextGradientFill {
         kind,
         radial_shape,
+        radial_radius_x_percent,
+        radial_radius_y_percent,
         repeating,
         angle_deg,
         size_width_percent: 100.0,
@@ -2020,6 +2047,120 @@ fn qicut_parse_composition_text_gradient(
         }
     }
     Ok(Some(gradient))
+}
+
+struct QiCutCompositionRadialGradientStyle {
+    shape: qicut_project::QiCutTextGradientRadialShape,
+    center_x_percent: f64,
+    center_y_percent: f64,
+    radius_x_percent: Option<f64>,
+    radius_y_percent: Option<f64>,
+}
+
+fn qicut_parse_text_radial_prelude(
+    value: &str,
+) -> Result<QiCutCompositionRadialGradientStyle, String> {
+    let tokens = value.split_whitespace().collect::<Vec<_>>();
+    let shape = match tokens
+        .first()
+        .map(|token| token.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("circle") => qicut_project::QiCutTextGradientRadialShape::Circle,
+        Some("ellipse") => qicut_project::QiCutTextGradientRadialShape::Ellipse,
+        _ => return Err("Radial gradient shape must be circle or ellipse".to_owned()),
+    };
+    let at_index = tokens
+        .iter()
+        .position(|token| token.eq_ignore_ascii_case("at"));
+    let size_tokens = &tokens[1..at_index.unwrap_or(tokens.len())];
+    let (radius_x, radius_y) = match size_tokens {
+        [] => (None, None),
+        [radius_x, radius_y] if shape == qicut_project::QiCutTextGradientRadialShape::Ellipse => {
+            let parse_radius = |value: &str| -> Result<f64, String> {
+                let percent = value
+                    .strip_suffix('%')
+                    .ok_or_else(|| "Ellipse radii must use percentages".to_owned())?
+                    .parse::<f64>()
+                    .map_err(|_| "Ellipse radii must be finite percentages".to_owned())?;
+                if percent.is_finite() && (0.01..=10_000.0).contains(&percent) {
+                    Ok(percent)
+                } else {
+                    Err("Ellipse radii must be from 0.01% to 10000%".to_owned())
+                }
+            };
+            (Some(parse_radius(radius_x)?), Some(parse_radius(radius_y)?))
+        }
+        _ => {
+            return Err(
+                "Radial gradients accept optional ellipse width/height percentages".to_owned(),
+            );
+        }
+    };
+    let (center_x, center_y) = if let Some(at_index) = at_index {
+        let position = &tokens[at_index + 1..];
+        let parse_position = |value: &str, horizontal: bool| -> Result<f64, String> {
+            if value.eq_ignore_ascii_case("center") {
+                return Ok(50.0);
+            }
+            let keyword = match (horizontal, value.to_ascii_lowercase().as_str()) {
+                (true, "left") | (false, "top") => Some(0.0),
+                (true, "right") | (false, "bottom") => Some(100.0),
+                _ => None,
+            };
+            if let Some(keyword) = keyword {
+                return Ok(keyword);
+            }
+            let percent = value
+                .strip_suffix('%')
+                .ok_or_else(|| {
+                    "Radial center coordinates must use percentages or keywords".to_owned()
+                })?
+                .parse::<f64>()
+                .map_err(|_| "Radial center coordinates must be finite percentages".to_owned())?;
+            if percent.is_finite() && (-10_000.0..=10_000.0).contains(&percent) {
+                Ok(percent)
+            } else {
+                Err("Radial center percentages must be from -10000% to 10000%".to_owned())
+            }
+        };
+        match position {
+            [vertical] if matches!(vertical.to_ascii_lowercase().as_str(), "top" | "bottom") => {
+                (50.0, parse_position(vertical, false)?)
+            }
+            [horizontal] => (parse_position(horizontal, true)?, 50.0),
+            [vertical, horizontal]
+                if matches!(vertical.to_ascii_lowercase().as_str(), "top" | "bottom") =>
+            {
+                (
+                    parse_position(horizontal, true)?,
+                    parse_position(vertical, false)?,
+                )
+            }
+            [vertical, horizontal]
+                if matches!(horizontal.to_ascii_lowercase().as_str(), "left" | "right") =>
+            {
+                (
+                    parse_position(horizontal, true)?,
+                    parse_position(vertical, false)?,
+                )
+            }
+            [horizontal, vertical] => (
+                parse_position(horizontal, true)?,
+                parse_position(vertical, false)?,
+            ),
+            _ => return Err("Radial center uses one or two positions after `at`".to_owned()),
+        }
+    } else {
+        (50.0, 50.0)
+    };
+    Ok(QiCutCompositionRadialGradientStyle {
+        shape,
+        center_x_percent: center_x,
+        center_y_percent: center_y,
+        radius_x_percent: radius_x,
+        radius_y_percent: radius_y,
+    })
 }
 
 fn qicut_parse_text_conic_prelude(value: &str) -> Result<(f64, f64, f64), String> {

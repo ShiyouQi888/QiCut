@@ -4556,7 +4556,7 @@ fn qicut_resolve_page_text_fills(
                 .ok()
             })
             .ok_or_else(|| {
-                "text fill supports one bounded linear/repeating-linear, centered circle/ellipse radial/repeating-radial, or conic/repeating-conic gradient with bounded percentage or keyword conic centers, 2–16 ordered alpha-aware color stops, in-range stop positions, percentage background size, and percentage or keyword position".to_owned()
+                "text fill supports one bounded linear/repeating-linear or percentage-centered circle/ellipse radial/repeating-radial gradient with optional percentage ellipse radii, or conic/repeating-conic gradient with bounded percentage or keyword centers, 2–16 ordered alpha-aware color stops, in-range stop positions, percentage background size, and percentage or keyword position".to_owned()
             })?;
         return Ok((None, Some(gradient)));
     }
@@ -4635,6 +4635,7 @@ fn qicut_parse_page_text_gradient_with_background_suffix(
     let mut conic_center_x_percent = 50.0;
     let mut conic_center_y_percent = 50.0;
     let mut radial_shape = QiCutTextGradientRadialShape::Ellipse;
+    let mut radial_radius_percent = None;
     let mut first_stop = 0;
     match kind {
         QiCutTextGradientKind::Linear => {
@@ -4648,8 +4649,11 @@ fn qicut_parse_page_text_gradient_with_background_suffix(
         }
         QiCutTextGradientKind::Radial => {
             if let Some(prelude) = arguments.first() {
-                if let Some(shape) = qicut_parse_page_radial_gradient_prelude(prelude) {
-                    radial_shape = shape;
+                if let Some(prelude) = qicut_parse_page_radial_gradient_prelude(prelude) {
+                    radial_shape = prelude.shape;
+                    conic_center_x_percent = prelude.center_x_percent;
+                    conic_center_y_percent = prelude.center_y_percent;
+                    radial_radius_percent = prelude.radius_percent;
                     first_stop = 1;
                 } else {
                     let is_color = qicut_page_color_to_native(prelude)
@@ -4690,7 +4694,11 @@ fn qicut_parse_page_text_gradient_with_background_suffix(
             QiCutTextGradientKind::Radial
                 if radial_shape == QiCutTextGradientRadialShape::Circle =>
             {
-                (width * width + height * height).sqrt() / 2.0
+                let center_x = width * conic_center_x_percent / 100.0;
+                let center_y = height * conic_center_y_percent / 100.0;
+                let farthest_x = center_x.abs().max((width - center_x).abs());
+                let farthest_y = center_y.abs().max((height - center_y).abs());
+                (farthest_x * farthest_x + farthest_y * farthest_y).sqrt()
             }
             QiCutTextGradientKind::Radial | QiCutTextGradientKind::Conic => return None,
         };
@@ -4781,6 +4789,8 @@ fn qicut_parse_page_text_gradient_with_background_suffix(
     Some(QiCutTextGradientFill {
         kind,
         radial_shape,
+        radial_radius_x_percent: radial_radius_percent.map(|radii| radii.0),
+        radial_radius_y_percent: radial_radius_percent.map(|radii| radii.1),
         repeating,
         angle_deg: angle_deg.rem_euclid(360.0),
         size_width_percent: 100.0,
@@ -4802,22 +4812,58 @@ fn qicut_page_gradient_background_suffix_is_supported(suffix: &str) -> bool {
     })
 }
 
-fn qicut_parse_page_radial_gradient_prelude(value: &str) -> Option<QiCutTextGradientRadialShape> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "circle"
-        | "circle at center"
-        | "circle farthest-corner"
-        | "circle farthest-corner at center" => Some(QiCutTextGradientRadialShape::Circle),
-        "ellipse"
-        | "ellipse at center"
-        | "ellipse farthest-corner"
-        | "ellipse farthest-corner at center"
-        | "at center"
-        | "at center center"
-        | "farthest-corner"
-        | "farthest-corner at center" => Some(QiCutTextGradientRadialShape::Ellipse),
-        _ => None,
+struct QiCutPageRadialGradientPrelude {
+    shape: QiCutTextGradientRadialShape,
+    center_x_percent: f64,
+    center_y_percent: f64,
+    radius_percent: Option<(f64, f64)>,
+}
+
+fn qicut_parse_page_radial_gradient_prelude(value: &str) -> Option<QiCutPageRadialGradientPrelude> {
+    let tokens = qicut_page_css_space_tokens(value);
+    if tokens.is_empty() {
+        return None;
     }
+    let at_index = tokens
+        .iter()
+        .position(|token| token.eq_ignore_ascii_case("at"));
+    let shape_tokens = &tokens[..at_index.unwrap_or(tokens.len())];
+    let position_tokens = at_index.map(|index| &tokens[index + 1..]);
+
+    let (shape, size_tokens) = match shape_tokens.first().map(|token| token.to_ascii_lowercase()) {
+        Some(token) if token == "circle" => {
+            (QiCutTextGradientRadialShape::Circle, &shape_tokens[1..])
+        }
+        Some(token) if token == "ellipse" => {
+            (QiCutTextGradientRadialShape::Ellipse, &shape_tokens[1..])
+        }
+        _ => (QiCutTextGradientRadialShape::Ellipse, shape_tokens),
+    };
+
+    let radius_percent = match size_tokens {
+        [] => None,
+        [keyword] if keyword.eq_ignore_ascii_case("farthest-corner") => None,
+        [radius_x, radius_y] if shape == QiCutTextGradientRadialShape::Ellipse => {
+            let parse_radius = |value: &str| {
+                let percent = value.strip_suffix('%')?.trim().parse::<f64>().ok()?;
+                (percent.is_finite() && (0.01..=10_000.0).contains(&percent)).then_some(percent)
+            };
+            Some((parse_radius(radius_x)?, parse_radius(radius_y)?))
+        }
+        _ => return None,
+    };
+
+    let (center_x_percent, center_y_percent) = match position_tokens {
+        None => (50.0, 50.0),
+        Some([]) => return None,
+        Some(position) => qicut_page_parse_background_position(&position.join(" "))?,
+    };
+    Some(QiCutPageRadialGradientPrelude {
+        shape,
+        center_x_percent,
+        center_y_percent,
+        radius_percent,
+    })
 }
 
 fn qicut_parse_page_conic_gradient_prelude(value: &str) -> Option<(f64, f64, f64)> {

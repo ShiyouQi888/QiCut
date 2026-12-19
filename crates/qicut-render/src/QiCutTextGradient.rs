@@ -117,20 +117,41 @@ fn qicut_text_gradient_position(filter: &QiCutTextGradientFilter<'_>) -> String 
             )
         }
         QiCutTextGradientKind::Radial => {
-            let center_x = format!("((X+({origin_x}))-({width}/2))");
-            let center_y = format!("((Y+({origin_y}))-({height}/2))");
-            let (radius_x, radius_y) = match filter.fill.radial_shape {
-                QiCutTextGradientRadialShape::Circle => {
-                    let radius = format!("sqrt(pow({width},2)+pow({height},2))/2");
-                    (radius.clone(), radius)
-                }
-                QiCutTextGradientRadialShape::Ellipse => {
-                    let radius_scale = std::f64::consts::SQRT_2;
-                    (
-                        format!("({width}/{})", qicut_text_gradient_decimal(radius_scale)),
-                        format!("({height}/{})", qicut_text_gradient_decimal(radius_scale)),
-                    )
-                }
+            let gradient_center_x = format!(
+                "({width}*{} /100)",
+                qicut_text_gradient_decimal(filter.fill.center_x_percent)
+            );
+            let gradient_center_y = format!(
+                "({height}*{} /100)",
+                qicut_text_gradient_decimal(filter.fill.center_y_percent)
+            );
+            let center_x = format!("((X+({origin_x})-({gradient_center_x})))");
+            let center_y = format!("((Y+({origin_y})-({gradient_center_y})))");
+            let farthest_x =
+                format!("max(abs({gradient_center_x}),abs(({width})-({gradient_center_x})))");
+            let farthest_y =
+                format!("max(abs({gradient_center_y}),abs(({height})-({gradient_center_y})))");
+            let (radius_x, radius_y) = match (
+                filter.fill.radial_radius_x_percent,
+                filter.fill.radial_radius_y_percent,
+            ) {
+                (Some(radius_x), Some(radius_y)) => (
+                    format!("({width}*{} /100)", qicut_text_gradient_decimal(radius_x)),
+                    format!("({height}*{} /100)", qicut_text_gradient_decimal(radius_y)),
+                ),
+                _ => match filter.fill.radial_shape {
+                    QiCutTextGradientRadialShape::Circle => {
+                        let radius = format!("sqrt(pow({farthest_x},2)+pow({farthest_y},2))");
+                        (radius.clone(), radius)
+                    }
+                    QiCutTextGradientRadialShape::Ellipse => {
+                        let scale = qicut_text_gradient_decimal(std::f64::consts::SQRT_2);
+                        (
+                            format!("({farthest_x}*{scale})"),
+                            format!("({farthest_y}*{scale})"),
+                        )
+                    }
+                },
             };
             format!("sqrt(pow({center_x}/({radius_x}),2)+pow({center_y}/({radius_y}),2))")
         }

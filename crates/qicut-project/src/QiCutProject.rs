@@ -2448,9 +2448,18 @@ pub struct QiCutTextGradientFill {
     /// Older project files omit this and retain the original linear-gradient behavior.
     #[serde(default)]
     pub kind: QiCutTextGradientKind,
-    /// Radial gradients use the centered farthest-corner extent.
+    /// Circle or ellipse geometry for radial gradients.
     #[serde(default)]
     pub radial_shape: QiCutTextGradientRadialShape,
+    /// Optional CSS ellipse X radius relative to the gradient image's painting box.
+    /// When both radii are omitted, the shape uses the CSS farthest-corner extent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.01, max = 10000.0))]
+    pub radial_radius_x_percent: Option<f64>,
+    /// Optional CSS ellipse Y radius relative to the gradient image's painting box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.01, max = 10000.0))]
+    pub radial_radius_y_percent: Option<f64>,
     /// Repeats the gradient's first-to-last stop interval across its paint geometry.
     #[serde(default)]
     pub repeating: bool,
@@ -2474,11 +2483,11 @@ pub struct QiCutTextGradientFill {
     #[serde(default = "qicut_default_text_gradient_position_percent")]
     #[schemars(range(min = -10000.0, max = 10000.0))]
     pub position_y_percent: f64,
-    /// Conic-gradient center along the gradient image's horizontal axis.
+    /// Conic/radial center along the gradient image's horizontal axis; defaults to 50%.
     #[serde(default = "qicut_default_text_gradient_center_percent")]
     #[schemars(range(min = -10000.0, max = 10000.0))]
     pub center_x_percent: f64,
-    /// Conic-gradient center along the gradient image's vertical axis.
+    /// Conic/radial center along the gradient image's vertical axis; defaults to 50%.
     #[serde(default = "qicut_default_text_gradient_center_percent")]
     #[schemars(range(min = -10000.0, max = 10000.0))]
     pub center_y_percent: f64,
@@ -6243,6 +6252,16 @@ fn qicut_text_gradient_fill_is_valid(gradient: &QiCutTextGradientFill) -> bool {
         && gradient.center_x_percent.is_finite()
         && (-10_000.0..=10_000.0).contains(&gradient.center_y_percent)
         && gradient.center_y_percent.is_finite()
+        && gradient.radial_radius_x_percent.is_some() == gradient.radial_radius_y_percent.is_some()
+        && (gradient.radial_radius_x_percent.is_none()
+            || (gradient.kind == QiCutTextGradientKind::Radial
+                && gradient.radial_shape == QiCutTextGradientRadialShape::Ellipse))
+        && gradient
+            .radial_radius_x_percent
+            .is_none_or(|radius| radius.is_finite() && (0.01..=10_000.0).contains(&radius))
+        && gradient
+            .radial_radius_y_percent
+            .is_none_or(|radius| radius.is_finite() && (0.01..=10_000.0).contains(&radius))
         && (2..=16).contains(&gradient.stops.len())
         && gradient.stops.iter().all(|stop| {
             stop.offset.is_finite()
