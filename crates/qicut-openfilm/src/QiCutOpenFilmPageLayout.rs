@@ -1,4 +1,4 @@
-//! Resolve the bounded static flex and block/inline flow subset for imported pages.
+//! Resolve bounded static flex, single-cell grid, and block/inline flow layouts.
 
 use super::qicut_openfilm_page_box::{
     qicut_page_containing_dimensions, qicut_page_css_length, qicut_page_margin_value,
@@ -55,15 +55,31 @@ fn qicut_page_resolve_layout_box_at_depth(
     }
     let parent_index = node.parent?;
     let parent_style = styles.get(parent_index)?;
-    if qicut_page_css_value(parent_style, "display").is_some_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "flex" | "inline-flex"
-        )
-    }) {
-        qicut_page_resolve_flex_item_box_at_depth(index, nodes, styles, viewport, text, depth + 1)
-    } else {
-        qicut_page_resolve_flow_item_box_at_depth(index, nodes, styles, viewport, text, depth + 1)
+    match qicut_page_static_display(&nodes[parent_index], parent_style).as_str() {
+        "flex" | "inline-flex" => qicut_page_resolve_flex_item_box_at_depth(
+            index,
+            nodes,
+            styles,
+            viewport,
+            text,
+            depth + 1,
+        ),
+        "grid" | "inline-grid" => qicut_page_resolve_grid_item_box_at_depth(
+            index,
+            nodes,
+            styles,
+            viewport,
+            text,
+            depth + 1,
+        ),
+        _ => qicut_page_resolve_flow_item_box_at_depth(
+            index,
+            nodes,
+            styles,
+            viewport,
+            text,
+            depth + 1,
+        ),
     }
 }
 
@@ -179,8 +195,9 @@ fn qicut_page_resolve_flex_item_box_at_depth(
                 .is_ok_and(|value| value.is_finite() && value == 0.0)
         }) || qicut_page_css_value(style, "flex-basis")
             .is_some_and(|value| !value.eq_ignore_ascii_case("auto"))
-            || qicut_page_css_value(style, "align-self")
-                .is_some_and(|value| !value.eq_ignore_ascii_case("auto"))
+            || qicut_page_css_value(style, "align-self").is_some_and(|value| {
+                !value.eq_ignore_ascii_case("auto") && qicut_page_grid_alignment(value).is_none()
+            })
             || qicut_page_css_value(style, "flex")
                 .is_some_and(|value| !matches!(value.trim(), "0 1 auto" | "0 0 auto" | "none"))
             || [
@@ -258,14 +275,25 @@ fn qicut_page_resolve_flex_item_box_at_depth(
     }
     items.sort_by_key(|item| (item.order, item.node_index));
     let target_position = items.iter().position(|item| item.node_index == index)?;
-    let justify = qicut_page_css_value(parent_style, "justify-content")
-        .unwrap_or("flex-start")
-        .trim()
-        .to_ascii_lowercase();
-    let align = qicut_page_css_value(parent_style, "align-items")
-        .unwrap_or("stretch")
-        .trim()
-        .to_ascii_lowercase();
+    let justify_value =
+        qicut_page_css_value(parent_style, "justify-content").unwrap_or("flex-start");
+    let justify = qicut_page_grid_alignment(justify_value)
+        .map(|alignment| match alignment {
+            "stretch" => "flex-start".to_owned(),
+            value => value.to_owned(),
+        })
+        .or_else(|| {
+            matches!(
+                justify_value.trim().to_ascii_lowercase().as_str(),
+                "space-between" | "space-around" | "space-evenly"
+            )
+            .then(|| justify_value.trim().to_ascii_lowercase())
+        })?;
+    let align_value = qicut_page_css_value(&styles[index], "align-self")
+        .filter(|value| !value.eq_ignore_ascii_case("auto"))
+        .or_else(|| qicut_page_css_value(parent_style, "align-items"))
+        .unwrap_or("stretch");
+    let align = qicut_page_grid_alignment(align_value)?.to_owned();
     let main_available = if direction == "row" {
         content_width
     } else {
@@ -400,6 +428,241 @@ fn qicut_page_resolve_flex_item_box_at_depth(
     Some((item_x, item_y, item_width, item_height))
 }
 
+fn qicut_page_resolve_grid_item_box_at_depth(
+    index: usize,
+    nodes: &[QiCutOpenFilmNode],
+    styles: &[Vec<(String, String)>],
+    viewport: (u32, u32),
+    text: Option<&str>,
+    depth: usize,
+) -> Option<(f64, f64, u32, u32)> {
+    if depth > 64 {
+        return None;
+    }
+    let node = nodes.get(index)?;
+    let item_style = styles.get(index)?;
+    if qicut_page_css_value(item_style, "position").is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "absolute" | "fixed"
+        )
+    }) {
+        return None;
+    }
+    let parent_index = node.parent?;
+    let parent_style = styles.get(parent_index)?;
+    if !matches!(
+        qicut_page_static_display(&nodes[parent_index], parent_style).as_str(),
+        "grid" | "inline-grid"
+    ) {
+        return None;
+    }
+    let children = qicut_page_grid_visible_children(parent_index, nodes, styles);
+    if !children.contains(&index)
+        || !qicut_page_grid_tracks_are_supported(parent_style)
+        || !qicut_page_grid_items_share_cell(&children, styles)
+    {
+        return None;
+    }
+
+    let (parent_x, parent_y, parent_width, parent_height) = qicut_page_resolve_layout_box_at_depth(
+        parent_index,
+        nodes,
+        styles,
+        viewport,
+        None,
+        depth + 1,
+    )?;
+    let parent_font_size =
+        qicut_page_computed_font_size_px(parent_index, nodes, styles, viewport).unwrap_or(32.0);
+    let parent_padding = qicut_page_padding(
+        parent_style,
+        parent_font_size,
+        viewport,
+        qicut_page_containing_dimensions(parent_index, nodes, styles, viewport).0,
+    )
+    .ok()?;
+    let content_x = parent_x + parent_padding[3];
+    let content_y = parent_y + parent_padding[0];
+    let content_width = f64::from(parent_width) - parent_padding[1] - parent_padding[3];
+    let content_height = f64::from(parent_height) - parent_padding[0] - parent_padding[2];
+    if !(1.0..=16_384.0).contains(&content_width) || !(1.0..=16_384.0).contains(&content_height) {
+        return None;
+    }
+    let content_size = (content_width.round() as u32, content_height.round() as u32);
+    let mut natural_width = 0.0_f64;
+    let mut natural_height = 0.0_f64;
+    for child_index in &children {
+        let child = &nodes[*child_index];
+        let child_text = if *child_index == index {
+            text.or_else(|| {
+                child
+                    .replacement_text
+                    .as_deref()
+                    .or_else(|| {
+                        child
+                            .element
+                            .attrs
+                            .get("data-qicut-text")
+                            .map(String::as_str)
+                    })
+                    .or_else(|| (!child.text.trim().is_empty()).then_some(child.text.as_str()))
+            })
+        } else {
+            child
+                .replacement_text
+                .as_deref()
+                .or_else(|| {
+                    child
+                        .element
+                        .attrs
+                        .get("data-qicut-text")
+                        .map(String::as_str)
+                })
+                .or_else(|| (!child.text.trim().is_empty()).then_some(child.text.as_str()))
+        };
+        let (width, height) = qicut_page_intrinsic_dimensions_at_depth(
+            *child_index,
+            nodes,
+            styles,
+            viewport,
+            child_text,
+            depth + 1,
+        )?;
+        let child_font_size =
+            qicut_page_computed_font_size_px(*child_index, nodes, styles, viewport)
+                .unwrap_or(parent_font_size);
+        let margin = qicut_page_margin(
+            &styles[*child_index],
+            child_font_size,
+            viewport,
+            content_size.0,
+        )
+        .ok()?;
+        natural_width = natural_width.max(f64::from(width) + margin[1] + margin[3]);
+        natural_height = natural_height.max(f64::from(height) + margin[0] + margin[2]);
+    }
+    let normalize_track = |value: &str| value.to_ascii_lowercase().replace(' ', "");
+    let cell_width = match qicut_page_css_value(parent_style, "grid-template-columns")
+        .map(normalize_track)
+        .as_deref()
+    {
+        Some("minmax(0,1fr)" | "1fr") => content_width,
+        Some("auto" | "none") | None => natural_width,
+        _ => return None,
+    };
+    let cell_height = match qicut_page_css_value(parent_style, "grid-template-rows")
+        .map(normalize_track)
+        .as_deref()
+    {
+        Some("1fr") => content_height,
+        Some("auto" | "none") | None => natural_height,
+        _ => return None,
+    };
+    if !(1.0..=16_384.0).contains(&cell_width) || !(1.0..=16_384.0).contains(&cell_height) {
+        return None;
+    }
+    let track_x = qicut_page_grid_track_offset(
+        qicut_page_css_value(parent_style, "justify-content").unwrap_or("stretch"),
+        content_width,
+        cell_width,
+    )?;
+    let track_y = qicut_page_grid_track_offset(
+        qicut_page_css_value(parent_style, "align-content").unwrap_or("stretch"),
+        content_height,
+        cell_height,
+    )?;
+    let margin = qicut_page_margin(item_style, parent_font_size, viewport, content_size.0).ok()?;
+    let (mut width, mut height) =
+        qicut_page_intrinsic_dimensions_at_depth(index, nodes, styles, viewport, text, depth + 1)?;
+    let justify_self = qicut_page_css_value(item_style, "justify-self").unwrap_or_else(|| {
+        qicut_page_css_value(parent_style, "justify-items").unwrap_or("stretch")
+    });
+    let align_self = qicut_page_css_value(item_style, "align-self")
+        .unwrap_or_else(|| qicut_page_css_value(parent_style, "align-items").unwrap_or("stretch"));
+    let justify_self = qicut_page_grid_alignment(justify_self)?;
+    let align_self = qicut_page_grid_alignment(align_self)?;
+    if justify_self == "stretch"
+        && qicut_page_css_value(item_style, "width")
+            .is_none_or(|value| value.eq_ignore_ascii_case("auto"))
+    {
+        width = (cell_width - margin[1] - margin[3]).max(1.0).round() as u32;
+    }
+    if align_self == "stretch"
+        && qicut_page_css_value(item_style, "height")
+            .is_none_or(|value| value.eq_ignore_ascii_case("auto"))
+    {
+        height = (cell_height - margin[0] - margin[2]).max(1.0).round() as u32;
+    }
+    let item_x = qicut_page_grid_item_offset(
+        justify_self,
+        cell_width,
+        f64::from(width),
+        margin[3],
+        margin[1],
+    )?;
+    let item_y = qicut_page_grid_item_offset(
+        align_self,
+        cell_height,
+        f64::from(height),
+        margin[0],
+        margin[2],
+    )?;
+    Some((
+        content_x + track_x + item_x,
+        content_y + track_y + item_y,
+        width,
+        height,
+    ))
+}
+
+fn qicut_page_grid_alignment(value: &str) -> Option<&str> {
+    let mut tokens = value.split_ascii_whitespace();
+    let first = tokens.next()?.to_ascii_lowercase();
+    let alignment = if matches!(first.as_str(), "safe" | "unsafe") {
+        tokens.next()?.to_ascii_lowercase()
+    } else {
+        first
+    };
+    if tokens.next().is_some() {
+        return None;
+    }
+    match alignment.as_str() {
+        "normal" | "stretch" => Some("stretch"),
+        "start" | "flex-start" | "self-start" | "left" => Some("start"),
+        "end" | "flex-end" | "self-end" | "right" => Some("end"),
+        "center" => Some("center"),
+        _ => None,
+    }
+}
+
+fn qicut_page_grid_track_offset(alignment: &str, available: f64, size: f64) -> Option<f64> {
+    match alignment.trim().to_ascii_lowercase().as_str() {
+        "normal" | "stretch" | "start" | "flex-start" | "left" => Some(0.0),
+        "end" | "flex-end" | "right" => Some(available - size),
+        "center" => Some((available - size) / 2.0),
+        "space-around" => Some((available - size) / 2.0),
+        "space-evenly" => Some((available - size) / 2.0),
+        "space-between" => Some(0.0),
+        _ => None,
+    }
+}
+
+fn qicut_page_grid_item_offset(
+    alignment: &str,
+    available: f64,
+    size: f64,
+    start_margin: f64,
+    end_margin: f64,
+) -> Option<f64> {
+    match alignment {
+        "stretch" | "start" => Some(start_margin),
+        "center" => Some((available - size - start_margin - end_margin) / 2.0 + start_margin),
+        "end" => Some(available - size - end_margin),
+        _ => None,
+    }
+}
+
 struct QiCutOpenFilmFlowItem {
     node_index: usize,
     width: u32,
@@ -419,7 +682,7 @@ fn qicut_page_flow_item_dimensions_at_depth(
     let node = nodes.get(index)?;
     let style = styles.get(index)?;
     let display = qicut_page_static_display(node, style);
-    if !matches!(display.as_str(), "block" | "flex" | "flow-root") {
+    if !matches!(display.as_str(), "block" | "flex" | "flow-root" | "grid") {
         return qicut_page_intrinsic_dimensions_at_depth(
             index,
             nodes,
@@ -559,7 +822,11 @@ fn qicut_page_intrinsic_dimensions_at_depth(
             viewport,
         )
         .ok()?;
-        return Some((width, height));
+        let padding = qicut_page_padding(style, font_size, viewport, containing.0).ok()?;
+        return Some((
+            width.saturating_add((padding[1] + padding[3]).round() as u32),
+            height.saturating_add((padding[0] + padding[2]).round() as u32),
+        ));
     }
     if !node.text.trim().is_empty() {
         return None;
@@ -567,6 +834,8 @@ fn qicut_page_intrinsic_dimensions_at_depth(
     let display = qicut_page_static_display(node, style);
     let (natural_width, natural_height) = if matches!(display.as_str(), "flex" | "inline-flex") {
         qicut_page_flex_intrinsic_dimensions(index, nodes, styles, viewport, font_size, depth + 1)?
+    } else if matches!(display.as_str(), "grid" | "inline-grid") {
+        qicut_page_grid_intrinsic_dimensions(index, nodes, styles, viewport, font_size, depth + 1)?
     } else if matches!(
         display.as_str(),
         "block" | "flow-root" | "inline" | "inline-block"
@@ -809,7 +1078,7 @@ fn qicut_page_flow_intrinsic_dimensions(
         )
         .ok()?;
         let display = qicut_page_static_display(child, style);
-        if matches!(display.as_str(), "block" | "flex" | "flow-root") {
+        if matches!(display.as_str(), "block" | "flex" | "flow-root" | "grid") {
             flush_line(line_width, line_height, &mut max_width, &mut total_height);
             line_width = 0.0;
             line_height = 0.0;
@@ -826,6 +1095,198 @@ fn qicut_page_flow_intrinsic_dimensions(
         max_width.ceil().clamp(1.0, 16_384.0) as u32,
         total_height.ceil().clamp(1.0, 16_384.0) as u32,
     ))
+}
+
+fn qicut_page_grid_intrinsic_dimensions(
+    index: usize,
+    nodes: &[QiCutOpenFilmNode],
+    styles: &[Vec<(String, String)>],
+    viewport: (u32, u32),
+    font_size: f64,
+    depth: usize,
+) -> Option<(u32, u32)> {
+    let style = styles.get(index)?;
+    if !qicut_page_grid_tracks_are_supported(style) {
+        return None;
+    }
+    let children = qicut_page_grid_visible_children(index, nodes, styles);
+    if children.is_empty() || !qicut_page_grid_items_share_cell(&children, styles) {
+        return None;
+    }
+    let containing = qicut_page_containing_dimensions(index, nodes, styles, viewport);
+    let mut width = 0.0_f64;
+    let mut height = 0.0_f64;
+    for child_index in children {
+        let child = nodes.get(child_index)?;
+        let child_style = &styles[child_index];
+        let child_text = child
+            .replacement_text
+            .as_deref()
+            .or_else(|| {
+                child
+                    .element
+                    .attrs
+                    .get("data-qicut-text")
+                    .map(String::as_str)
+            })
+            .or_else(|| (!child.text.trim().is_empty()).then_some(child.text.as_str()));
+        let (child_width, child_height) = qicut_page_intrinsic_dimensions_at_depth(
+            child_index,
+            nodes,
+            styles,
+            viewport,
+            child_text,
+            depth + 1,
+        )?;
+        let child_font_size =
+            qicut_page_computed_font_size_px(child_index, nodes, styles, viewport)
+                .unwrap_or(font_size);
+        let margin =
+            qicut_page_margin(child_style, child_font_size, viewport, containing.0).ok()?;
+        width = width.max(f64::from(child_width) + margin[1] + margin[3]);
+        height = height.max(f64::from(child_height) + margin[0] + margin[2]);
+    }
+    let normalize_track = |value: &str| value.to_ascii_lowercase().replace(' ', "");
+    match qicut_page_css_value(style, "grid-template-columns").map(normalize_track) {
+        Some(track) if matches!(track.as_str(), "minmax(0,1fr)" | "1fr") => {}
+        Some(track) if matches!(track.as_str(), "auto" | "none") => {}
+        Some(_) => return None,
+        None => {}
+    }
+    if let Some(rows) = qicut_page_css_value(style, "grid-template-rows")
+        && !matches!(normalize_track(rows).as_str(), "auto" | "none")
+    {
+        return None;
+    }
+    Some((
+        width.ceil().clamp(1.0, 16_384.0) as u32,
+        height.ceil().clamp(1.0, 16_384.0) as u32,
+    ))
+}
+
+fn qicut_page_grid_visible_children(
+    index: usize,
+    nodes: &[QiCutOpenFilmNode],
+    styles: &[Vec<(String, String)>],
+) -> Vec<usize> {
+    nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| node.parent == Some(index))
+        .filter(|(child_index, _)| {
+            let style = &styles[*child_index];
+            !qicut_page_css_value(style, "display")
+                .is_some_and(|value| value.eq_ignore_ascii_case("none"))
+                && !qicut_page_css_value(style, "visibility")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("hidden"))
+                && !qicut_page_css_value(style, "position").is_some_and(|value| {
+                    matches!(
+                        value.trim().to_ascii_lowercase().as_str(),
+                        "absolute" | "fixed"
+                    )
+                })
+        })
+        .map(|(child_index, _)| child_index)
+        .collect()
+}
+
+fn qicut_page_grid_items_share_cell(children: &[usize], styles: &[Vec<(String, String)>]) -> bool {
+    if children.len() == 1 {
+        let style = &styles[children[0]];
+        let has_placement = ["grid-area", "grid-row", "grid-column"]
+            .into_iter()
+            .any(|property| qicut_page_css_value(style, property).is_some());
+        return !has_placement || qicut_page_grid_area_is_single_cell(style);
+    }
+    children
+        .iter()
+        .all(|child_index| qicut_page_grid_area_is_single_cell(&styles[*child_index]))
+}
+
+fn qicut_page_grid_area_is_single_cell(style: &[(String, String)]) -> bool {
+    let area = qicut_page_css_value(style, "grid-area");
+    let row = qicut_page_css_value(style, "grid-row");
+    let column = qicut_page_css_value(style, "grid-column");
+    if let Some(area) = area {
+        return qicut_page_grid_area_value_is_single_cell(area);
+    }
+    let valid_row = row.is_none_or(|value| value.trim() == "1");
+    let valid_column = column.is_none_or(|value| value.trim() == "1");
+    valid_row && valid_column && (row.is_some() || column.is_some())
+}
+
+fn qicut_page_grid_area_value_is_single_cell(value: &str) -> bool {
+    let coordinates = value.split('/').map(str::trim).collect::<Vec<_>>();
+    matches!(
+        coordinates.as_slice(),
+        ["1", "1"] | ["1", "1", "auto", "auto"]
+    )
+}
+
+fn qicut_page_grid_tracks_are_supported(style: &[(String, String)]) -> bool {
+    ![
+        "grid-template",
+        "grid-template-areas",
+        "grid-auto-columns",
+        "grid-auto-rows",
+    ]
+    .into_iter()
+    .any(|property| qicut_page_css_value(style, property).is_some())
+        && qicut_page_css_value(style, "grid-auto-flow")
+            .is_none_or(|value| value.trim().eq_ignore_ascii_case("row"))
+}
+
+pub(super) fn qicut_page_layout_property_is_supported(property: &str, value: &str) -> bool {
+    match property.to_ascii_lowercase().as_str() {
+        "flex-direction" => matches!(value.trim().to_ascii_lowercase().as_str(), "row" | "column"),
+        "flex-wrap" => value.trim().eq_ignore_ascii_case("nowrap"),
+        "flex-flow" => false,
+        "flex-grow" => value
+            .trim()
+            .parse::<f64>()
+            .is_ok_and(|value| value.is_finite() && value == 0.0),
+        "flex-shrink" => value
+            .trim()
+            .parse::<f64>()
+            .is_ok_and(|value| value.is_finite() && value >= 0.0),
+        "flex-basis" => value.trim().eq_ignore_ascii_case("auto"),
+        "flex" => matches!(value.trim(), "0 1 auto" | "0 0 auto" | "none"),
+        "align-items" | "align-self" | "justify-items" | "justify-self" => {
+            qicut_page_grid_alignment(value).is_some() || value.trim().eq_ignore_ascii_case("auto")
+        }
+        "align-content" | "justify-content" => {
+            qicut_page_grid_alignment(value).is_some()
+                || matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "space-between" | "space-around" | "space-evenly"
+                )
+        }
+        "order" => value.trim().parse::<i32>().is_ok(),
+        "gap" => qicut_page_layout_gap_is_supported(value, true),
+        "row-gap" | "column-gap" => qicut_page_layout_gap_is_supported(value, false),
+        "grid-template-columns" => matches!(
+            value.to_ascii_lowercase().replace(' ', "").as_str(),
+            "auto" | "none" | "1fr" | "minmax(0,1fr)"
+        ),
+        "grid-template-rows" => matches!(
+            value.to_ascii_lowercase().replace(' ', "").as_str(),
+            "auto" | "none" | "1fr"
+        ),
+        "grid-area" => qicut_page_grid_area_value_is_single_cell(value),
+        "grid-row" | "grid-column" => value.trim() == "1",
+        "grid-auto-flow" => value.trim().eq_ignore_ascii_case("row"),
+        _ => false,
+    }
+}
+
+fn qicut_page_layout_gap_is_supported(value: &str, allow_pair: bool) -> bool {
+    let tokens = value.split_ascii_whitespace().collect::<Vec<_>>();
+    if tokens.is_empty() || tokens.len() > if allow_pair { 2 } else { 1 } {
+        return false;
+    }
+    tokens.iter().all(|token| {
+        qicut_page_css_length(token, 1_000, (1920, 1080), 32.0).is_ok_and(|length| length >= 0.0)
+    })
 }
 
 fn qicut_page_resolve_intrinsic_dimension(
@@ -1080,7 +1541,7 @@ fn qicut_page_resolve_flow_item_box_at_depth(
             child_text,
             depth + 1,
         )?;
-        if matches!(display.as_str(), "block" | "flex" | "flow-root") {
+        if matches!(display.as_str(), "block" | "flex" | "flow-root" | "grid") {
             flush_inline(&mut inline_items, &mut placements, &mut y);
             y += margin[0];
             placements.push((child_index, margin[3], y, width, height));

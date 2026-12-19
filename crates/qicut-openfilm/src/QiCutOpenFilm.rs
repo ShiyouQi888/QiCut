@@ -4611,7 +4611,44 @@ fn qicut_parse_page_layer_visual(
     for (property, value) in declarations {
         let unsupported = match property.as_str() {
             "position" => !matches!(value.as_str(), "absolute" | "fixed"),
-            "display" => !matches!(value.as_str(), "none" | "block" | "inline" | "inline-block"),
+            "display" => !matches!(
+                value.to_ascii_lowercase().as_str(),
+                "none"
+                    | "block"
+                    | "inline"
+                    | "inline-block"
+                    | "flex"
+                    | "inline-flex"
+                    | "grid"
+                    | "inline-grid"
+            ),
+            "flex-direction"
+            | "flex-wrap"
+            | "flex-flow"
+            | "flex-grow"
+            | "flex-shrink"
+            | "flex-basis"
+            | "flex"
+            | "align-items"
+            | "align-self"
+            | "justify-content"
+            | "justify-items"
+            | "justify-self"
+            | "align-content"
+            | "gap"
+            | "row-gap"
+            | "column-gap"
+            | "order"
+            | "grid-template-columns"
+            | "grid-template-rows"
+            | "grid-area"
+            | "grid-row"
+            | "grid-column"
+            | "grid-auto-flow" => {
+                !qicut_openfilm_page_layout::qicut_page_layout_property_is_supported(
+                    property, value,
+                )
+            }
             "visibility" => !matches!(value.as_str(), "visible" | "hidden"),
             "z-index" => {
                 !value.eq_ignore_ascii_case("auto") && qicut_parse_page_z_index(value).is_none()
