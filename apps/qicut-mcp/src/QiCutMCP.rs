@@ -8599,8 +8599,9 @@ impl QiCutMcpServer {
             "license": "CC0 1.0",
             "search_fields": ["template_id", "name", "category", "editable_field_names"],
             "placement": "native editable composition on an unlocked overlay track at start_us; create_overlay_track=true atomically creates a missing lane",
-            "editable_content": ["native text layers", "project-local TTF/OTF fonts", "composition transforms and keyframes"],
-            "text_overrides": "title.template.apply accepts catalog field names and validates values before static conversion",
+            "editable_content": ["native text layers", "project-local TTF/OTF fonts", "composition transforms", "supported CSS animation keyframes converted to native tracks"],
+            "css_animation_subset": ["transform and opacity", "clip-path inset() and none", "clip-path inset() round", "matching positive-radius circle()/ellipse() mask geometry"],
+            "text_overrides": "title.template.apply accepts catalog field names and validates values before static DOM and bounded CSS conversion",
             "mutation": "composition, native title clip, imported font registrations and provenance commit in one revision-checked undoable operation",
             "partial_conversion": "unsupported elements and diagnostics require allow_partial=true",
             "source_javascript_executed": false
@@ -36538,7 +36539,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "title.template.apply",
-        description = "Convert one bundled OpenFilm CC0 title page into an editable native QiCut composition and place it at start_us on an unlocked overlay track. If no overlay lane exists, create_overlay_track=true creates one atomically using track_id. Optional text_overrides use exact editable text field names from title.template.catalog. Managed local font files, the lane when requested, the composition, the timeline clip and provenance commit in one revision-checked undoable operation. Conversion is static: source JavaScript never executes. Unsupported elements or conversion notes are rejected unless allow_partial=true."
+        description = "Convert one bundled OpenFilm CC0 title page into an editable native QiCut composition and place it at start_us on an unlocked overlay track. If no overlay lane exists, create_overlay_track=true creates one atomically using track_id. Optional text_overrides use exact editable text field names from title.template.catalog. The importer converts the static DOM without executing JavaScript; supported CSS animation keyframes, including transforms, opacity, rounded clip-path inset, and matching circle/ellipse masks, become editable native tracks. Managed local font files, the lane when requested, the composition, the timeline clip and provenance commit in one revision-checked undoable operation. Unsupported elements or conversion notes are rejected unless allow_partial=true."
     )]
     async fn title_template_apply(
         &self,
