@@ -1838,7 +1838,14 @@ impl QiCutOpenFilmImporter {
                         &mut page.diagnostics,
                         "page_layout_not_imported",
                         element.line,
-                        message,
+                        format!(
+                            "{message} ({})",
+                            qicut_page_layout_node_context(
+                                node_index,
+                                &page.nodes,
+                                &css_node_styles,
+                            )
+                        ),
                     );
                     continue;
                 }
@@ -3241,6 +3248,43 @@ fn qicut_page_css_value<'a>(declarations: &'a [(String, String)], name: &str) ->
         .map(|(_, value)| value.as_str())
 }
 
+pub(crate) fn qicut_page_css_space_tokens(value: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut start = None;
+    let mut depth = 0_usize;
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, character) in value.char_indices() {
+        if let Some(quote_character) = quote {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == quote_character {
+                quote = None;
+            }
+            continue;
+        }
+        match character {
+            '\'' | '"' => quote = Some(character),
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            character if character.is_whitespace() && depth == 0 => {
+                if let Some(token_start) = start.take() {
+                    tokens.push(&value[token_start..index]);
+                }
+            }
+            _ => {
+                start.get_or_insert(index);
+            }
+        }
+    }
+    if let Some(token_start) = start {
+        tokens.push(&value[token_start..]);
+    }
+    tokens
+}
+
 fn qicut_parse_page_z_index(value: &str) -> Option<i64> {
     let value = value.trim();
     if value.eq_ignore_ascii_case("auto") {
@@ -3862,13 +3906,7 @@ fn qicut_page_has_unsupported_ancestor_effects(
                 .any(|value| {
                     qicut_parse_css_length(value).map_or(true, |length| length.abs() > f64::EPSILON)
                 });
-            let has_box_offset = ["padding", "border", "margin", "transform"]
-                .into_iter()
-                .any(|property| {
-                    qicut_page_css_value(declarations, property)
-                        .is_some_and(|value| !matches!(value.trim(), "0" | "0px" | "none"))
-                });
-            if has_offset || has_box_offset {
+            if has_offset {
                 return true;
             }
         }
@@ -3889,7 +3927,7 @@ fn qicut_page_has_unsupported_ancestor_effects(
         .into_iter()
         .any(|(property, default)| {
             qicut_page_css_value(declarations, property)
-                .is_some_and(|value| !value.trim().eq_ignore_ascii_case(default))
+                .is_some_and(|value| qicut_page_ancestor_effect_is_active(property, default, value))
         });
         if has_compositing_effect || has_stacking_z_index || has_isolated_stacking_context {
             return true;
@@ -3897,6 +3935,77 @@ fn qicut_page_has_unsupported_ancestor_effects(
         parent = node.parent;
     }
     false
+}
+
+fn qicut_page_layout_node_context(
+    node_index: usize,
+    nodes: &[QiCutOpenFilmNode],
+    styles: &[Vec<(String, String)>],
+) -> String {
+    let Some(node) = nodes.get(node_index) else {
+        return "unknown page node".to_owned();
+    };
+    let identifier = node
+        .element
+        .attrs
+        .get("id")
+        .map(|value| value.chars().take(64).collect::<String>());
+    let classes = node
+        .element
+        .attrs
+        .get("class")
+        .map(|value| value.chars().take(96).collect::<String>());
+    let parent = node
+        .parent
+        .and_then(|parent_index| nodes.get(parent_index).zip(styles.get(parent_index)))
+        .map(|(parent, style)| {
+            format!(
+                " parent=<{} display={}",
+                parent.element.tag,
+                qicut_page_css_value(style, "display").unwrap_or("default")
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "page node <{}>{}{}{}",
+        node.element.tag,
+        identifier.map_or(String::new(), |value| format!(" id={value:?}")),
+        classes.map_or(String::new(), |value| format!(" class={value:?}")),
+        parent,
+    )
+}
+
+fn qicut_page_ancestor_effect_is_active(property: &str, default: &str, value: &str) -> bool {
+    if value.trim().eq_ignore_ascii_case(default) {
+        return false;
+    }
+    match property {
+        "opacity" => value.trim().parse::<f64>().map_or(true, |opacity| {
+            !opacity.is_finite() || (opacity - 1.0).abs() > f64::EPSILON
+        }),
+        "transform" => qicut_parse_css_transform(value, (1920, 1080)).map_or(true, |transform| {
+            transform.translate_x_px.abs() > f64::EPSILON
+                || transform.translate_y_px.abs() > f64::EPSILON
+                || (transform.scale_x - 1.0).abs() > f64::EPSILON
+                || (transform.scale_y - 1.0).abs() > f64::EPSILON
+                || transform.rotation_deg.abs() > f64::EPSILON
+        }),
+        "translate" => qicut_parse_css_translate(value, (1920, 1080)).map_or(true, |translate| {
+            translate.0.abs() > f64::EPSILON || translate.1.abs() > f64::EPSILON || translate.2 != 0
+        }),
+        "scale" => {
+            let values = qicut_page_css_space_tokens(value);
+            values.is_empty()
+                || values.len() > 3
+                || values.iter().any(|value| {
+                    value
+                        .parse::<f64>()
+                        .map_or(true, |scale| (scale - 1.0).abs() > f64::EPSILON)
+                })
+        }
+        "rotate" => qicut_parse_css_angle(value).map_or(true, |angle| angle.abs() > f64::EPSILON),
+        _ => true,
+    }
 }
 
 fn qicut_page_color_is_valid(color: &str) -> bool {
@@ -4629,6 +4738,10 @@ fn qicut_parse_page_layer_visual(
             | "flex-shrink"
             | "flex-basis"
             | "flex"
+            | "min-width"
+            | "max-width"
+            | "min-height"
+            | "max-height"
             | "align-items"
             | "align-self"
             | "justify-content"

@@ -1,7 +1,8 @@
 //! Resolve the supported fixed-canvas CSS box subset for editable page layers.
 
 use super::{
-    QiCutOpenFilmElement, QiCutOpenFilmNode, qicut_page_css_value, qicut_parse_css_dimension,
+    QiCutOpenFilmElement, QiCutOpenFilmNode, qicut_page_css_space_tokens, qicut_page_css_value,
+    qicut_parse_css_dimension,
 };
 
 pub(super) fn qicut_page_containing_dimensions(
@@ -186,6 +187,24 @@ pub(super) fn qicut_page_css_length(
     font_size_px: f64,
 ) -> Result<f64, String> {
     let value = value.trim().to_ascii_lowercase();
+    if let Some(expression) = value
+        .strip_prefix("calc(")
+        .and_then(|value| value.strip_suffix(')'))
+    {
+        let mut parser = QiCutOpenFilmCssLengthParser {
+            expression: expression.as_bytes(),
+            cursor: 0,
+            percentage_reference_px,
+            viewport,
+            font_size_px,
+        };
+        let result = parser.parse_expression()?;
+        parser.skip_whitespace();
+        if parser.cursor != parser.expression.len() || (!result.is_length && result.value != 0.0) {
+            return Err("expected a supported CSS calc() length".to_owned());
+        }
+        return qicut_page_validate_css_length(result.value);
+    }
     let (number, scale) = if let Some(number) = value.strip_suffix("vmin") {
         (number, f64::from(viewport.0.min(viewport.1)) / 100.0)
     } else if let Some(number) = value.strip_suffix("vmax") {
@@ -222,10 +241,205 @@ pub(super) fn qicut_page_css_length(
         .parse::<f64>()
         .map_err(|_| "expected a supported CSS length".to_owned())?
         * scale;
+    qicut_page_validate_css_length(length)
+}
+
+fn qicut_page_validate_css_length(length: f64) -> Result<f64, String> {
     if !length.is_finite() || length.abs() > 65_536.0 {
         return Err("resolved CSS length is outside the supported range".to_owned());
     }
     Ok(length)
+}
+
+#[derive(Clone, Copy)]
+struct QiCutOpenFilmCssMathValue {
+    value: f64,
+    is_length: bool,
+}
+
+struct QiCutOpenFilmCssLengthParser<'a> {
+    expression: &'a [u8],
+    cursor: usize,
+    percentage_reference_px: u32,
+    viewport: (u32, u32),
+    font_size_px: f64,
+}
+
+impl QiCutOpenFilmCssLengthParser<'_> {
+    fn parse_expression(&mut self) -> Result<QiCutOpenFilmCssMathValue, String> {
+        let mut value = self.parse_term()?;
+        loop {
+            self.skip_whitespace();
+            let operation = match self.peek() {
+                Some(b'+') => 1.0,
+                Some(b'-') => -1.0,
+                _ => break,
+            };
+            self.cursor += 1;
+            let right = self.parse_term()?;
+            if value.is_length != right.is_length {
+                return Err("CSS calc() cannot add a number and a length".to_owned());
+            }
+            value.value += operation * right.value;
+            qicut_page_validate_css_length(value.value)?;
+        }
+        Ok(value)
+    }
+
+    fn parse_term(&mut self) -> Result<QiCutOpenFilmCssMathValue, String> {
+        let mut value = self.parse_unary()?;
+        loop {
+            self.skip_whitespace();
+            let Some(operation) = self.peek() else {
+                break;
+            };
+            if !matches!(operation, b'*' | b'/') {
+                break;
+            }
+            self.cursor += 1;
+            let right = self.parse_unary()?;
+            if operation == b'*' {
+                if value.is_length && right.is_length {
+                    return Err("CSS calc() cannot multiply two lengths".to_owned());
+                }
+                value = QiCutOpenFilmCssMathValue {
+                    value: value.value * right.value,
+                    is_length: value.is_length || right.is_length,
+                };
+            } else {
+                if right.is_length || right.value == 0.0 {
+                    return Err("CSS calc() division requires a nonzero number".to_owned());
+                }
+                value.value /= right.value;
+            }
+            qicut_page_validate_css_length(value.value)?;
+        }
+        Ok(value)
+    }
+
+    fn parse_unary(&mut self) -> Result<QiCutOpenFilmCssMathValue, String> {
+        self.skip_whitespace();
+        let sign = match self.peek() {
+            Some(b'+') => {
+                self.cursor += 1;
+                1.0
+            }
+            Some(b'-') => {
+                self.cursor += 1;
+                -1.0
+            }
+            _ => 1.0,
+        };
+        let mut value = self.parse_primary()?;
+        value.value *= sign;
+        Ok(value)
+    }
+
+    fn parse_primary(&mut self) -> Result<QiCutOpenFilmCssMathValue, String> {
+        self.skip_whitespace();
+        if self.peek() == Some(b'(') {
+            self.cursor += 1;
+            let value = self.parse_expression()?;
+            self.skip_whitespace();
+            if self.peek() != Some(b')') {
+                return Err("unclosed CSS calc() group".to_owned());
+            }
+            self.cursor += 1;
+            return Ok(value);
+        }
+        let start = self.cursor;
+        let mut saw_digit = false;
+        while self
+            .peek()
+            .is_some_and(|byte| byte.is_ascii_digit() || byte == b'.')
+        {
+            saw_digit |= self.peek().is_some_and(|byte| byte.is_ascii_digit());
+            self.cursor += 1;
+        }
+        if !saw_digit {
+            return Err("expected a numeric CSS calc() term".to_owned());
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            let exponent_start = self.cursor;
+            self.cursor += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.cursor += 1;
+            }
+            let digits_start = self.cursor;
+            while self.peek().is_some_and(|byte| byte.is_ascii_digit()) {
+                self.cursor += 1;
+            }
+            if digits_start == self.cursor {
+                self.cursor = exponent_start;
+            }
+        }
+        let number_end = self.cursor;
+        while self
+            .peek()
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'%')
+        {
+            self.cursor += 1;
+        }
+        let number = std::str::from_utf8(&self.expression[start..number_end])
+            .ok()
+            .and_then(|number| number.parse::<f64>().ok())
+            .filter(|number| number.is_finite())
+            .ok_or_else(|| "expected a finite CSS calc() number".to_owned())?;
+        let unit = std::str::from_utf8(&self.expression[number_end..self.cursor])
+            .map_err(|_| "invalid CSS calc() unit".to_owned())?;
+        if unit.is_empty() {
+            return Ok(QiCutOpenFilmCssMathValue {
+                value: number,
+                is_length: false,
+            });
+        }
+        let scale = qicut_page_css_length_unit_scale(
+            unit,
+            self.percentage_reference_px,
+            self.viewport,
+            self.font_size_px,
+        )
+        .ok_or_else(|| "unsupported CSS calc() length unit".to_owned())?;
+        Ok(QiCutOpenFilmCssMathValue {
+            value: number * scale,
+            is_length: true,
+        })
+    }
+
+    fn skip_whitespace(&mut self) {
+        while self.peek().is_some_and(|byte| byte.is_ascii_whitespace()) {
+            self.cursor += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.expression.get(self.cursor).copied()
+    }
+}
+
+fn qicut_page_css_length_unit_scale(
+    unit: &str,
+    percentage_reference_px: u32,
+    viewport: (u32, u32),
+    font_size_px: f64,
+) -> Option<f64> {
+    Some(match unit {
+        "vmin" => f64::from(viewport.0.min(viewport.1)) / 100.0,
+        "vmax" => f64::from(viewport.0.max(viewport.1)) / 100.0,
+        "vw" => f64::from(viewport.0) / 100.0,
+        "vh" => f64::from(viewport.1) / 100.0,
+        "rem" => 16.0,
+        "em" => font_size_px,
+        "px" => 1.0,
+        "pt" => 96.0 / 72.0,
+        "pc" => 16.0,
+        "in" => 96.0,
+        "cm" => 96.0 / 2.54,
+        "mm" => 96.0 / 25.4,
+        "q" => 96.0 / 101.6,
+        "%" => f64::from(percentage_reference_px) / 100.0,
+        _ => return None,
+    })
 }
 
 pub(super) fn qicut_page_position_value(style: &[(String, String)], edge: &str) -> Option<String> {
@@ -239,9 +453,7 @@ pub(super) fn qicut_page_position_value(style: &[(String, String)], edge: &str) 
         "left" => 3,
         _ => return None,
     };
-    let values = qicut_page_css_value(style, "inset")?
-        .split_ascii_whitespace()
-        .collect::<Vec<_>>();
+    let values = qicut_page_css_space_tokens(qicut_page_css_value(style, "inset")?);
     let expanded = match values.as_slice() {
         [all] => [*all, *all, *all, *all],
         [vertical, horizontal] => [*vertical, *horizontal, *vertical, *horizontal],
@@ -256,9 +468,7 @@ pub(super) fn qicut_page_margin_value(style: &[(String, String)], edge: &str) ->
     if let Some(value) = qicut_page_css_value(style, &format!("margin-{edge}")) {
         return Some(value.to_owned());
     }
-    let values = qicut_page_css_value(style, "margin")?
-        .split_ascii_whitespace()
-        .collect::<Vec<_>>();
+    let values = qicut_page_css_space_tokens(qicut_page_css_value(style, "margin")?);
     let expanded = match values.as_slice() {
         [all] => [*all, *all, *all, *all],
         [vertical, horizontal] => [*vertical, *horizontal, *vertical, *horizontal],

@@ -2,16 +2,321 @@
 
 use super::qicut_openfilm_page_box::{
     qicut_page_containing_dimensions, qicut_page_css_length, qicut_page_margin_value,
-    qicut_page_resolve_box,
+    qicut_page_position_value, qicut_page_resolve_box,
 };
-use super::{QiCutOpenFilmNode, qicut_page_computed_font_size_px, qicut_page_css_value};
+use super::{
+    QiCutOpenFilmNode, qicut_page_computed_font_size_px, qicut_page_css_space_tokens,
+    qicut_page_css_value,
+};
 struct QiCutOpenFilmFlexItem {
     node_index: usize,
     order: i32,
     width: u32,
     height: u32,
     margin: [f64; 4],
+    main_size: f64,
+    grow: f64,
     shrink: f64,
+    min_main: f64,
+    max_main: f64,
+}
+
+#[derive(Clone)]
+struct QiCutOpenFilmFlexSizing {
+    grow: f64,
+    shrink: f64,
+    basis: String,
+}
+
+struct QiCutOpenFilmFlexContext<'a> {
+    nodes: &'a [QiCutOpenFilmNode],
+    styles: &'a [Vec<(String, String)>],
+    viewport: (u32, u32),
+    direction: &'a str,
+    main_reference: u32,
+    cross_reference: u32,
+    font_size: f64,
+    depth: usize,
+}
+
+fn qicut_page_flex_sizing(style: &[(String, String)]) -> Option<QiCutOpenFilmFlexSizing> {
+    let mut sizing = QiCutOpenFilmFlexSizing {
+        grow: 0.0,
+        shrink: 1.0,
+        basis: "auto".to_owned(),
+    };
+    for (property, value) in style {
+        match property.to_ascii_lowercase().as_str() {
+            "flex" => sizing = qicut_page_parse_flex_shorthand(value)?,
+            "flex-grow" => {
+                sizing.grow = value.trim().parse::<f64>().ok()?;
+                if !sizing.grow.is_finite() || sizing.grow < 0.0 {
+                    return None;
+                }
+            }
+            "flex-shrink" => {
+                sizing.shrink = value.trim().parse::<f64>().ok()?;
+                if !sizing.shrink.is_finite() || sizing.shrink < 0.0 {
+                    return None;
+                }
+            }
+            "flex-basis" => sizing.basis = value.trim().to_owned(),
+            _ => {}
+        }
+    }
+    Some(sizing)
+}
+
+fn qicut_page_parse_flex_shorthand(value: &str) -> Option<QiCutOpenFilmFlexSizing> {
+    let value = value.trim().to_ascii_lowercase();
+    let sizing = match value.as_str() {
+        "none" => QiCutOpenFilmFlexSizing {
+            grow: 0.0,
+            shrink: 0.0,
+            basis: "auto".to_owned(),
+        },
+        "auto" => QiCutOpenFilmFlexSizing {
+            grow: 1.0,
+            shrink: 1.0,
+            basis: "auto".to_owned(),
+        },
+        "initial" => QiCutOpenFilmFlexSizing {
+            grow: 0.0,
+            shrink: 1.0,
+            basis: "auto".to_owned(),
+        },
+        _ => {
+            let tokens = qicut_page_css_space_tokens(&value);
+            let grow = tokens.first()?.parse::<f64>().ok()?;
+            if !grow.is_finite() || grow < 0.0 {
+                return None;
+            }
+            let (shrink, basis) = match tokens.as_slice() {
+                [_] => (1.0, "0%".to_owned()),
+                [_, second] => {
+                    if let Ok(shrink) = second.parse::<f64>() {
+                        if !shrink.is_finite() || shrink < 0.0 {
+                            return None;
+                        }
+                        (shrink, "0%".to_owned())
+                    } else {
+                        (1.0, (*second).to_owned())
+                    }
+                }
+                [_, second, third] => {
+                    let shrink = second.parse::<f64>().ok()?;
+                    if !shrink.is_finite() || shrink < 0.0 {
+                        return None;
+                    }
+                    (shrink, (*third).to_owned())
+                }
+                _ => return None,
+            };
+            QiCutOpenFilmFlexSizing {
+                grow,
+                shrink,
+                basis,
+            }
+        }
+    };
+    if sizing.basis.eq_ignore_ascii_case("auto")
+        || qicut_page_css_length(&sizing.basis, 1_000, (1920, 1080), 32.0)
+            .is_ok_and(|length| length >= 0.0)
+    {
+        Some(sizing)
+    } else {
+        None
+    }
+}
+
+fn qicut_page_flex_item_main_limits(
+    style: &[(String, String)],
+    direction: &str,
+    percentage_reference: u32,
+    viewport: (u32, u32),
+    font_size: f64,
+) -> Option<(f64, f64)> {
+    let (minimum, maximum) = if direction == "row" {
+        ("min-width", "max-width")
+    } else {
+        ("min-height", "max-height")
+    };
+    let parse_limit = |property: &str, fallback: f64| -> Option<f64> {
+        let Some(value) = qicut_page_css_value(style, property) else {
+            return Some(fallback);
+        };
+        if value.eq_ignore_ascii_case("none") || value.eq_ignore_ascii_case("auto") {
+            return Some(fallback);
+        }
+        qicut_page_css_length(value, percentage_reference, viewport, font_size)
+            .ok()
+            .filter(|size| size.is_finite() && (0.0..=16_384.0).contains(size))
+    };
+    let minimum = parse_limit(minimum, 0.0)?;
+    let maximum = parse_limit(maximum, 16_384.0)?;
+    (minimum <= maximum).then_some((minimum, maximum))
+}
+
+fn qicut_page_flex_base_dimensions(
+    index: usize,
+    text: Option<&str>,
+    sizing: &QiCutOpenFilmFlexSizing,
+    context: &QiCutOpenFilmFlexContext<'_>,
+) -> Option<(u32, u32, f64, f64, f64)> {
+    let node = context.nodes.get(index)?;
+    let style = context.styles.get(index)?;
+    let intrinsic = qicut_page_intrinsic_dimensions_at_depth(
+        index,
+        context.nodes,
+        context.styles,
+        context.viewport,
+        text.or_else(|| (!node.text.trim().is_empty()).then_some(node.text.as_str())),
+        context.depth + 1,
+    );
+    let (intrinsic_width, intrinsic_height) = intrinsic.unwrap_or((0, 0));
+    let (main_intrinsic, cross_intrinsic, cross_dimension) = if context.direction == "row" {
+        (intrinsic_width, intrinsic_height, "height")
+    } else {
+        (intrinsic_height, intrinsic_width, "width")
+    };
+    let basis_size = if sizing.basis.eq_ignore_ascii_case("auto") {
+        f64::from(main_intrinsic)
+    } else {
+        qicut_page_css_length(
+            &sizing.basis,
+            context.main_reference,
+            context.viewport,
+            context.font_size,
+        )
+        .ok()?
+    };
+    if !(0.0..=16_384.0).contains(&basis_size) {
+        return None;
+    }
+    let cross_size = if intrinsic.is_some() {
+        f64::from(cross_intrinsic)
+    } else {
+        qicut_page_css_value(style, cross_dimension)
+            .filter(|value| !value.eq_ignore_ascii_case("auto"))
+            .and_then(|value| {
+                qicut_page_css_length(
+                    value,
+                    context.cross_reference,
+                    context.viewport,
+                    context.font_size,
+                )
+                .ok()
+            })
+            .unwrap_or(0.0)
+    };
+    if !(0.0..=16_384.0).contains(&cross_size) {
+        return None;
+    }
+    let (minimum, maximum) = qicut_page_flex_item_main_limits(
+        style,
+        context.direction,
+        context.main_reference,
+        context.viewport,
+        context.font_size,
+    )?;
+    let main_size = basis_size.clamp(minimum, maximum);
+    let main_size_px = main_size.round() as u32;
+    let cross_size_px = cross_size.round() as u32;
+    let (width, height) = if context.direction == "row" {
+        (main_size_px, cross_size_px)
+    } else {
+        (cross_size_px, main_size_px)
+    };
+    Some((width, height, main_size, minimum, maximum))
+}
+
+fn qicut_page_flex_main_sizes(
+    items: &[QiCutOpenFilmFlexItem],
+    direction: &str,
+    main_available: f64,
+    gap: f64,
+) -> Option<Vec<f64>> {
+    let (start_margin, end_margin) = if direction == "row" { (3, 1) } else { (0, 2) };
+    let mut sizes = items.iter().map(|item| item.main_size).collect::<Vec<_>>();
+    let spacing = items
+        .iter()
+        .map(|item| item.margin[start_margin] + item.margin[end_margin])
+        .sum::<f64>()
+        + gap * items.len().saturating_sub(1) as f64;
+    let mut free = main_available - sizes.iter().sum::<f64>() - spacing;
+    if free > 0.5 {
+        let mut active = items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| item.grow > 0.0 && sizes[index] + 0.5 < item.max_main)
+            .collect::<Vec<_>>();
+        for _ in 0..=items.len() {
+            let total_grow = items
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| active[*index])
+                .map(|(_, item)| item.grow)
+                .sum::<f64>();
+            if total_grow <= 0.0 || free <= 0.5 {
+                break;
+            }
+            let mut consumed = 0.0;
+            for (index, item) in items.iter().enumerate() {
+                if !active[index] {
+                    continue;
+                }
+                let candidate = sizes[index] + free * item.grow / total_grow;
+                let resolved = candidate.min(item.max_main);
+                consumed += resolved - sizes[index];
+                sizes[index] = resolved;
+                active[index] = resolved + 0.5 < item.max_main;
+            }
+            if consumed <= 0.5 {
+                break;
+            }
+            free -= consumed;
+        }
+    } else if free < -0.5 {
+        let mut deficit = -free;
+        let mut active = items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| item.shrink > 0.0 && sizes[index] > item.min_main + 0.5)
+            .collect::<Vec<_>>();
+        for _ in 0..=items.len() {
+            let total_shrink = items
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| active[*index])
+                .map(|(_, item)| item.shrink * item.main_size)
+                .sum::<f64>();
+            if total_shrink <= 0.0 || deficit <= 0.5 {
+                break;
+            }
+            let mut consumed = 0.0;
+            for (index, item) in items.iter().enumerate() {
+                if !active[index] {
+                    continue;
+                }
+                let factor = item.shrink * item.main_size;
+                let candidate = sizes[index] - deficit * factor / total_shrink;
+                let resolved = candidate.max(item.min_main);
+                consumed += sizes[index] - resolved;
+                sizes[index] = resolved;
+                active[index] = resolved > item.min_main + 0.5;
+            }
+            if consumed <= 0.5 {
+                break;
+            }
+            deficit -= consumed;
+        }
+    }
+    let used = sizes.iter().sum::<f64>() + spacing;
+    (used <= main_available + 0.5
+        && sizes
+            .iter()
+            .all(|size| size.is_finite() && (0.0..=16_384.0).contains(size)))
+    .then_some(sizes)
 }
 /// Resolve an element's box through the bounded native static-page layout subset.
 pub(super) fn qicut_page_resolve_layout_box(
@@ -43,9 +348,43 @@ fn qicut_page_resolve_layout_box_at_depth(
             "absolute" | "fixed"
         )
     }) {
+        let mut positioned_style = style.clone();
+        let has_children = nodes.iter().any(|child| child.parent == Some(index));
+        if has_children
+            && node.text.trim().is_empty()
+            && let Some((natural_width, natural_height)) = qicut_page_intrinsic_dimensions_at_depth(
+                index,
+                nodes,
+                styles,
+                viewport,
+                None,
+                depth + 1,
+            )
+        {
+            let horizontal_stretch = ["left", "right"].into_iter().all(|edge| {
+                qicut_page_position_value(style, edge)
+                    .is_some_and(|value| !value.eq_ignore_ascii_case("auto"))
+            });
+            let vertical_stretch = ["top", "bottom"].into_iter().all(|edge| {
+                qicut_page_position_value(style, edge)
+                    .is_some_and(|value| !value.eq_ignore_ascii_case("auto"))
+            });
+            if !horizontal_stretch
+                && qicut_page_css_value(style, "width")
+                    .is_none_or(|value| value.eq_ignore_ascii_case("auto"))
+            {
+                positioned_style.push(("width".to_owned(), format!("{natural_width}px")));
+            }
+            if !vertical_stretch
+                && qicut_page_css_value(style, "height")
+                    .is_none_or(|value| value.eq_ignore_ascii_case("auto"))
+            {
+                positioned_style.push(("height".to_owned(), format!("{natural_height}px")));
+            }
+        }
         return qicut_page_resolve_box(
             &node.element,
-            style,
+            &positioned_style,
             qicut_page_containing_dimensions(index, nodes, styles, viewport),
             qicut_page_computed_font_size_px(index, nodes, styles, viewport).unwrap_or(32.0),
             text,
@@ -182,6 +521,18 @@ fn qicut_page_resolve_flex_item_box_at_depth(
     if !matches!(direction.as_str(), "row" | "column") {
         return None;
     }
+    let main_available = if direction == "row" {
+        content_width
+    } else {
+        content_height
+    };
+    let cross_available = if direction == "row" {
+        content_height
+    } else {
+        content_width
+    };
+    let main_reference = main_available.round() as u32;
+    let cross_reference = cross_available.round() as u32;
     let mut items = Vec::with_capacity(visible_children.len());
     for (child_index, child) in visible_children {
         let style = &styles[child_index];
@@ -189,28 +540,9 @@ fn qicut_page_resolve_flex_item_box_at_depth(
         if !matches!(
             position.trim().to_ascii_lowercase().as_str(),
             "static" | "relative"
-        ) || qicut_page_css_value(style, "flex-grow").is_some_and(|value| {
-            !value
-                .parse::<f64>()
-                .is_ok_and(|value| value.is_finite() && value == 0.0)
-        }) || qicut_page_css_value(style, "flex-basis")
-            .is_some_and(|value| !value.eq_ignore_ascii_case("auto"))
-            || qicut_page_css_value(style, "align-self").is_some_and(|value| {
-                !value.eq_ignore_ascii_case("auto") && qicut_page_grid_alignment(value).is_none()
-            })
-            || qicut_page_css_value(style, "flex")
-                .is_some_and(|value| !matches!(value.trim(), "0 1 auto" | "0 0 auto" | "none"))
-            || [
-                "left",
-                "right",
-                "top",
-                "bottom",
-                "inset",
-                "transform",
-                "translate",
-                "rotate",
-                "scale",
-            ]
+        ) || qicut_page_css_value(style, "align-self").is_some_and(|value| {
+            !value.eq_ignore_ascii_case("auto") && qicut_page_grid_alignment(value).is_none()
+        }) || ["left", "right", "top", "bottom", "inset"]
             .into_iter()
             .any(|property| {
                 qicut_page_css_value(style, property).is_some_and(|value| {
@@ -242,14 +574,19 @@ fn qicut_page_resolve_flex_item_box_at_depth(
         let child_font_size =
             qicut_page_computed_font_size_px(child_index, nodes, styles, viewport)
                 .unwrap_or(parent_font_size);
-        let (width, height) = qicut_page_intrinsic_dimensions_at_depth(
-            child_index,
+        let sizing = qicut_page_flex_sizing(style)?;
+        let flex_context = QiCutOpenFilmFlexContext {
             nodes,
             styles,
             viewport,
-            child_text,
-            depth + 1,
-        )?;
+            direction: &direction,
+            main_reference,
+            cross_reference,
+            font_size: child_font_size,
+            depth: depth + 1,
+        };
+        let (width, height, main_size, min_main, max_main) =
+            qicut_page_flex_base_dimensions(child_index, child_text, &sizing, &flex_context)?;
         let margin = qicut_page_margin(
             style,
             child_font_size,
@@ -259,18 +596,17 @@ fn qicut_page_resolve_flex_item_box_at_depth(
         .ok()?;
         let order = qicut_page_css_value(style, "order")
             .map_or(Some(0), |value| value.parse::<i32>().ok())?;
-        let shrink = qicut_page_css_value(style, "flex-shrink")
-            .map_or(Some(1.0), |value| value.parse::<f64>().ok())?;
-        if !shrink.is_finite() || shrink < 0.0 {
-            return None;
-        }
         items.push(QiCutOpenFilmFlexItem {
             node_index: child_index,
             order,
             width,
             height,
             margin,
-            shrink,
+            main_size,
+            grow: sizing.grow,
+            shrink: sizing.shrink,
+            min_main,
+            max_main,
         });
     }
     items.sort_by_key(|item| (item.order, item.node_index));
@@ -294,20 +630,8 @@ fn qicut_page_resolve_flex_item_box_at_depth(
         .or_else(|| qicut_page_css_value(parent_style, "align-items"))
         .unwrap_or("stretch");
     let align = qicut_page_grid_alignment(align_value)?.to_owned();
-    let main_available = if direction == "row" {
-        content_width
-    } else {
-        content_height
-    };
     let main_start_margin = if direction == "row" { 3 } else { 0 };
     let main_end_margin = if direction == "row" { 1 } else { 2 };
-    let item_main_size = |item: &QiCutOpenFilmFlexItem| {
-        if direction == "row" {
-            f64::from(item.width)
-        } else {
-            f64::from(item.height)
-        }
-    };
     let item_main_margins = |item: &QiCutOpenFilmFlexItem| {
         item.margin[main_start_margin] + item.margin[main_end_margin]
     };
@@ -328,26 +652,16 @@ fn qicut_page_resolve_flex_item_box_at_depth(
         viewport,
         parent_font_size,
     )?;
-    let total_main = items.iter().map(item_main_size).sum::<f64>()
+    let main_sizes = qicut_page_flex_main_sizes(&items, &direction, main_available, gap)?;
+    let total_main = main_sizes.iter().sum::<f64>()
         + items.iter().map(item_main_margins).sum::<f64>()
         + gap * items.len().saturating_sub(1) as f64;
     let mut item_width = items[target_position].width;
     let mut item_height = items[target_position].height;
-    let mut total_main = total_main;
-    if total_main > main_available + 0.5 {
-        if items.len() != 1 || items[0].shrink <= 0.0 {
-            return None;
-        }
-        let main_size = (main_available
-            - items[0].margin[main_start_margin]
-            - items[0].margin[main_end_margin])
-            .max(1.0);
-        if direction == "row" {
-            item_width = main_size.round() as u32;
-        } else {
-            item_height = main_size.round() as u32;
-        }
-        total_main = main_size + item_main_margins(&items[0]);
+    if direction == "row" {
+        item_width = main_sizes[target_position].round() as u32;
+    } else {
+        item_height = main_sizes[target_position].round() as u32;
     }
     let free_main = (main_available - total_main).max(0.0);
     let distributed_gap = match justify.as_str() {
@@ -366,8 +680,8 @@ fn qicut_page_resolve_flex_item_box_at_depth(
         "space-evenly" => free_main / (items.len() as f64 + 1.0),
         _ => return None,
     };
-    for item in items.iter().take(target_position) {
-        main_offset += item_main_size(item) + item_main_margins(item) + distributed_gap;
+    for (item, size) in items.iter().zip(&main_sizes).take(target_position) {
+        main_offset += size + item_main_margins(item) + distributed_gap;
     }
     main_offset += items[target_position].margin[main_start_margin];
     let target_margin = items[target_position].margin;
@@ -887,6 +1201,7 @@ fn qicut_page_flex_intrinsic_dimensions(
     if !matches!(direction.as_str(), "row" | "column") {
         return None;
     }
+    let containing = qicut_page_containing_dimensions(index, nodes, styles, viewport);
     let mut main_total = 0.0_f64;
     let mut cross_max = 0.0_f64;
     let mut count = 0_usize;
@@ -916,13 +1231,7 @@ fn qicut_page_flex_intrinsic_dimensions(
                 .to_ascii_lowercase()
                 .as_str(),
             "static" | "relative"
-        ) || qicut_page_css_value(child_style, "flex-grow").is_some_and(|value| {
-            !value
-                .parse::<f64>()
-                .is_ok_and(|value| value.is_finite() && value == 0.0)
-        }) || qicut_page_css_value(child_style, "flex-basis")
-            .is_some_and(|value| !value.eq_ignore_ascii_case("auto"))
-        {
+        ) {
             return None;
         }
         let child_text = child
@@ -936,17 +1245,32 @@ fn qicut_page_flex_intrinsic_dimensions(
                     .map(String::as_str)
             })
             .or_else(|| (!child.text.trim().is_empty()).then_some(child.text.as_str()));
-        let (width, height) = qicut_page_intrinsic_dimensions_at_depth(
-            child_index,
-            nodes,
-            styles,
-            viewport,
-            child_text,
-            depth + 1,
-        )?;
         let child_font_size =
             qicut_page_computed_font_size_px(child_index, nodes, styles, viewport)
                 .unwrap_or(font_size);
+        let sizing = qicut_page_flex_sizing(child_style)?;
+        let main_reference = if direction == "row" {
+            containing.0
+        } else {
+            containing.1
+        };
+        let cross_reference = if direction == "row" {
+            containing.1
+        } else {
+            containing.0
+        };
+        let flex_context = QiCutOpenFilmFlexContext {
+            nodes,
+            styles,
+            viewport,
+            direction: &direction,
+            main_reference,
+            cross_reference,
+            font_size: child_font_size,
+            depth: depth + 1,
+        };
+        let (width, height, main_size, _, _) =
+            qicut_page_flex_base_dimensions(child_index, child_text, &sizing, &flex_context)?;
         let margin = qicut_page_margin(
             child_style,
             child_font_size,
@@ -954,16 +1278,14 @@ fn qicut_page_flex_intrinsic_dimensions(
             qicut_page_containing_dimensions(child_index, nodes, styles, viewport).0,
         )
         .ok()?;
-        let (main_size, cross_size, main_margins, cross_size_outer) = if direction == "row" {
+        let (cross_size, main_margins, cross_size_outer) = if direction == "row" {
             (
-                f64::from(width),
                 f64::from(height),
                 margin[1] + margin[3],
                 f64::from(height) + margin[0] + margin[2],
             )
         } else {
             (
-                f64::from(height),
                 f64::from(width),
                 margin[0] + margin[2],
                 f64::from(width) + margin[1] + margin[3],
@@ -981,7 +1303,6 @@ fn qicut_page_flex_intrinsic_dimensions(
     } else {
         "row-gap"
     };
-    let containing = qicut_page_containing_dimensions(index, nodes, styles, viewport);
     let gap = qicut_page_flex_gap(
         style,
         gap_property,
@@ -1244,13 +1565,27 @@ pub(super) fn qicut_page_layout_property_is_supported(property: &str, value: &st
         "flex-grow" => value
             .trim()
             .parse::<f64>()
-            .is_ok_and(|value| value.is_finite() && value == 0.0),
+            .is_ok_and(|value| value.is_finite() && value >= 0.0),
         "flex-shrink" => value
             .trim()
             .parse::<f64>()
             .is_ok_and(|value| value.is_finite() && value >= 0.0),
-        "flex-basis" => value.trim().eq_ignore_ascii_case("auto"),
-        "flex" => matches!(value.trim(), "0 1 auto" | "0 0 auto" | "none"),
+        "flex-basis" => {
+            value.trim().eq_ignore_ascii_case("auto")
+                || qicut_page_css_length(value, 1_000, (1920, 1080), 32.0)
+                    .is_ok_and(|length| length >= 0.0)
+        }
+        "flex" => qicut_page_parse_flex_shorthand(value).is_some(),
+        "min-width" | "min-height" => {
+            value.trim().eq_ignore_ascii_case("auto")
+                || qicut_page_css_length(value, 1_000, (1920, 1080), 32.0)
+                    .is_ok_and(|length| length >= 0.0)
+        }
+        "max-width" | "max-height" => {
+            value.trim().eq_ignore_ascii_case("none")
+                || qicut_page_css_length(value, 1_000, (1920, 1080), 32.0)
+                    .is_ok_and(|length| length >= 0.0)
+        }
         "align-items" | "align-self" | "justify-items" | "justify-self" => {
             qicut_page_grid_alignment(value).is_some() || value.trim().eq_ignore_ascii_case("auto")
         }
@@ -1280,7 +1615,7 @@ pub(super) fn qicut_page_layout_property_is_supported(property: &str, value: &st
 }
 
 fn qicut_page_layout_gap_is_supported(value: &str, allow_pair: bool) -> bool {
-    let tokens = value.split_ascii_whitespace().collect::<Vec<_>>();
+    let tokens = qicut_page_css_space_tokens(value);
     if tokens.is_empty() || tokens.len() > if allow_pair { 2 } else { 1 } {
         return false;
     }
@@ -1358,7 +1693,7 @@ fn qicut_page_flex_gap(
     font_size: f64,
 ) -> Option<f64> {
     let shorthand = qicut_page_css_value(style, "gap")
-        .map(|value| value.split_ascii_whitespace().collect::<Vec<_>>())
+        .map(qicut_page_css_space_tokens)
         .unwrap_or_default();
     let fallback = match (row_direction, shorthand.as_slice()) {
         (_, []) => "0",
@@ -1482,26 +1817,17 @@ fn qicut_page_resolve_flow_item_box_at_depth(
                 .to_ascii_lowercase()
                 .as_str(),
             "static" | "relative"
-        ) || [
-            "left",
-            "right",
-            "top",
-            "bottom",
-            "inset",
-            "transform",
-            "translate",
-            "rotate",
-            "scale",
-        ]
-        .into_iter()
-        .any(|property| {
-            qicut_page_css_value(style, property).is_some_and(|value| {
-                !matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "0" | "0px" | "none"
-                )
+        ) || ["left", "right", "top", "bottom", "inset"]
+            .into_iter()
+            .any(|property| {
+                qicut_page_css_value(style, property).is_some_and(|value| {
+                    !matches!(
+                        value.trim().to_ascii_lowercase().as_str(),
+                        "0" | "0px" | "none"
+                    )
+                })
             })
-        }) {
+        {
             return None;
         }
         if child.element.tag == "br" {
@@ -1569,7 +1895,7 @@ fn qicut_page_padding(
     percentage_reference: u32,
 ) -> Result<[f64; 4], String> {
     let shorthand = qicut_page_css_value(style, "padding")
-        .map(|value| value.split_ascii_whitespace().collect::<Vec<_>>())
+        .map(qicut_page_css_space_tokens)
         .unwrap_or_default();
     let expanded = match shorthand.as_slice() {
         [] => ["0", "0", "0", "0"],
@@ -1598,7 +1924,7 @@ fn qicut_page_margin(
     percentage_reference: u32,
 ) -> Result<[f64; 4], String> {
     let shorthand = qicut_page_css_value(style, "margin")
-        .map(|value| value.split_ascii_whitespace().collect::<Vec<_>>())
+        .map(qicut_page_css_space_tokens)
         .unwrap_or_default();
     let expanded = match shorthand.as_slice() {
         [] => ["0", "0", "0", "0"],
