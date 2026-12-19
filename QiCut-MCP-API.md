@@ -438,7 +438,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | history.redo | Restore the most recently undone snapshot with revision checking and atomic validation/save. |
 | title.template.catalog | Search/page through the bundled 76 CC0 OpenFilm title templates and inspect editable text/CSS-variable fields. |
 | title.template.preview | Return one bundled JPEG title poster as MCP image content. |
-| title.template.apply | Convert the static DOM and supported CSS of a selected template to editable native layers and animation tracks, then atomically place its composition and clip on an unlocked overlay track, optionally creating that track in the same revision. Source JavaScript is never run. |
+| title.template.apply | Convert the static DOM and supported CSS of a selected template to editable native layers and animation tracks, then atomically place its composition and clip on an unlocked overlay track, optionally creating that track in the same revision. One outer box-shadow on an opaque solid background maps to a native Gaussian drop shadow; inset, spread, multilayer, and non-solid-background shadows remain diagnostics. Source JavaScript is never run. |
 
 | composition.create | Create a native animation composition. |
 | composition.create_clip | Atomically create a sequence-sized empty composition and place its clip at an exact timeline time on an unlocked video or overlay track. |

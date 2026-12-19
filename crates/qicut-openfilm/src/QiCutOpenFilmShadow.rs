@@ -138,7 +138,7 @@ fn qicut_css_length(value: &str) -> Result<f64, String> {
     Ok(length)
 }
 
-fn qicut_parse_css_shadow_color(value: &str) -> Option<(String, f64)> {
+pub(super) fn qicut_parse_css_shadow_color(value: &str) -> Option<(String, f64)> {
     let value = value.trim().to_ascii_lowercase();
     let named = match value.as_str() {
         "black" => Some(("000000".to_owned(), 1.0)),

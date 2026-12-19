@@ -1,0 +1,100 @@
+//! Conversion of the bounded CSS box-shadow subset used by static OpenFilm pages.
+
+use qicut_project::QiCutEffect;
+
+pub(super) fn qicut_parse_page_box_shadow(
+    value: &str,
+    font_size_px: f64,
+    viewport_dimensions: (u32, u32),
+    current_color: &str,
+) -> Result<Option<QiCutEffect>, String> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    let layers = super::qicut_css_split_top_level(value, ',');
+    if layers.len() != 1 {
+        return Err("only one box-shadow layer is supported natively".to_owned());
+    }
+
+    let mut lengths = Vec::new();
+    let mut color = None;
+    for token in super::qicut_css_whitespace_tokens(layers[0]) {
+        if token.eq_ignore_ascii_case("inset") {
+            return Err(
+                "inset box shadows are not supported by the native shadow model".to_owned(),
+            );
+        }
+        let normalized = token.to_ascii_lowercase();
+        if ["px", "em", "vw", "vh"]
+            .iter()
+            .any(|unit| normalized.ends_with(unit))
+            || token
+                .parse::<f64>()
+                .ok()
+                .is_some_and(|number| number == 0.0)
+        {
+            lengths.push(
+                super::qicut_parse_page_text_shadow_length(
+                    token,
+                    font_size_px,
+                    viewport_dimensions,
+                )
+                .map_err(|_| "box-shadow lengths must use px, em, vw, vh, or zero".to_owned())?,
+            );
+        } else {
+            let parsed_color = if token.eq_ignore_ascii_case("currentcolor") {
+                super::qicut_openfilm_shadow::qicut_parse_css_shadow_color(current_color)
+            } else {
+                super::qicut_openfilm_shadow::qicut_parse_css_shadow_color(token)
+            };
+            let Some(parsed_color) = parsed_color else {
+                return Err(
+                    "box-shadow accepts two offsets, an optional blur radius, and one supported CSS color"
+                        .to_owned(),
+                );
+            };
+            if color.replace(parsed_color).is_some() {
+                return Err("box-shadow accepts only one color".to_owned());
+            }
+        }
+    }
+
+    if lengths.len() == 4 {
+        return Err("box-shadow spread lengths are not supported natively".to_owned());
+    }
+    if !(2..=3).contains(&lengths.len()) {
+        return Err("box-shadow needs two offsets and an optional blur radius".to_owned());
+    }
+
+    let offset_x_px = lengths[0];
+    let offset_y_px = lengths[1];
+    let blur_radius_px = lengths.get(2).copied().unwrap_or(0.0);
+    if blur_radius_px < 0.0 {
+        return Err("box-shadow blur radius cannot be negative".to_owned());
+    }
+    let (color, alpha) = color
+        .or_else(|| super::qicut_openfilm_shadow::qicut_parse_css_shadow_color(current_color))
+        .ok_or_else(|| {
+            "box-shadow currentColor did not resolve to a supported CSS color".to_owned()
+        })?;
+    // CSS specifies a blur radius while the native renderer accepts Gaussian sigma. This
+    // bounded conversion keeps the visible blur footprint close to the CSS two-sigma spread.
+    let sigma_px = blur_radius_px / 2.0;
+    if !qicut_project::qicut_effect_is_valid(&QiCutEffect::CssDropShadow {
+        offset_x_px,
+        offset_y_px,
+        sigma_px,
+        color: color.clone(),
+        alpha,
+    }) {
+        return Err("box-shadow exceeds the native offset or blur limits".to_owned());
+    }
+    Ok(Some(QiCutEffect::CssDropShadow {
+        offset_x_px,
+        offset_y_px,
+        sigma_px,
+        color,
+        alpha,
+    }))
+}

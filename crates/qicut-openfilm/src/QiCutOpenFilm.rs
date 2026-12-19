@@ -18,6 +18,8 @@ mod qicut_openfilm_css_layout;
 mod qicut_openfilm_page_box;
 #[path = "QiCutOpenFilmPageLayout.rs"]
 mod qicut_openfilm_page_layout;
+#[path = "QiCutOpenFilmPageShadow.rs"]
+mod qicut_openfilm_page_shadow;
 #[path = "QiCutOpenFilmParticles.rs"]
 mod qicut_openfilm_particles;
 #[path = "QiCutOpenFilmStaggeredText.rs"]
@@ -338,6 +340,7 @@ struct QiCutOpenFilmPageLayerVisual {
     visual: QiCutLayerVisual,
     clip_visual: QiCutClipVisual,
     text_insets_px: [f64; 4],
+    box_shadow_effect: Option<QiCutEffect>,
     static_transform: Option<QiCutOpenFilmTransform>,
     transform_reference_dimensions: (u32, u32),
 }
@@ -1822,6 +1825,7 @@ impl QiCutOpenFilmImporter {
                 visual: mut layer_visual,
                 mut clip_visual,
                 text_insets_px,
+                box_shadow_effect,
                 static_transform,
                 transform_reference_dimensions,
             } = match qicut_parse_page_layer_visual(
@@ -1836,6 +1840,14 @@ impl QiCutOpenFilmImporter {
                     ),
                     text_font_size_px,
                     text: page_layer_text,
+                    current_color: qicut_page_inherited_css_value(
+                        node_index,
+                        &page.nodes,
+                        &css_node_styles,
+                        declarations,
+                        "color",
+                    )
+                    .unwrap_or_else(|| "black".to_owned()),
                     flex_item_box,
                     stage_dimensions: (page_width, page_height),
                 },
@@ -2205,7 +2217,10 @@ impl QiCutOpenFilmImporter {
                                 shape: QiCutShape::Rectangle,
                                 fill,
                             },
-                            visual: layer_visual.clone(),
+                            visual: qicut_page_background_visual(
+                                &layer_visual,
+                                box_shadow_effect.as_ref(),
+                            ),
                             animations: layer_animations
                                 .iter()
                                 .filter(|track| {
@@ -2423,7 +2438,10 @@ impl QiCutOpenFilmImporter {
                                 shape: QiCutShape::Rectangle,
                                 fill,
                             },
-                            visual: layer_visual.clone(),
+                            visual: qicut_page_background_visual(
+                                &layer_visual,
+                                box_shadow_effect.as_ref(),
+                            ),
                             animations: layer_animations.clone(),
                             text_animation: None,
                         });
@@ -2721,7 +2739,10 @@ impl QiCutOpenFilmImporter {
                                 shape: QiCutShape::Rectangle,
                                 fill,
                             },
-                            visual: layer_visual.clone(),
+                            visual: qicut_page_background_visual(
+                                &layer_visual,
+                                box_shadow_effect.as_ref(),
+                            ),
                             animations: layer_animations.clone(),
                             text_animation: None,
                         });
@@ -4271,6 +4292,14 @@ fn qicut_page_color_is_transparent(color: &str) -> bool {
         })
 }
 
+fn qicut_page_color_has_opaque_alpha(color: &str) -> bool {
+    match color.strip_prefix('#') {
+        Some(hex) if hex.len() == 4 => matches!(hex.as_bytes().get(3), Some(b'F' | b'f')),
+        Some(hex) if hex.len() == 8 => hex[6..].eq_ignore_ascii_case("FF"),
+        _ => !qicut_page_color_is_transparent(color),
+    }
+}
+
 fn qicut_parse_page_text_gradient(value: &str) -> Option<QiCutTextGradientFill> {
     let body = value.trim();
     let open = body.find('(')?;
@@ -4567,6 +4596,7 @@ struct QiCutOpenFilmPageLayerLayout<'a> {
     viewport_dimensions: (u32, u32),
     text_font_size_px: f64,
     text: Option<&'a str>,
+    current_color: String,
     flex_item_box: Option<(f64, f64, u32, u32)>,
     stage_dimensions: (u32, u32),
 }
@@ -4581,6 +4611,7 @@ fn qicut_parse_page_layer_visual(
         viewport_dimensions,
         text_font_size_px,
         text,
+        current_color,
         flex_item_box,
         stage_dimensions,
     } = layout;
@@ -4873,6 +4904,41 @@ fn qicut_parse_page_layer_visual(
             );
         }
     }
+    let solid_background_fill = qicut_page_css_value(declarations, "background-color")
+        .or_else(|| qicut_page_css_value(declarations, "background"))
+        .and_then(qicut_page_color_to_native)
+        .filter(|fill| qicut_page_color_has_opaque_alpha(fill));
+    let box_shadow_result = qicut_page_css_value(declarations, "box-shadow")
+        .map(|value| {
+            if value.trim().eq_ignore_ascii_case("none") {
+                Ok(None)
+            } else if solid_background_fill.is_none() {
+                Err(
+                    "native box shadows currently require a simple opaque solid background layer"
+                        .to_owned(),
+                )
+            } else if visual.effects.len() >= 64 {
+                Err("the native effect stack is full".to_owned())
+            } else {
+                qicut_openfilm_page_shadow::qicut_parse_page_box_shadow(
+                    value,
+                    text_font_size_px,
+                    viewport_dimensions,
+                    &current_color,
+                )
+            }
+        })
+        .unwrap_or(Ok(None));
+    let box_shadow_error = box_shadow_result.as_ref().err().cloned();
+    let box_shadow_effect = box_shadow_result.ok().flatten();
+    if box_shadow_effect.is_some() {
+        qicut_css_approximation_warning(
+            diagnostics,
+            element,
+            "box-shadow",
+            "one solid outer shadow is represented by the native Gaussian drop-shadow effect; edge softness can differ slightly from CSS rasterization",
+        );
+    }
     if let Some(blend_mode) = qicut_page_css_value(declarations, "mix-blend-mode") {
         visual.blend_mode = qicut_parse_css_blend_mode(blend_mode).ok_or_else(|| {
             "page mix-blend-mode is outside QiCut's supported CSS blend modes".to_owned()
@@ -4974,7 +5040,8 @@ fn qicut_parse_page_layer_visual(
             "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
                 (element.tag == "img" || element.tag == "svg") || parsed_padding.is_err()
             }
-            "margin" | "border" | "box-shadow" | "overflow" | "font" | "background-image" => true,
+            "margin" | "border" | "overflow" | "font" | "background-image" => true,
+            "box-shadow" => box_shadow_error.is_some(),
             "right"
             | "bottom"
             | "left"
@@ -5020,12 +5087,14 @@ fn qicut_parse_page_layer_visual(
             _ => true,
         };
         if unsupported {
-            qicut_css_warning(
-                diagnostics,
-                element,
-                property,
-                "this page layout or text styling is not represented by the native layer model",
-            );
+            let message = if property == "box-shadow" {
+                box_shadow_error
+                    .as_deref()
+                    .unwrap_or("the box shadow is not represented by the native layer model")
+            } else {
+                "this page layout or text styling is not represented by the native layer model"
+            };
+            qicut_css_warning(diagnostics, element, property, message);
         }
     }
     let clip_visual = QiCutClipVisual {
@@ -5049,9 +5118,21 @@ fn qicut_parse_page_layer_visual(
         visual,
         clip_visual,
         text_insets_px,
+        box_shadow_effect,
         static_transform: applied_static_transform,
         transform_reference_dimensions,
     })
+}
+
+fn qicut_page_background_visual(
+    visual: &QiCutLayerVisual,
+    box_shadow_effect: Option<&QiCutEffect>,
+) -> QiCutLayerVisual {
+    let mut background_visual = visual.clone();
+    if let Some(effect) = box_shadow_effect {
+        background_visual.effects.push(effect.clone());
+    }
+    background_visual
 }
 
 fn qicut_parse_css_border_radius(
@@ -12225,6 +12306,7 @@ fn qicut_append_static_page_pseudo_layers(
                 mut visual,
                 mut clip_visual,
                 text_insets_px,
+                box_shadow_effect,
                 static_transform,
                 transform_reference_dimensions,
             } = match qicut_parse_page_layer_visual(
@@ -12234,6 +12316,14 @@ fn qicut_append_static_page_pseudo_layers(
                     viewport_dimensions,
                     text_font_size_px,
                     text: has_text.then_some(generated_content.as_str()),
+                    current_color: qicut_page_inherited_css_value(
+                        node_index,
+                        nodes,
+                        node_styles,
+                        &declarations,
+                        "color",
+                    )
+                    .unwrap_or_else(|| "black".to_owned()),
                     flex_item_box: None,
                     stage_dimensions: viewport_dimensions,
                 },
@@ -12440,7 +12530,7 @@ fn qicut_append_static_page_pseudo_layers(
                         shape: QiCutShape::Rectangle,
                         fill,
                     },
-                    visual: visual.clone(),
+                    visual: qicut_page_background_visual(&visual, box_shadow_effect.as_ref()),
                     animations: animations.clone(),
                     text_animation: None,
                 });
