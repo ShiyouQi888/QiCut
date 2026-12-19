@@ -29,7 +29,8 @@ mod qicut_openfilm_staggered_text;
 #[path = "QiCutOpenFilmTitleLibrary.rs"]
 mod qicut_openfilm_title_library;
 use qicut_openfilm_page_border::{
-    QiCutOpenFilmPageBorder, qicut_page_border_svg, qicut_page_parse_border,
+    QiCutOpenFilmPageBorder, qicut_page_border_svg, qicut_page_has_border_declaration,
+    qicut_page_parse_border,
 };
 use qicut_openfilm_page_box::{qicut_page_containing_dimensions, qicut_page_resolve_box};
 use qicut_openfilm_page_layout::{
@@ -1798,12 +1799,9 @@ impl QiCutOpenFilmImporter {
             let has_background = qicut_page_css_value(declarations, "background-color")
                 .or_else(|| qicut_page_css_value(declarations, "background"))
                 .is_some_and(|value| !value.eq_ignore_ascii_case("transparent"));
-            let has_border = declarations.iter().any(|(property, _)| {
-                matches!(
-                    property.as_str(),
-                    "border" | "border-width" | "border-style" | "border-color"
-                ) || (property.starts_with("border-") && property != "border-radius")
-            });
+            let has_border = declarations
+                .iter()
+                .any(|(property, _)| qicut_page_has_border_declaration(property));
             let is_image = element.tag == "img";
             let is_svg = element.tag == "svg";
             if !has_text && !has_background && !has_border && !is_image && !is_svg {
@@ -4785,7 +4783,7 @@ fn qicut_parse_page_layer_visual(
             diagnostics,
             element,
             "border",
-            "the uniform edge is a native SVG overlay inside the resolved layer box; CSS content-box and flex-item border sizing can differ",
+            "edges use native SVG strokes inside the resolved layer box; CSS content-box and flex-item border sizing or unequal-width corner joins can differ",
         );
     }
     let position = qicut_page_css_value(declarations, "position");
@@ -5040,18 +5038,20 @@ fn qicut_parse_page_layer_visual(
             Err(message) => qicut_css_warning(diagnostics, element, "clip-path", &message),
         }
     }
-    if let Some(value) = qicut_page_css_value(declarations, "border-radius") {
-        match qicut_parse_css_border_radius(value, (width_px, height_px), viewport_dimensions) {
-            Ok(Some(radius_mask)) => {
-                qicut_merge_css_border_radius(
-                    &mut visual.border_radius_percent,
-                    radius_mask,
-                    (width_px, height_px),
-                );
-            }
-            Ok(None) => {}
-            Err(message) => qicut_css_warning(diagnostics, element, "border-radius", &message),
+    match qicut_page_css_border_radius_mask(
+        declarations,
+        (width_px, height_px),
+        viewport_dimensions,
+    ) {
+        Ok(Some(radius_mask)) => {
+            qicut_merge_css_border_radius(
+                &mut visual.border_radius_percent,
+                radius_mask,
+                (width_px, height_px),
+            );
         }
+        Ok(None) => {}
+        Err(message) => qicut_css_warning(diagnostics, element, "border-radius", &message),
     }
     if let Some(value) = qicut_page_css_value(declarations, "filter") {
         visual.effects = qicut_parse_css_filter_effects(
@@ -5327,6 +5327,94 @@ fn qicut_page_background_visual(
         background_visual.effects.push(effect.clone());
     }
     background_visual
+}
+
+fn qicut_page_css_border_radius_mask(
+    declarations: &[(String, String)],
+    box_dimensions: (u32, u32),
+    viewport_dimensions: (u32, u32),
+) -> Result<Option<QiCutMask>, String> {
+    let mut radii = QiCutCornerRadii::default();
+    let mut saw_radius = false;
+    for (property, value) in declarations {
+        match property.as_str() {
+            "border-radius" => {
+                let parsed =
+                    qicut_parse_css_border_radius(value, box_dimensions, viewport_dimensions)?;
+                radii = parsed.map_or_else(QiCutCornerRadii::default, |mask| {
+                    qicut_mask_corner_radii_in_box(&mask, box_dimensions)
+                });
+                saw_radius = true;
+            }
+            "border-top-left-radius" => {
+                radii.top_left = qicut_parse_css_border_corner_radius(
+                    value,
+                    box_dimensions,
+                    viewport_dimensions,
+                )?;
+                saw_radius = true;
+            }
+            "border-top-right-radius" => {
+                radii.top_right = qicut_parse_css_border_corner_radius(
+                    value,
+                    box_dimensions,
+                    viewport_dimensions,
+                )?;
+                saw_radius = true;
+            }
+            "border-bottom-right-radius" => {
+                radii.bottom_right = qicut_parse_css_border_corner_radius(
+                    value,
+                    box_dimensions,
+                    viewport_dimensions,
+                )?;
+                saw_radius = true;
+            }
+            "border-bottom-left-radius" => {
+                radii.bottom_left = qicut_parse_css_border_corner_radius(
+                    value,
+                    box_dimensions,
+                    viewport_dimensions,
+                )?;
+                saw_radius = true;
+            }
+            _ => {}
+        }
+    }
+    if !saw_radius {
+        return Ok(None);
+    }
+    Ok(Some(QiCutMask {
+        shape: QiCutMaskShape::Rect,
+        x_percent: 50.0,
+        y_percent: 50.0,
+        width_percent: 100.0,
+        height_percent: 100.0,
+        corner_radii_percent: Some(qicut_normalize_css_corner_radii(radii, box_dimensions)),
+        ..QiCutMask::default()
+    }))
+}
+
+fn qicut_parse_css_border_corner_radius(
+    value: &str,
+    box_dimensions: (u32, u32),
+    viewport_dimensions: (u32, u32),
+) -> Result<QiCutCornerRadius, String> {
+    let tokens = qicut_css_whitespace_tokens(value);
+    if !(1..=2).contains(&tokens.len()) {
+        return Err("a corner radius requires one or two CSS lengths".to_owned());
+    }
+    let x_px =
+        qicut_parse_css_border_radius_component(tokens[0], box_dimensions.0, viewport_dimensions)?;
+    let y_px = qicut_parse_css_border_radius_component(
+        tokens.get(1).copied().unwrap_or(tokens[0]),
+        box_dimensions.1,
+        viewport_dimensions,
+    )?;
+    Ok(QiCutCornerRadius {
+        x_percent: (x_px / f64::from(box_dimensions.0.max(1)) * 100.0).min(100.0),
+        y_percent: (y_px / f64::from(box_dimensions.1.max(1)) * 100.0).min(100.0),
+    })
 }
 
 fn qicut_parse_css_border_radius(
@@ -12740,12 +12828,9 @@ fn qicut_append_static_page_pseudo_layers(
                 );
             }
             let has_text = !generated_content.is_empty();
-            let has_border = declarations.iter().any(|(property, _)| {
-                matches!(
-                    property.as_str(),
-                    "border" | "border-width" | "border-style" | "border-color"
-                ) || (property.starts_with("border-") && property != "border-radius")
-            });
+            let has_border = declarations
+                .iter()
+                .any(|(property, _)| qicut_page_has_border_declaration(property));
             if !has_text && background_fill.is_none() && !has_border {
                 continue;
             }

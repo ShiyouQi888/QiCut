@@ -4,8 +4,13 @@ use super::qicut_openfilm_page_box::qicut_page_css_length;
 use super::{qicut_page_color_to_native, qicut_page_css_space_tokens};
 use qicut_project::QiCutCornerRadii;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct QiCutOpenFilmPageBorder {
+    pub sides: [QiCutOpenFilmPageBorderSide; 4],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct QiCutOpenFilmPageBorderSide {
     pub width_px: f64,
     pub color: String,
     pub style: QiCutOpenFilmPageBorderStyle,
@@ -20,71 +25,110 @@ pub(super) enum QiCutOpenFilmPageBorderStyle {
     Double,
 }
 
-#[derive(Clone)]
-struct QiCutOpenFilmPageBorderState {
-    width_px: f64,
-    color: String,
-    style: QiCutOpenFilmPageBorderStyle,
-}
-
 pub(super) fn qicut_page_parse_border(
     declarations: &[(String, String)],
     font_size_px: f64,
     viewport_dimensions: (u32, u32),
     current_color: &str,
 ) -> Result<Option<QiCutOpenFilmPageBorder>, String> {
-    let mut state = QiCutOpenFilmPageBorderState {
+    let initial_side = QiCutOpenFilmPageBorderSide {
         width_px: 3.0,
         color: qicut_page_color_to_native(current_color)
             .ok_or_else(|| "border currentColor could not be resolved".to_owned())?,
         style: QiCutOpenFilmPageBorderStyle::None,
     };
+    let mut sides = std::array::from_fn(|_| initial_side.clone());
     let mut saw_border_declaration = false;
 
     for (property, value) in declarations {
-        match property.to_ascii_lowercase().as_str() {
+        let property = property.to_ascii_lowercase();
+        match property.as_str() {
             "border" => {
                 saw_border_declaration = true;
-                state = qicut_page_parse_border_shorthand(
+                let border = qicut_page_parse_border_shorthand(
+                    value,
+                    font_size_px,
+                    viewport_dimensions,
+                    current_color,
+                )?;
+                sides = std::array::from_fn(|_| border.clone());
+            }
+            "border-width" => {
+                saw_border_declaration = true;
+                for (side, width) in sides.iter_mut().zip(qicut_page_parse_border_widths(
+                    value,
+                    font_size_px,
+                    viewport_dimensions,
+                )?) {
+                    side.width_px = width;
+                }
+            }
+            "border-style" => {
+                saw_border_declaration = true;
+                for (side, style) in sides.iter_mut().zip(qicut_page_parse_border_styles(value)?) {
+                    side.style = style;
+                }
+            }
+            "border-color" => {
+                saw_border_declaration = true;
+                for (side, color) in sides
+                    .iter_mut()
+                    .zip(qicut_page_parse_border_colors(value, current_color)?)
+                {
+                    side.color = color;
+                }
+            }
+            "border-top" | "border-right" | "border-bottom" | "border-left" => {
+                saw_border_declaration = true;
+                let index = qicut_page_border_side_index(&property).expect("known side property");
+                sides[index] = qicut_page_parse_border_shorthand(
                     value,
                     font_size_px,
                     viewport_dimensions,
                     current_color,
                 )?;
             }
-            "border-width" => {
+            "border-top-width"
+            | "border-right-width"
+            | "border-bottom-width"
+            | "border-left-width" => {
                 saw_border_declaration = true;
-                state.width_px =
-                    qicut_page_parse_border_width(value, font_size_px, viewport_dimensions)?;
+                let index = qicut_page_border_side_index(&property).expect("known side property");
+                sides[index].width_px =
+                    qicut_page_parse_single_border_width(value, font_size_px, viewport_dimensions)?;
             }
-            "border-style" => {
+            "border-top-style"
+            | "border-right-style"
+            | "border-bottom-style"
+            | "border-left-style" => {
                 saw_border_declaration = true;
-                state.style = qicut_page_parse_border_style(value)?;
+                let index = qicut_page_border_side_index(&property).expect("known side property");
+                sides[index].style = qicut_page_parse_single_border_style(value)?;
             }
-            "border-color" => {
+            "border-top-color"
+            | "border-right-color"
+            | "border-bottom-color"
+            | "border-left-color" => {
                 saw_border_declaration = true;
-                state.color = qicut_page_parse_border_color(value, current_color)?;
+                let index = qicut_page_border_side_index(&property).expect("known side property");
+                sides[index].color = qicut_page_parse_single_border_color(value, current_color)?;
             }
-            property if property.starts_with("border-") && property != "border-radius" => {
-                return Err(format!(
-                    "per-edge and border-image declarations are outside the uniform border subset ({property})"
-                ));
+            "border-radius"
+            | "border-top-left-radius"
+            | "border-top-right-radius"
+            | "border-bottom-right-radius"
+            | "border-bottom-left-radius" => {}
+            property if property.starts_with("border-") => {
+                return Err(format!("unsupported border declaration ({property})"));
             }
             _ => {}
         }
     }
 
-    if !saw_border_declaration
-        || state.width_px <= 0.0
-        || state.style == QiCutOpenFilmPageBorderStyle::None
-    {
+    if !saw_border_declaration || !sides.iter().any(qicut_page_border_side_is_visible) {
         return Ok(None);
     }
-    Ok(Some(QiCutOpenFilmPageBorder {
-        width_px: state.width_px,
-        color: state.color,
-        style: state.style,
-    }))
+    Ok(Some(QiCutOpenFilmPageBorder { sides }))
 }
 
 fn qicut_page_parse_border_shorthand(
@@ -92,8 +136,8 @@ fn qicut_page_parse_border_shorthand(
     font_size_px: f64,
     viewport_dimensions: (u32, u32),
     current_color: &str,
-) -> Result<QiCutOpenFilmPageBorderState, String> {
-    let mut state = QiCutOpenFilmPageBorderState {
+) -> Result<QiCutOpenFilmPageBorderSide, String> {
+    let mut state = QiCutOpenFilmPageBorderSide {
         width_px: 3.0,
         color: qicut_page_color_to_native(current_color)
             .ok_or_else(|| "border currentColor could not be resolved".to_owned())?,
@@ -125,7 +169,7 @@ fn qicut_page_parse_border_shorthand(
             state.style = style;
             has_style = true;
         } else if !has_color {
-            state.color = qicut_page_parse_border_color(token, current_color)?;
+            state.color = qicut_page_parse_single_border_color(token, current_color)?;
             has_color = true;
         } else {
             return Err(
@@ -136,18 +180,60 @@ fn qicut_page_parse_border_shorthand(
     Ok(state)
 }
 
-fn qicut_page_parse_border_width(
+fn qicut_page_parse_border_widths(
+    value: &str,
+    font_size_px: f64,
+    viewport_dimensions: (u32, u32),
+) -> Result<[f64; 4], String> {
+    let tokens = qicut_page_css_space_tokens(value);
+    qicut_page_expand_border_quad(&tokens, "border-width", |token| {
+        qicut_page_parse_border_width_token(token, font_size_px, viewport_dimensions)?.ok_or_else(
+            || "border-width must be a nonnegative CSS length or thin, medium, or thick".to_owned(),
+        )
+    })
+}
+
+fn qicut_page_parse_single_border_width(
     value: &str,
     font_size_px: f64,
     viewport_dimensions: (u32, u32),
 ) -> Result<f64, String> {
-    let tokens = qicut_page_css_space_tokens(value);
-    let [token] = tokens.as_slice() else {
-        return Err("border-width supports one uniform edge width".to_owned());
-    };
-    qicut_page_parse_border_width_token(token, font_size_px, viewport_dimensions)?.ok_or_else(
-        || "border-width must be a nonnegative CSS length or thin, medium, or thick".to_owned(),
+    qicut_page_parse_border_width_token(value, font_size_px, viewport_dimensions)?.ok_or_else(
+        || "border width must be a nonnegative CSS length or thin, medium, or thick".to_owned(),
     )
+}
+
+fn qicut_page_expand_border_quad<T: Clone>(
+    tokens: &[&str],
+    property: &str,
+    mut parse: impl FnMut(&str) -> Result<T, String>,
+) -> Result<[T; 4], String> {
+    if !(1..=4).contains(&tokens.len()) {
+        return Err(format!("{property} requires one to four values"));
+    }
+    let values = tokens
+        .iter()
+        .map(|token| parse(token))
+        .collect::<Result<Vec<_>, _>>()?;
+    match values.as_slice() {
+        [all] => Ok(std::array::from_fn(|_| all.clone())),
+        [vertical, horizontal] => Ok([
+            vertical.clone(),
+            horizontal.clone(),
+            vertical.clone(),
+            horizontal.clone(),
+        ]),
+        [top, horizontal, bottom] => Ok([
+            top.clone(),
+            horizontal.clone(),
+            bottom.clone(),
+            horizontal.clone(),
+        ]),
+        [top, right, bottom, left] => {
+            Ok([top.clone(), right.clone(), bottom.clone(), left.clone()])
+        }
+        _ => unreachable!("border quad length was checked"),
+    }
 }
 
 fn qicut_page_parse_border_width_token(
@@ -194,12 +280,21 @@ fn qicut_page_parse_border_width_token(
     Ok(Some(width_px))
 }
 
-fn qicut_page_parse_border_style(value: &str) -> Result<QiCutOpenFilmPageBorderStyle, String> {
+fn qicut_page_parse_border_styles(
+    value: &str,
+) -> Result<[QiCutOpenFilmPageBorderStyle; 4], String> {
     let tokens = qicut_page_css_space_tokens(value);
-    let [token] = tokens.as_slice() else {
-        return Err("border-style supports one uniform edge style".to_owned());
-    };
-    qicut_page_border_style(token).ok_or_else(|| {
+    qicut_page_expand_border_quad(
+        &tokens,
+        "border-style",
+        qicut_page_parse_single_border_style,
+    )
+}
+
+fn qicut_page_parse_single_border_style(
+    value: &str,
+) -> Result<QiCutOpenFilmPageBorderStyle, String> {
+    qicut_page_border_style(value).ok_or_else(|| {
         "border-style supports solid, dashed, dotted, double, none, or hidden".to_owned()
     })
 }
@@ -220,11 +315,17 @@ fn qicut_page_border_style(value: &str) -> Option<QiCutOpenFilmPageBorderStyle> 
     }
 }
 
-fn qicut_page_parse_border_color(value: &str, current_color: &str) -> Result<String, String> {
+fn qicut_page_parse_border_colors(value: &str, current_color: &str) -> Result<[String; 4], String> {
     let tokens = qicut_page_css_space_tokens(value);
-    let [token] = tokens.as_slice() else {
-        return Err("border-color supports one uniform edge color".to_owned());
-    };
+    qicut_page_expand_border_quad(&tokens, "border-color", |token| {
+        qicut_page_parse_single_border_color(token, current_color)
+    })
+}
+
+fn qicut_page_parse_single_border_color(
+    token: &str,
+    current_color: &str,
+) -> Result<String, String> {
     let color = if token.eq_ignore_ascii_case("currentcolor") {
         current_color
     } else {
@@ -234,11 +335,182 @@ fn qicut_page_parse_border_color(value: &str, current_color: &str) -> Result<Str
         .ok_or_else(|| "border color must be a supported CSS color".to_owned())
 }
 
+fn qicut_page_border_side_index(property: &str) -> Option<usize> {
+    match property.strip_prefix("border-")?.split('-').next()? {
+        "top" => Some(0),
+        "right" => Some(1),
+        "bottom" => Some(2),
+        "left" => Some(3),
+        _ => None,
+    }
+}
+
+fn qicut_page_border_side_is_visible(side: &QiCutOpenFilmPageBorderSide) -> bool {
+    side.width_px > 0.0 && side.style != QiCutOpenFilmPageBorderStyle::None
+}
+
+pub(super) fn qicut_page_has_border_declaration(property: &str) -> bool {
+    property == "border"
+        || (property.starts_with("border-")
+            && !matches!(
+                property,
+                "border-radius"
+                    | "border-top-left-radius"
+                    | "border-top-right-radius"
+                    | "border-bottom-right-radius"
+                    | "border-bottom-left-radius"
+            ))
+}
+
 pub(super) fn qicut_page_border_svg(
     width_px: u32,
     height_px: u32,
     radii: Option<QiCutCornerRadii>,
     border: &QiCutOpenFilmPageBorder,
+) -> Result<String, String> {
+    let first = &border.sides[0];
+    if border.sides.iter().all(|side| side == first) {
+        return qicut_page_uniform_border_svg(width_px, height_px, radii, first);
+    }
+
+    let width = f64::from(width_px);
+    let height = f64::from(height_px);
+    let effective_widths: [f64; 4] = std::array::from_fn(|index| {
+        let side = &border.sides[index];
+        if qicut_page_border_side_is_visible(side) {
+            side.width_px
+        } else {
+            0.0
+        }
+    });
+    for (index, _) in border.sides.iter().enumerate() {
+        if !effective_widths[index].is_finite() || !(0.0..=512.0).contains(&effective_widths[index])
+        {
+            return Err("border width must resolve to 0 through 512 px".to_owned());
+        }
+        let max_width = if index % 2 == 0 { height } else { width };
+        if effective_widths[index] >= max_width {
+            return Err("border width must be smaller than the resolved layer edge".to_owned());
+        }
+    }
+    if effective_widths[1] + effective_widths[3] >= width
+        || effective_widths[0] + effective_widths[2] >= height
+    {
+        return Err("opposing border widths cannot consume the resolved layer box".to_owned());
+    }
+
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" width=\"{width_px}\" height=\"{height_px}\" viewBox=\"0 0 {width_px} {height_px}\">"
+    );
+    for (index, side) in border.sides.iter().enumerate() {
+        if !qicut_page_border_side_is_visible(side) {
+            continue;
+        }
+        match side.style {
+            QiCutOpenFilmPageBorderStyle::None => {}
+            QiCutOpenFilmPageBorderStyle::Solid => qicut_page_append_border_path(
+                &mut svg,
+                &qicut_page_border_edge_path(width, height, &effective_widths, index, 0.5),
+                side.width_px,
+                &side.color,
+                None,
+                false,
+            ),
+            QiCutOpenFilmPageBorderStyle::Dashed => qicut_page_append_border_path(
+                &mut svg,
+                &qicut_page_border_edge_path(width, height, &effective_widths, index, 0.5),
+                side.width_px,
+                &side.color,
+                Some((side.width_px * 3.0, side.width_px * 2.0)),
+                false,
+            ),
+            QiCutOpenFilmPageBorderStyle::Dotted => qicut_page_append_border_path(
+                &mut svg,
+                &qicut_page_border_edge_path(width, height, &effective_widths, index, 0.5),
+                side.width_px,
+                &side.color,
+                Some((0.0, side.width_px * 2.0)),
+                true,
+            ),
+            QiCutOpenFilmPageBorderStyle::Double => {
+                let line_width = side.width_px / 3.0;
+                for rail in [1.0 / 6.0, 5.0 / 6.0] {
+                    qicut_page_append_border_path(
+                        &mut svg,
+                        &qicut_page_border_edge_path(width, height, &effective_widths, index, rail),
+                        line_width,
+                        &side.color,
+                        None,
+                        false,
+                    );
+                }
+            }
+        }
+    }
+    svg.push_str("</svg>");
+    Ok(svg)
+}
+
+fn qicut_page_border_edge_path(
+    width: f64,
+    height: f64,
+    effective_widths: &[f64],
+    index: usize,
+    rail: f64,
+) -> String {
+    let top_width = effective_widths[0];
+    let right_width = effective_widths[1];
+    let bottom_width = effective_widths[2];
+    let left_width = effective_widths[3];
+    let (x1, y1, x2, y2) = match index {
+        0 => (
+            left_width / 2.0,
+            top_width * rail,
+            width - right_width / 2.0,
+            top_width * rail,
+        ),
+        1 => (
+            width - right_width * rail,
+            top_width / 2.0,
+            width - right_width * rail,
+            height - bottom_width / 2.0,
+        ),
+        2 => (
+            width - right_width / 2.0,
+            height - bottom_width * rail,
+            left_width / 2.0,
+            height - bottom_width * rail,
+        ),
+        3 => (
+            left_width * rail,
+            height - bottom_width / 2.0,
+            left_width * rail,
+            top_width / 2.0,
+        ),
+        _ => unreachable!("border side index is in the four-side range"),
+    };
+    if index.is_multiple_of(2) {
+        format!(
+            "M {} {} H {}",
+            qicut_page_border_number(x1),
+            qicut_page_border_number(y1),
+            qicut_page_border_number(x2),
+        )
+    } else {
+        format!(
+            "M {} {} V {}",
+            qicut_page_border_number(x1),
+            qicut_page_border_number(y1),
+            qicut_page_border_number(y2),
+        )
+    }
+}
+
+fn qicut_page_uniform_border_svg(
+    width_px: u32,
+    height_px: u32,
+    radii: Option<QiCutCornerRadii>,
+    border: &QiCutOpenFilmPageBorderSide,
 ) -> Result<String, String> {
     let width = f64::from(width_px);
     let height = f64::from(height_px);
