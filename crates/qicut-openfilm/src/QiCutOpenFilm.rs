@@ -7494,6 +7494,8 @@ fn qicut_parse_css_keyframes(
                         | "mask-repeat"
                         | "mask-origin"
                         | "mask-clip"
+                        | "background-position"
+                        | "background-size"
                         | "clip-path"
                         | "--fx-ax"
                         | "--fx-ay"
@@ -8087,6 +8089,62 @@ fn qicut_parse_css_keyframe_values(
                     1,
                     format!(
                         "@keyframes {animation_name} has an invalid SVG stroke-dashoffset value; use one finite unitless or px length."
+                    ),
+                );
+            }
+        }
+    }
+    for (css_property, property) in [
+        (
+            "background-position",
+            QiCutAnimatedProperty::TextGradientPosition,
+        ),
+        ("background-size", QiCutAnimatedProperty::TextGradientSize),
+    ] {
+        if !keyframe_declarations
+            .iter()
+            .any(|(name, _)| name == css_property)
+        {
+            continue;
+        }
+        let Some(value) = declaration(css_property) else {
+            continue;
+        };
+        let parsed = if property == QiCutAnimatedProperty::TextGradientPosition {
+            qicut_page_parse_background_position(value)
+                .map(|(x, y)| QiCutValue::Vector2 { x, y })
+                .ok_or_else(|| {
+                    "background-position supports one or two percentages, zero values, or standard position keywords".to_owned()
+                })
+        } else {
+            let tokens = qicut_page_css_space_tokens(value);
+            if !(1..=2).contains(&tokens.len()) {
+                Err("background-size supports one or two percentage or auto dimensions".to_owned())
+            } else {
+                qicut_page_parse_background_size_component(tokens[0])
+                    .ok_or_else(|| {
+                        "background-size width must be auto or a percentage from 0.01% to 10000%".to_owned()
+                    })
+                    .and_then(|x| {
+                        let y = tokens.get(1).map_or(Some(100.0), |component| {
+                            qicut_page_parse_background_size_component(component)
+                        });
+                        y.map(|y| QiCutValue::Vector2 { x, y }).ok_or_else(|| {
+                            "background-size height must be auto or a percentage from 0.01% to 10000%".to_owned()
+                        })
+                    })
+            }
+        };
+        match parsed {
+            Ok(value) => values.push((property, false, value)),
+            Err(message) => {
+                invalid.push(property);
+                qicut_push_diagnostic(
+                    diagnostics,
+                    "invalid_css_keyframe_value",
+                    1,
+                    format!(
+                        "@keyframes {animation_name} has an invalid {css_property} value: {message}."
                     ),
                 );
             }
@@ -9824,6 +9882,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
             false,
             context.base_visual,
             context.base_dimensions,
+            declarations,
         );
         let mut resolved_frames = Vec::with_capacity(css_track.frames.len().saturating_add(2));
         for frame in &css_track.frames {
@@ -9988,6 +10047,18 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 continue;
             }
         }
+        if matches!(
+            css_track.property,
+            QiCutAnimatedProperty::TextGradientPosition | QiCutAnimatedProperty::TextGradientSize
+        ) && !qicut_page_text_gradient_is_supported(declarations)
+        {
+            qicut_css_animation_warning(
+                element,
+                diagnostics,
+                "animated background geometry is imported only for a supported background-clip:text gradient",
+            );
+            continue;
+        }
         let baseline = if is_clip_path_track {
             context
                 .clip_path_base_geometry
@@ -10014,6 +10085,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                         css_track.relative_to_base,
                         context.base_visual,
                         context.base_dimensions,
+                        declarations,
                     )
                 })
         } else {
@@ -10022,6 +10094,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 css_track.relative_to_base,
                 context.base_visual,
                 context.base_dimensions,
+                declarations,
             )
         };
         let stroke_dash_length = css_track.source_is_stroke_dashoffset.then(|| {
@@ -11266,6 +11339,7 @@ fn qicut_css_visual_animation_baseline(
     relative_to_base: bool,
     visual: &QiCutClipVisual,
     base_dimensions: (u32, u32),
+    declarations: &[(String, String)],
 ) -> QiCutValue {
     match property {
         QiCutAnimatedProperty::Position if relative_to_base => {
@@ -11317,6 +11391,31 @@ fn qicut_css_visual_animation_baseline(
             QiCutValue::Vector2 {
                 x: mask.width_percent,
                 y: mask.height_percent,
+            }
+        }
+        QiCutAnimatedProperty::TextGradientPosition => {
+            let (x, y) = qicut_page_css_value(declarations, "background-position")
+                .and_then(qicut_page_parse_background_position)
+                .unwrap_or((0.0, 0.0));
+            QiCutValue::Vector2 { x, y }
+        }
+        QiCutAnimatedProperty::TextGradientSize => {
+            let size = qicut_page_css_value(declarations, "background-size")
+                .and_then(|value| {
+                    let tokens = qicut_page_css_space_tokens(value);
+                    if !(1..=2).contains(&tokens.len()) {
+                        return None;
+                    }
+                    let width = qicut_page_parse_background_size_component(tokens[0])?;
+                    let height = tokens.get(1).map_or(Some(100.0), |component| {
+                        qicut_page_parse_background_size_component(component)
+                    })?;
+                    Some((width, height))
+                })
+                .unwrap_or((100.0, 100.0));
+            QiCutValue::Vector2 {
+                x: size.0,
+                y: size.1,
             }
         }
         QiCutAnimatedProperty::MaskRotationDeg => QiCutValue::Scalar {

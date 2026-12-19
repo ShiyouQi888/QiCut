@@ -7842,6 +7842,17 @@ fn qicut_text_draw_font_options(
     }
 }
 
+fn qicut_text_gradient_animation_expression(
+    animations: &[QiCutAnimationTrack],
+    property: QiCutAnimatedProperty,
+    component: QiCutAnimationComponent,
+) -> Option<String> {
+    animations
+        .iter()
+        .find(|animation| animation.property == property)
+        .and_then(|animation| qicut_animation_expression(animation, "T", component))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn qicut_text_layer_filter(
     layer: &QiCutLayer,
@@ -7887,6 +7898,26 @@ fn qicut_text_layer_filter(
         .animations
         .iter()
         .find(|animation| animation.property == QiCutAnimatedProperty::Text);
+    let gradient_position_x = qicut_text_gradient_animation_expression(
+        &layer.animations,
+        QiCutAnimatedProperty::TextGradientPosition,
+        QiCutAnimationComponent::X,
+    );
+    let gradient_position_y = qicut_text_gradient_animation_expression(
+        &layer.animations,
+        QiCutAnimatedProperty::TextGradientPosition,
+        QiCutAnimationComponent::Y,
+    );
+    let gradient_size_width = qicut_text_gradient_animation_expression(
+        &layer.animations,
+        QiCutAnimatedProperty::TextGradientSize,
+        QiCutAnimationComponent::X,
+    );
+    let gradient_size_height = qicut_text_gradient_animation_expression(
+        &layer.animations,
+        QiCutAnimatedProperty::TextGradientSize,
+        QiCutAnimationComponent::Y,
+    );
     let font_selector = qicut_text_font_selector(font_family, *font_weight, *font_style);
     let font_options =
         qicut_text_draw_font_options(&font_selector, font_file, workspace, text_files)?;
@@ -7906,6 +7937,10 @@ fn qicut_text_layer_filter(
             text_outline_color: text_outline_color.as_deref().unwrap_or(color),
             text_shadows,
             text_gradient_fill: text_gradient_fill.as_deref(),
+            gradient_position_x_percent: gradient_position_x.as_deref(),
+            gradient_position_y_percent: gradient_position_y.as_deref(),
+            gradient_size_width_percent: gradient_size_width.as_deref(),
+            gradient_size_height_percent: gradient_size_height.as_deref(),
             font_weight: *font_weight,
             font_style: *font_style,
             color: text_fill_color.as_deref().unwrap_or(color),
@@ -8145,6 +8180,10 @@ fn qicut_text_layer_filter(
                         source_size: (width, height),
                         gradient_size: (width, height),
                         gradient_origin: (0.0, 0.0),
+                        position_x_percent: gradient_position_x.as_deref(),
+                        position_y_percent: gradient_position_y.as_deref(),
+                        size_width_percent: gradient_size_width.as_deref(),
+                        size_height_percent: gradient_size_height.as_deref(),
                         duration_us,
                         frame_rate,
                     },
@@ -8353,6 +8392,10 @@ struct QiCutTextAnimationRenderContext<'a> {
     text_outline_color: &'a str,
     text_shadows: &'a [QiCutTextShadow],
     text_gradient_fill: Option<&'a QiCutTextGradientFill>,
+    gradient_position_x_percent: Option<&'a str>,
+    gradient_position_y_percent: Option<&'a str>,
+    gradient_size_width_percent: Option<&'a str>,
+    gradient_size_height_percent: Option<&'a str>,
     font_weight: f64,
     font_style: QiCutFontStyle,
     color: &'a str,
@@ -8419,6 +8462,10 @@ fn qicut_text_split_animation_filter(
                 text_outline_color: context.text_outline_color,
                 text_shadows: context.text_shadows,
                 text_gradient_fill: context.text_gradient_fill,
+                gradient_position_x_percent: context.gradient_position_x_percent,
+                gradient_position_y_percent: context.gradient_position_y_percent,
+                gradient_size_width_percent: context.gradient_size_width_percent,
+                gradient_size_height_percent: context.gradient_size_height_percent,
                 font_weight: context.font_weight,
                 font_style: context.font_style,
                 color: context.color,
@@ -8478,6 +8525,10 @@ fn qicut_text_split_animation_segment_filter(
         text_outline_color,
         text_shadows,
         text_gradient_fill,
+        gradient_position_x_percent,
+        gradient_position_y_percent,
+        gradient_size_width_percent,
+        gradient_size_height_percent,
         font_weight,
         font_style,
         color,
@@ -8668,6 +8719,10 @@ fn qicut_text_split_animation_segment_filter(
                             source_size: size,
                             gradient_size: size,
                             gradient_origin: (0.0, 0.0),
+                            position_x_percent: gradient_position_x_percent,
+                            position_y_percent: gradient_position_y_percent,
+                            size_width_percent: gradient_size_width_percent,
+                            size_height_percent: gradient_size_height_percent,
                             duration_us,
                             frame_rate,
                         },
@@ -8703,6 +8758,10 @@ fn qicut_text_split_animation_segment_filter(
                         source_size: size,
                         gradient_size: size,
                         gradient_origin: (0.0, 0.0),
+                        position_x_percent: gradient_position_x_percent,
+                        position_y_percent: gradient_position_y_percent,
+                        size_width_percent: gradient_size_width_percent,
+                        size_height_percent: gradient_size_height_percent,
                         duration_us,
                         frame_rate,
                     },
@@ -8803,6 +8862,10 @@ fn qicut_text_split_animation_segment_filter(
                         part.x_px - f64::from(padding_px),
                         part.y_px - f64::from(padding_px),
                     ),
+                    position_x_percent: gradient_position_x_percent,
+                    position_y_percent: gradient_position_y_percent,
+                    size_width_percent: gradient_size_width_percent,
+                    size_height_percent: gradient_size_height_percent,
                     duration_us,
                     frame_rate,
                 },

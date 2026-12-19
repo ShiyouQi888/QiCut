@@ -3866,6 +3866,13 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
         let value = qicut_wide(label);
         unsafe { SendMessageW(combo, CB_ADDSTRING, 0, value.as_ptr() as LPARAM) };
     }
+    for label in [
+        "Text gradient position (%, x,y)",
+        "Text gradient size (%, x,y)",
+    ] {
+        let value = qicut_wide(label);
+        unsafe { SendMessageW(combo, CB_ADDSTRING, 0, value.as_ptr() as LPARAM) };
+    }
     unsafe { SendMessageW(combo, CB_SETCURSEL, 0, 0) };
 
     let easing_combo = unsafe {
@@ -6434,6 +6441,8 @@ unsafe fn qicut_selected_keyframe_property(hwnd: HWND) -> qicut_project::QiCutAn
             pigment: qicut_project::QiCutFaceRetouchPigment::ALL
                 [usize::try_from(index - 66).unwrap_or_default()],
         },
+        69 => qicut_project::QiCutAnimatedProperty::TextGradientPosition,
+        70 => qicut_project::QiCutAnimatedProperty::TextGradientSize,
         _ => qicut_project::QiCutAnimatedProperty::Position,
     }
 }
@@ -6483,6 +6492,8 @@ unsafe fn qicut_set_keyframe_property(hwnd: HWND, property: qicut_project::QiCut
                 .position(|candidate| candidate == pigment)
                 .unwrap_or_default()
         }
+        qicut_project::QiCutAnimatedProperty::TextGradientPosition => 69,
+        qicut_project::QiCutAnimatedProperty::TextGradientSize => 70,
         qicut_project::QiCutAnimatedProperty::CustomMaskCss => 24,
         qicut_project::QiCutAnimatedProperty::Text => return,
     };

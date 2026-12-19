@@ -19560,6 +19560,8 @@ pub(super) fn qicut_selected_clip_animation_value(
                     y: mask.height_percent,
                 })
             }
+            QiCutAnimatedProperty::TextGradientPosition
+            | QiCutAnimatedProperty::TextGradientSize => None,
             QiCutAnimatedProperty::MaskRotationDeg => Some(QiCutValue::Scalar {
                 value: clip.visual.mask.unwrap_or_default().rotation_deg,
             }),
@@ -19726,6 +19728,9 @@ pub(super) fn qicut_selected_clip_static_transform_value(
                 "{:.3}, {:.3}",
                 mask.width_percent, mask.height_percent
             ))
+        }
+        QiCutAnimatedProperty::TextGradientPosition | QiCutAnimatedProperty::TextGradientSize => {
+            None
         }
         QiCutAnimatedProperty::MaskRotationDeg => {
             Some(format!("{:.3}", clip.visual.mask?.rotation_deg))
@@ -20703,7 +20708,9 @@ fn qicut_parse_clip_keyframe_value(
         | QiCutAnimatedProperty::Scale
         | QiCutAnimatedProperty::Anchor
         | QiCutAnimatedProperty::MaskPosition
-        | QiCutAnimatedProperty::MaskSize => {
+        | QiCutAnimatedProperty::MaskSize
+        | QiCutAnimatedProperty::TextGradientPosition
+        | QiCutAnimatedProperty::TextGradientSize => {
             let mut parts = value_text.split(',');
             let x = parse_number(parts.next().unwrap_or_default())?;
             let y = parse_number(parts.next().unwrap_or_default())?;
@@ -20728,6 +20735,19 @@ fn qicut_parse_clip_keyframe_value(
                 if !(0.5..=1000.0).contains(&x) || !(0.5..=1000.0).contains(&y) {
                     return Err(
                         "Mask size keyframes must be between 0.5 and 1000 percent".to_owned()
+                    );
+                }
+            } else if property == QiCutAnimatedProperty::TextGradientPosition {
+                if !(-10_000.0..=10_000.0).contains(&x) || !(-10_000.0..=10_000.0).contains(&y) {
+                    return Err(
+                        "Text gradient position must be between -10000 and 10000 percent"
+                            .to_owned(),
+                    );
+                }
+            } else if property == QiCutAnimatedProperty::TextGradientSize {
+                if !(0.01..=10_000.0).contains(&x) || !(0.01..=10_000.0).contains(&y) {
+                    return Err(
+                        "Text gradient size must be between 0.01 and 10000 percent".to_owned()
                     );
                 }
             } else if !(0.01..=32.0).contains(&x) || !(0.01..=32.0).contains(&y) {
@@ -26760,6 +26780,32 @@ fn qicut_composition_layer_animation_baseline(
                 y: mask.height_percent,
             })
         }
+        QiCutAnimatedProperty::TextGradientPosition => {
+            let qicut_project::QiCutLayerContent::Text {
+                text_gradient_fill: Some(gradient),
+                ..
+            } = &layer.content
+            else {
+                return None;
+            };
+            Some(QiCutValue::Vector2 {
+                x: gradient.position_x_percent,
+                y: gradient.position_y_percent,
+            })
+        }
+        QiCutAnimatedProperty::TextGradientSize => {
+            let qicut_project::QiCutLayerContent::Text {
+                text_gradient_fill: Some(gradient),
+                ..
+            } = &layer.content
+            else {
+                return None;
+            };
+            Some(QiCutValue::Vector2 {
+                x: gradient.size_width_percent,
+                y: gradient.size_height_percent,
+            })
+        }
         QiCutAnimatedProperty::MaskRotationDeg => Some(QiCutValue::Scalar {
             value: visual.mask.unwrap_or_default().rotation_deg,
         }),
@@ -26859,6 +26905,32 @@ fn qicut_composition_layer_static_transform_value(
             Some(format!(
                 "{:.3}, {:.3}",
                 mask.width_percent, mask.height_percent
+            ))
+        }
+        QiCutAnimatedProperty::TextGradientPosition => {
+            let qicut_project::QiCutLayerContent::Text {
+                text_gradient_fill: Some(gradient),
+                ..
+            } = &layer.content
+            else {
+                return None;
+            };
+            Some(format!(
+                "{:.3}, {:.3}",
+                gradient.position_x_percent, gradient.position_y_percent
+            ))
+        }
+        QiCutAnimatedProperty::TextGradientSize => {
+            let qicut_project::QiCutLayerContent::Text {
+                text_gradient_fill: Some(gradient),
+                ..
+            } = &layer.content
+            else {
+                return None;
+            };
+            Some(format!(
+                "{:.3}, {:.3}",
+                gradient.size_width_percent, gradient.size_height_percent
             ))
         }
         QiCutAnimatedProperty::MaskRotationDeg => Some(format!("{:.3}", visual.mask?.rotation_deg)),
@@ -26994,6 +27066,38 @@ fn qicut_set_selected_composition_layer_static_transform(
                 content: qicut_project::QiCutLayerContent::Svg { svg },
             },
             format!("Set SVG stroke trim to {value:.3}% in composition {composition_id}"),
+        );
+    }
+    if matches!(
+        property,
+        QiCutAnimatedProperty::TextGradientPosition | QiCutAnimatedProperty::TextGradientSize
+    ) {
+        let QiCutValue::Vector2 { x, y } = value else {
+            return Err("Text gradient geometry requires an x, y vector".to_owned());
+        };
+        let mut content = layer.content.clone();
+        let qicut_project::QiCutLayerContent::Text {
+            text_gradient_fill: Some(gradient),
+            ..
+        } = &mut content
+        else {
+            return Err(
+                "Text gradient geometry requires a text layer with gradient fill".to_owned(),
+            );
+        };
+        let gradient = gradient.as_mut();
+        let status = if property == QiCutAnimatedProperty::TextGradientPosition {
+            gradient.position_x_percent = x;
+            gradient.position_y_percent = y;
+            format!("Set composition text gradient position to {x:.3}, {y:.3}%")
+        } else {
+            gradient.size_width_percent = x;
+            gradient.size_height_percent = y;
+            format!("Set composition text gradient size to {x:.3}, {y:.3}%")
+        };
+        return qicut_apply_command(
+            QiCutEditCommand::SetLayerContent { layer_id, content },
+            status,
         );
     }
     let status = match (property, value) {

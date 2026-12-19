@@ -7,7 +7,9 @@ use qicut_project::{
     qicut_vector_svg_stroke_trim_dash_length,
 };
 
-use super::qicut_openfilm_animation_export::qicut_serialize_openfilm_svg_trim_animation;
+use super::qicut_openfilm_animation_export::{
+    qicut_serialize_openfilm_svg_trim_animation, qicut_serialize_openfilm_text_gradient_animations,
+};
 use super::qicut_openfilm_export::{qicut_openfilm_append_custom_mask_css, qicut_openfilm_number};
 use super::qicut_openfilm_svg::{
     qicut_openfilm_svg_page_geometry_supported, qicut_openfilm_svg_prepare_page_markup,
@@ -40,6 +42,25 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
         let visual = &layer.visual;
         let animations_supported = if layer.animations.is_empty() {
             true
+        } else if matches!(
+            &layer.content,
+            QiCutLayerContent::Text {
+                text_gradient_fill: Some(_),
+                ..
+            }
+        ) && layer.animations.iter().all(|track| {
+            matches!(
+                track.property,
+                QiCutAnimatedProperty::TextGradientPosition
+                    | QiCutAnimatedProperty::TextGradientSize
+            )
+        }) {
+            let animation = qicut_serialize_openfilm_text_gradient_animations(
+                &layer.animations,
+                0,
+                composition.duration_us,
+            );
+            animation.shorthand.is_some() && animation.diagnostics.is_empty()
         } else if let QiCutLayerContent::Svg { svg } = &layer.content {
             if layer.animations.len() != 1
                 || layer.animations[0].property != QiCutAnimatedProperty::StrokeTrimPercent
@@ -424,6 +445,30 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 white_space,
                 text_transform,
             } => {
+                let gradient_animation_tracks = layer
+                    .animations
+                    .iter()
+                    .filter(|track| {
+                        matches!(
+                            track.property,
+                            QiCutAnimatedProperty::TextGradientPosition
+                                | QiCutAnimatedProperty::TextGradientSize
+                        )
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if !gradient_animation_tracks.is_empty() {
+                    let animation = qicut_serialize_openfilm_text_gradient_animations(
+                        &gradient_animation_tracks,
+                        index,
+                        composition.duration_us,
+                    );
+                    if !animation.diagnostics.is_empty() {
+                        return None;
+                    }
+                    styles.push(format!("animation:{}", animation.shorthand.as_deref()?));
+                    animation_styles.extend(animation.keyframes);
+                }
                 if visual.text_insets_px != [0.0; 4] {
                     let [top, right, bottom, left] = visual.text_insets_px;
                     styles.push("box-sizing:border-box".to_owned());

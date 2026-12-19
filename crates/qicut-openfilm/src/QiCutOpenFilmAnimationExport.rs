@@ -398,6 +398,138 @@ pub(super) fn qicut_serialize_openfilm_svg_trim_animation(
     }
 }
 
+/// Serialize animated background size and position for a text gradient layer.
+pub(super) fn qicut_serialize_openfilm_text_gradient_animations(
+    tracks: &[QiCutAnimationTrack],
+    layer_index: usize,
+    duration_us: u64,
+) -> QiCutOpenFilmAnimationCss {
+    if tracks.is_empty() {
+        return QiCutOpenFilmAnimationCss::default();
+    }
+    if duration_us == 0
+        || tracks.len() > 2
+        || tracks.iter().any(|track| {
+            !matches!(
+                track.property,
+                QiCutAnimatedProperty::TextGradientPosition
+                    | QiCutAnimatedProperty::TextGradientSize
+            )
+        })
+    {
+        return QiCutOpenFilmAnimationCss {
+            diagnostics: vec![format!(
+                "Text layer {layer_index} has unsupported animated gradient geometry."
+            )],
+            ..QiCutOpenFilmAnimationCss::default()
+        };
+    }
+
+    let mut keyframes = Vec::with_capacity(tracks.len());
+    let mut animations = Vec::with_capacity(tracks.len());
+    let mut diagnostics = Vec::new();
+    let mut total_keyframes = 0_usize;
+    let mut seen_properties = Vec::with_capacity(2);
+    for track in tracks {
+        if seen_properties.contains(&track.property) {
+            return QiCutOpenFilmAnimationCss {
+                diagnostics: vec![format!(
+                    "Text layer {layer_index} has duplicate {:?} animation tracks.",
+                    track.property
+                )],
+                ..QiCutOpenFilmAnimationCss::default()
+            };
+        }
+        seen_properties.push(track.property);
+        let Some(points) = qicut_openfilm_animation_window(track, 0, duration_us) else {
+            return QiCutOpenFilmAnimationCss {
+                diagnostics: vec![format!(
+                    "Text layer {layer_index} {:?} animation exceeds the {QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT}-keyframe export bound or has invalid values.",
+                    track.property
+                )],
+                ..QiCutOpenFilmAnimationCss::default()
+            };
+        };
+        if points
+            .iter()
+            .any(|point| !qicut_animated_property_value_is_valid(track.property, &point.value))
+        {
+            return QiCutOpenFilmAnimationCss {
+                diagnostics: vec![format!(
+                    "Text layer {layer_index} {:?} animation contains an out-of-range gradient geometry value.",
+                    track.property
+                )],
+                ..QiCutOpenFilmAnimationCss::default()
+            };
+        }
+        total_keyframes = total_keyframes.saturating_add(points.len());
+        if total_keyframes > QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT {
+            return QiCutOpenFilmAnimationCss {
+                diagnostics: vec![format!(
+                    "Text layer {layer_index} gradient geometry exceeds the {QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT}-keyframe export bound."
+                )],
+                ..QiCutOpenFilmAnimationCss::default()
+            };
+        }
+        let property_name = match track.property {
+            QiCutAnimatedProperty::TextGradientPosition => "gradient_position",
+            QiCutAnimatedProperty::TextGradientSize => "gradient_size",
+            _ => unreachable!("gradient track property was validated above"),
+        };
+        let name = format!("qicut_layer_{layer_index:04}_{property_name}");
+        let mut definition = format!("@keyframes {name} {{\n");
+        for point in &points {
+            let Some(declaration) = qicut_openfilm_animation_declaration(
+                track.property,
+                &point.value,
+                0.0,
+                0.0,
+                QiCutTransformProjection::Perspective,
+            ) else {
+                return QiCutOpenFilmAnimationCss {
+                    diagnostics: vec![format!(
+                        "Text layer {layer_index} {:?} keyframe value cannot be serialized as CSS.",
+                        track.property
+                    )],
+                    ..QiCutOpenFilmAnimationCss::default()
+                };
+            };
+            let percent = point.local_time_us as f64 / duration_us as f64 * 100.0;
+            definition.push_str("  ");
+            definition.push_str(&qicut_openfilm_animation_number(percent));
+            definition.push_str("% { ");
+            definition.push_str(&declaration);
+            if point.local_time_us < duration_us {
+                definition.push_str(" animation-timing-function: ");
+                definition.push_str(&qicut_openfilm_animation_easing(point.easing, point.bezier));
+                definition.push(';');
+            }
+            definition.push_str(" }\n");
+        }
+        definition.push_str("}\n");
+        if points
+            .iter()
+            .any(|point| !point.local_time_us.is_multiple_of(1_000))
+        {
+            diagnostics.push(format!(
+                "Text layer {layer_index} {:?} keyframe times have sub-millisecond precision; OpenFilm imports animation times to milliseconds.",
+                track.property
+            ));
+        }
+        keyframes.push(definition);
+        animations.push(format!(
+            "{name} {}s linear both",
+            qicut_openfilm_animation_number(duration_us as f64 / 1_000_000.0)
+        ));
+    }
+    QiCutOpenFilmAnimationCss {
+        shorthand: (!animations.is_empty()).then(|| animations.join(", ")),
+        keyframes,
+        diagnostics,
+        mask_animation: false,
+    }
+}
+
 fn qicut_serialize_openfilm_drop_shadow_animation(
     clip: &QiCutClip,
     tracks: &[&QiCutAnimationTrack],
@@ -1110,6 +1242,8 @@ fn qicut_openfilm_animation_property_name(property: QiCutAnimatedProperty) -> Op
         | QiCutAnimatedProperty::MaskFeatherPercent
         | QiCutAnimatedProperty::MaskRadiusPercent
         | QiCutAnimatedProperty::MaskCornerRadiiPercent
+        | QiCutAnimatedProperty::TextGradientPosition
+        | QiCutAnimatedProperty::TextGradientSize
         | QiCutAnimatedProperty::Text => return None,
     })
 }
@@ -1377,6 +1511,22 @@ fn qicut_openfilm_animation_declaration(
         }
         QiCutAnimatedProperty::FilterDropShadowAt { .. } => return None,
         QiCutAnimatedProperty::CustomMaskCss => qicut_openfilm_custom_mask_css_declaration(value)?,
+        QiCutAnimatedProperty::TextGradientPosition => {
+            let (x, y) = vector?;
+            format!(
+                "background-position: {}% {}%;",
+                qicut_openfilm_animation_number(x),
+                qicut_openfilm_animation_number(y)
+            )
+        }
+        QiCutAnimatedProperty::TextGradientSize => {
+            let (x, y) = vector?;
+            format!(
+                "background-size: {}% {}%;",
+                qicut_openfilm_animation_number(x),
+                qicut_openfilm_animation_number(y)
+            )
+        }
         QiCutAnimatedProperty::MaskPosition
         | QiCutAnimatedProperty::MaskSize
         | QiCutAnimatedProperty::MaskRotationDeg

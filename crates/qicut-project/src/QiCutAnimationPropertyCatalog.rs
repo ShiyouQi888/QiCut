@@ -17,6 +17,10 @@ pub enum QiCutAnimatedPropertyValueRule {
         minimum: f64,
         maximum: f64,
     },
+    PositiveBoundedVector2 {
+        minimum: f64,
+        maximum: f64,
+    },
     Scalar {
         minimum: Option<f64>,
         maximum: Option<f64>,
@@ -601,6 +605,34 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
             "Composition text layer only.",
             "Linear, Bezier, and Hold use the eased midpoint to switch discrete text values."
         ),
+        descriptor!(
+            Property::TextGradientPosition,
+            "text_gradient_position",
+            QICUT_LAYER_TARGET_ONLY,
+            "vector2",
+            "css_background_position_percent",
+            Rule::BoundedVector2 {
+                minimum: -10_000.0,
+                maximum: 10_000.0
+            },
+            r#"{"kind":"vector2","x":0,"y":0}"#,
+            "Composition text layer with a native gradient fill.",
+            "Linear and Bezier interpolate both CSS background-position percentage axes; Hold keeps the prior value."
+        ),
+        descriptor!(
+            Property::TextGradientSize,
+            "text_gradient_size",
+            QICUT_LAYER_TARGET_ONLY,
+            "vector2",
+            "css_background_size_percent",
+            Rule::PositiveBoundedVector2 {
+                minimum: 0.01,
+                maximum: 10_000.0
+            },
+            r#"{"kind":"vector2","x":100,"y":100}"#,
+            "Composition text layer with a native gradient fill.",
+            "Linear and Bezier interpolate both CSS background-size percentage axes; Hold keeps the prior value."
+        ),
         face_retouch_color_descriptor!(Lip),
         face_retouch_color_descriptor!(Blush),
         face_retouch_color_descriptor!(Shadow),
@@ -631,6 +663,12 @@ pub fn qicut_animated_property_value_is_valid(
             x.is_finite() && y.is_finite() && *x >= 0.0 && *y >= 0.0
         }
         (Rule::BoundedVector2 { minimum, maximum }, QiCutValue::Vector2 { x, y }) => {
+            x.is_finite()
+                && y.is_finite()
+                && (minimum..=maximum).contains(x)
+                && (minimum..=maximum).contains(y)
+        }
+        (Rule::PositiveBoundedVector2 { minimum, maximum }, QiCutValue::Vector2 { x, y }) => {
             x.is_finite()
                 && y.is_finite()
                 && (minimum..=maximum).contains(x)

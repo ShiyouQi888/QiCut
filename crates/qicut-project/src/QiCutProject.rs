@@ -3334,6 +3334,8 @@ pub enum QiCutAnimatedProperty {
     MaskCornerRadiiPercent,
     BorderRadiusPercent,
     StrokeTrimPercent,
+    TextGradientPosition,
+    TextGradientSize,
     CustomMaskCss,
     FilterBrightness,
     FilterContrast,
@@ -5320,6 +5322,24 @@ impl QiCutProject {
                             "text_animation_on_non_text_layer",
                             &animation_path,
                             "The text property can only be animated on a text layer.",
+                        );
+                    }
+                    if matches!(
+                        animation.property,
+                        QiCutAnimatedProperty::TextGradientPosition
+                            | QiCutAnimatedProperty::TextGradientSize
+                    ) && !matches!(
+                        &layer.content,
+                        QiCutLayerContent::Text {
+                            text_gradient_fill: Some(_),
+                            ..
+                        }
+                    ) {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "text_gradient_animation_without_gradient",
+                            &animation_path,
+                            "Text gradient geometry keyframes require a native text layer with a gradient fill.",
                         );
                     }
                     if animation.property == QiCutAnimatedProperty::StrokeTrimPercent

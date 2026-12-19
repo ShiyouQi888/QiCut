@@ -16,6 +16,10 @@ pub(super) struct QiCutTextGradientFilter<'a> {
     pub source_size: (u32, u32),
     pub gradient_size: (u32, u32),
     pub gradient_origin: (f64, f64),
+    pub position_x_percent: Option<&'a str>,
+    pub position_y_percent: Option<&'a str>,
+    pub size_width_percent: Option<&'a str>,
+    pub size_height_percent: Option<&'a str>,
     pub duration_us: u64,
     pub frame_rate: QiCutRational,
 }
@@ -76,56 +80,103 @@ pub(super) fn qicut_append_text_gradient_fill(
 fn qicut_text_gradient_position(filter: &QiCutTextGradientFilter<'_>) -> String {
     let box_width = f64::from(filter.gradient_size.0.max(1));
     let box_height = f64::from(filter.gradient_size.1.max(1));
-    let width = box_width * filter.fill.size_width_percent / 100.0;
-    let height = box_height * filter.fill.size_height_percent / 100.0;
-    let origin_x =
-        filter.gradient_origin.0 + (box_width - width) * filter.fill.position_x_percent / 100.0;
-    let origin_y =
-        filter.gradient_origin.1 + (box_height - height) * filter.fill.position_y_percent / 100.0;
+    let width_value = box_width * filter.fill.size_width_percent / 100.0;
+    let height_value = box_height * filter.fill.size_height_percent / 100.0;
+    let width = qicut_text_gradient_extent(box_width, width_value, filter.size_width_percent);
+    let height = qicut_text_gradient_extent(box_height, height_value, filter.size_height_percent);
+    let origin_x = qicut_text_gradient_origin(
+        filter.gradient_origin.0,
+        box_width,
+        width_value,
+        &width,
+        filter.fill.position_x_percent,
+        filter.position_x_percent,
+    );
+    let origin_y = qicut_text_gradient_origin(
+        filter.gradient_origin.1,
+        box_height,
+        height_value,
+        &height,
+        filter.fill.position_y_percent,
+        filter.position_y_percent,
+    );
     match filter.fill.kind {
         QiCutTextGradientKind::Linear => {
             let angle = filter.fill.angle_deg.to_radians();
             let direction_x = angle.sin();
             let direction_y = -angle.cos();
-            let half_length = (direction_x.abs() * width + direction_y.abs() * height) / 2.0;
+            let half_length = format!(
+                "(({}*({width})+{}*({height}))/2)",
+                qicut_text_gradient_decimal(direction_x.abs()),
+                qicut_text_gradient_decimal(direction_y.abs())
+            );
             format!(
-                "max(0,min(1,(((X+{})-{})*{}-((Y+{})-{})*{})/{half_length}+0.5))",
-                qicut_text_gradient_decimal(origin_x),
-                qicut_text_gradient_decimal(width / 2.0),
+                "max(0,min(1,(((X+({origin_x}))-({width}/2))*{}-((Y+({origin_y}))-({height}/2))*{})/{half_length}+0.5))",
                 qicut_text_gradient_decimal(direction_x),
-                qicut_text_gradient_decimal(origin_y),
-                qicut_text_gradient_decimal(height / 2.0),
                 qicut_text_gradient_decimal(direction_y)
             )
         }
         QiCutTextGradientKind::Radial => {
-            let center_x = format!(
-                "((X+{})-{})",
-                qicut_text_gradient_decimal(origin_x),
-                width / 2.0
-            );
-            let center_y = format!(
-                "((Y+{})-{})",
-                qicut_text_gradient_decimal(origin_y),
-                height / 2.0
-            );
+            let center_x = format!("((X+({origin_x}))-({width}/2))");
+            let center_y = format!("((Y+({origin_y}))-({height}/2))");
             let (radius_x, radius_y) = match filter.fill.radial_shape {
                 QiCutTextGradientRadialShape::Circle => {
-                    let radius = (width * width + height * height).sqrt() / 2.0;
-                    (radius, radius)
+                    let radius = format!("sqrt(pow({width},2)+pow({height},2))/2");
+                    (radius.clone(), radius)
                 }
                 QiCutTextGradientRadialShape::Ellipse => {
                     let radius_scale = std::f64::consts::SQRT_2;
-                    (width / radius_scale, height / radius_scale)
+                    (
+                        format!("({width}/{})", qicut_text_gradient_decimal(radius_scale)),
+                        format!("({height}/{})", qicut_text_gradient_decimal(radius_scale)),
+                    )
                 }
             };
             format!(
-                "max(0,min(1,sqrt(pow({center_x}/{},2)+pow({center_y}/{},2))))",
-                qicut_text_gradient_decimal(radius_x),
-                qicut_text_gradient_decimal(radius_y)
+                "max(0,min(1,sqrt(pow({center_x}/({radius_x}),2)+pow({center_y}/({radius_y}),2))))"
             )
         }
     }
+}
+
+fn qicut_text_gradient_extent(
+    box_extent: f64,
+    static_extent: f64,
+    animated_percent: Option<&str>,
+) -> String {
+    animated_percent.map_or_else(
+        || qicut_text_gradient_decimal(static_extent),
+        |percent| {
+            format!(
+                "({}*({percent})/100)",
+                qicut_text_gradient_decimal(box_extent)
+            )
+        },
+    )
+}
+
+fn qicut_text_gradient_origin(
+    base_origin: f64,
+    box_extent: f64,
+    static_extent: f64,
+    gradient_extent: &str,
+    static_percent: f64,
+    animated_percent: Option<&str>,
+) -> String {
+    animated_percent.map_or_else(
+        || {
+            qicut_text_gradient_decimal(
+                base_origin + (box_extent - static_extent) * static_percent / 100.0,
+            )
+        },
+        |percent| {
+            format!(
+                "({}+({}-({gradient_extent}))*({percent})/100)",
+                qicut_text_gradient_decimal(base_origin),
+                qicut_text_gradient_decimal(box_extent)
+            )
+        },
+    )
 }
 
 fn qicut_text_gradient_channel_expression(
