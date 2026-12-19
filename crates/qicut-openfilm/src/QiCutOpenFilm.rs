@@ -375,6 +375,13 @@ struct QiCutOpenFilmPageBackgroundLayer<'a> {
     line: u64,
 }
 
+#[derive(Clone, Copy)]
+struct QiCutOpenFilmGradientParseGeometry {
+    box_dimensions_px: (u32, u32),
+    viewport_dimensions: (u32, u32),
+    size_percent: (f64, f64),
+}
+
 #[derive(Clone, Debug)]
 enum QiCutOpenFilmPageBackgroundPaint {
     Solid(String),
@@ -2602,6 +2609,11 @@ impl QiCutOpenFilmImporter {
                         &page.nodes,
                         &css_node_styles,
                         declarations,
+                        (
+                            layer_visual.width_px.unwrap_or(page_width).max(1),
+                            layer_visual.height_px.unwrap_or(page_height).max(1),
+                        ),
+                        (page_width, page_height),
                     ) {
                         Ok(fill) => fill,
                         Err(message) => {
@@ -4387,6 +4399,13 @@ fn qicut_page_text_fill_color_is_supported(value: &str) -> bool {
 }
 
 fn qicut_page_text_gradient_is_supported(declarations: &[(String, String)]) -> bool {
+    qicut_page_text_gradient_is_supported_with_geometry(declarations, None)
+}
+
+fn qicut_page_text_gradient_is_supported_with_geometry(
+    declarations: &[(String, String)],
+    geometry: Option<QiCutOpenFilmGradientParseGeometry>,
+) -> bool {
     let clips_text = ["background-clip", "-webkit-background-clip"]
         .into_iter()
         .any(|property| {
@@ -4404,8 +4423,13 @@ fn qicut_page_text_gradient_is_supported(declarations: &[(String, String)]) -> b
                 value.contains("linear-gradient(") || value.contains("radial-gradient(")
             })
             .and_then(|(property, value)| {
-                qicut_page_parse_background_gradient(value, declarations, property == "background")
-                    .ok()
+                qicut_page_parse_background_gradient_with_geometry(
+                    value,
+                    declarations,
+                    property == "background",
+                    geometry,
+                )
+                .ok()
             })
             .is_some()
 }
@@ -4450,6 +4474,8 @@ fn qicut_resolve_page_text_fills(
     nodes: &[QiCutOpenFilmNode],
     css_node_styles: &[Vec<(String, String)>],
     declarations: &[(String, String)],
+    box_dimensions_px: (u32, u32),
+    viewport_dimensions: (u32, u32),
 ) -> Result<(Option<String>, Option<QiCutTextGradientFill>), String> {
     let value = qicut_page_inherited_css_value(
         node_index,
@@ -4505,12 +4531,18 @@ fn qicut_resolve_page_text_fills(
                     .to_owned(),
             );
         }
+        let geometry = qicut_page_gradient_parse_geometry(
+            declarations,
+            box_dimensions_px,
+            viewport_dimensions,
+        );
         let gradient = gradient_background
             .and_then(|(property, value)| {
-                qicut_page_parse_background_gradient(
+                qicut_page_parse_background_gradient_with_geometry(
                     value,
                     declarations,
                     property == "background",
+                    geometry,
                 )
                 .ok()
             })
@@ -4540,16 +4572,13 @@ fn qicut_page_color_has_opaque_alpha(color: &str) -> bool {
 }
 
 fn qicut_parse_page_text_gradient(value: &str) -> Option<QiCutTextGradientFill> {
-    qicut_parse_page_text_gradient_with_background_suffix(value, false)
-}
-
-fn qicut_parse_page_background_shorthand_gradient(value: &str) -> Option<QiCutTextGradientFill> {
-    qicut_parse_page_text_gradient_with_background_suffix(value, true)
+    qicut_parse_page_text_gradient_with_background_suffix(value, false, None)
 }
 
 fn qicut_parse_page_text_gradient_with_background_suffix(
     value: &str,
     allow_background_suffix: bool,
+    geometry: Option<QiCutOpenFilmGradientParseGeometry>,
 ) -> Option<QiCutTextGradientFill> {
     let body = value.trim();
     let open = body.find('(')?;
@@ -4641,6 +4670,23 @@ fn qicut_parse_page_text_gradient_with_background_suffix(
             }
         }
     }
+    let stop_length_reference_px = geometry.and_then(|geometry| {
+        let width = f64::from(geometry.box_dimensions_px.0) * geometry.size_percent.0 / 100.0;
+        let height = f64::from(geometry.box_dimensions_px.1) * geometry.size_percent.1 / 100.0;
+        let reference = match kind {
+            QiCutTextGradientKind::Linear => {
+                angle_deg.to_radians().sin().abs() * width
+                    + angle_deg.to_radians().cos().abs() * height
+            }
+            QiCutTextGradientKind::Radial
+                if radial_shape == QiCutTextGradientRadialShape::Circle =>
+            {
+                (width * width + height * height).sqrt() / 2.0
+            }
+            QiCutTextGradientKind::Radial | QiCutTextGradientKind::Conic => return None,
+        };
+        (reference.is_finite() && reference > 0.0).then_some(reference)
+    });
     let raw_stops = arguments.get(first_stop..)?;
     if !(2..=16).contains(&raw_stops.len()) {
         return None;
@@ -4656,11 +4702,21 @@ fn qicut_parse_page_text_gradient_with_background_suffix(
             return None;
         }
         let first_offset = match tokens.get(1) {
-            Some(position) => Some(qicut_parse_page_gradient_stop_position(position, kind)?),
+            Some(position) => Some(qicut_parse_page_gradient_stop_position(
+                position,
+                kind,
+                stop_length_reference_px,
+                geometry.map(|geometry| geometry.viewport_dimensions),
+            )?),
             None => None,
         };
         let second_offset = match tokens.get(2) {
-            Some(position) => Some(qicut_parse_page_gradient_stop_position(position, kind)?),
+            Some(position) => Some(qicut_parse_page_gradient_stop_position(
+                position,
+                kind,
+                stop_length_reference_px,
+                geometry.map(|geometry| geometry.viewport_dimensions),
+            )?),
             None => None,
         };
         if second_offset.is_some_and(|second| first_offset.is_none_or(|first| first > second)) {
@@ -4857,6 +4913,8 @@ fn qicut_parse_page_css_angle(value: &str) -> Option<f64> {
 fn qicut_parse_page_gradient_stop_position(
     value: &str,
     kind: QiCutTextGradientKind,
+    length_reference_px: Option<f64>,
+    viewport_dimensions: Option<(u32, u32)>,
 ) -> Option<f64> {
     if kind == QiCutTextGradientKind::Conic {
         let position = if let Some(percentage) = value.strip_suffix('%') {
@@ -4871,25 +4929,95 @@ fn qicut_parse_page_gradient_stop_position(
     if value.trim().parse::<f64>().ok() == Some(0.0) {
         return Some(0.0);
     }
-    let percentage = value.strip_suffix('%')?.trim().parse::<f64>().ok()?;
-    (percentage.is_finite() && (0.0..=100.0).contains(&percentage)).then_some(percentage / 100.0)
+    if let Some(percentage) = value.trim().strip_suffix('%') {
+        let percentage = percentage.trim().parse::<f64>().ok()?;
+        return (percentage.is_finite() && (0.0..=100.0).contains(&percentage))
+            .then_some(percentage / 100.0);
+    }
+    let reference = length_reference_px?;
+    let viewport = viewport_dimensions?;
+    let length_px = qicut_parse_page_gradient_stop_length_px(value, viewport)?;
+    (length_px.is_finite() && (0.0..=reference).contains(&length_px))
+        .then_some(length_px / reference)
 }
 
-fn qicut_page_parse_background_gradient(
+fn qicut_parse_page_gradient_stop_length_px(
+    value: &str,
+    viewport_dimensions: (u32, u32),
+) -> Option<f64> {
+    let value = value.trim().to_ascii_lowercase();
+    let (number, scale) = if let Some(number) = value.strip_suffix("px") {
+        (number, 1.0)
+    } else if let Some(number) = value.strip_suffix("vmin") {
+        (
+            number,
+            f64::from(viewport_dimensions.0.min(viewport_dimensions.1)) / 100.0,
+        )
+    } else if let Some(number) = value.strip_suffix("vmax") {
+        (
+            number,
+            f64::from(viewport_dimensions.0.max(viewport_dimensions.1)) / 100.0,
+        )
+    } else if let Some(number) = value.strip_suffix("vw") {
+        (number, f64::from(viewport_dimensions.0) / 100.0)
+    } else if let Some(number) = value.strip_suffix("vh") {
+        (number, f64::from(viewport_dimensions.1) / 100.0)
+    } else if let Some(number) = value.strip_suffix("in") {
+        (number, 96.0)
+    } else if let Some(number) = value.strip_suffix("cm") {
+        (number, 96.0 / 2.54)
+    } else if let Some(number) = value.strip_suffix("mm") {
+        (number, 96.0 / 25.4)
+    } else if let Some(number) = value.strip_suffix("pt") {
+        (number, 96.0 / 72.0)
+    } else {
+        (value.strip_suffix("pc")?, 16.0)
+    };
+    let length = number.trim().parse::<f64>().ok()? * scale;
+    (length.is_finite() && length >= 0.0).then_some(length)
+}
+
+fn qicut_page_parse_background_gradient_with_geometry(
     value: &str,
     declarations: &[(String, String)],
     is_background_shorthand: bool,
+    geometry: Option<QiCutOpenFilmGradientParseGeometry>,
 ) -> Result<QiCutTextGradientFill, String> {
-    let mut gradient = if is_background_shorthand {
-        qicut_parse_page_background_shorthand_gradient(value)
-    } else {
-        qicut_parse_page_text_gradient(value)
-    }
+    let mut gradient = qicut_parse_page_text_gradient_with_background_suffix(
+        value,
+        is_background_shorthand,
+        geometry,
+    )
     .ok_or_else(|| {
         "background gradient syntax is outside the supported bounded subset".to_owned()
     })?;
     qicut_page_apply_gradient_background_geometry(&mut gradient, declarations)?;
     Ok(gradient)
+}
+
+fn qicut_page_gradient_parse_geometry(
+    declarations: &[(String, String)],
+    box_dimensions_px: (u32, u32),
+    viewport_dimensions: (u32, u32),
+) -> Option<QiCutOpenFilmGradientParseGeometry> {
+    let size_percent = if let Some(size) = qicut_page_css_value(declarations, "background-size") {
+        let tokens = qicut_page_css_space_tokens(size);
+        if !(1..=2).contains(&tokens.len()) {
+            return None;
+        }
+        let width = qicut_page_parse_background_size_component(tokens[0])?;
+        let height = tokens.get(1).map_or(Some(100.0), |value| {
+            qicut_page_parse_background_size_component(value)
+        })?;
+        (width, height)
+    } else {
+        (100.0, 100.0)
+    };
+    Some(QiCutOpenFilmGradientParseGeometry {
+        box_dimensions_px: (box_dimensions_px.0.max(1), box_dimensions_px.1.max(1)),
+        viewport_dimensions: (viewport_dimensions.0.max(1), viewport_dimensions.1.max(1)),
+        size_percent,
+    })
 }
 
 fn qicut_page_apply_gradient_background_geometry(
@@ -5509,10 +5637,18 @@ fn qicut_parse_page_layer_visual(
             );
         }
     }
-    let opaque_background = qicut_page_background_paints(declarations, false)
-        .0
-        .iter()
-        .any(qicut_page_background_paint_is_opaque);
+    let opaque_background = qicut_page_background_paints_for_box(
+        declarations,
+        false,
+        (
+            visual.width_px.unwrap_or(viewport_dimensions.0).max(1),
+            visual.height_px.unwrap_or(viewport_dimensions.1).max(1),
+        ),
+        viewport_dimensions,
+    )
+    .0
+    .iter()
+    .any(qicut_page_background_paint_is_opaque);
     let box_shadow_result = qicut_page_css_value(declarations, "box-shadow")
         .map(|value| {
             if value.trim().eq_ignore_ascii_case("none") {
@@ -5771,8 +5907,27 @@ fn qicut_page_background_paints(
     declarations: &[(String, String)],
     has_text: bool,
 ) -> (Vec<QiCutOpenFilmPageBackgroundPaint>, Option<String>) {
+    qicut_page_background_paints_with_geometry(declarations, has_text, None)
+}
+
+fn qicut_page_background_paints_for_box(
+    declarations: &[(String, String)],
+    has_text: bool,
+    box_dimensions_px: (u32, u32),
+    viewport_dimensions: (u32, u32),
+) -> (Vec<QiCutOpenFilmPageBackgroundPaint>, Option<String>) {
+    let geometry =
+        qicut_page_gradient_parse_geometry(declarations, box_dimensions_px, viewport_dimensions);
+    qicut_page_background_paints_with_geometry(declarations, has_text, geometry)
+}
+
+fn qicut_page_background_paints_with_geometry(
+    declarations: &[(String, String)],
+    has_text: bool,
+    geometry: Option<QiCutOpenFilmGradientParseGeometry>,
+) -> (Vec<QiCutOpenFilmPageBackgroundPaint>, Option<String>) {
     let clips_gradient_to_text = has_text
-        && qicut_page_text_gradient_is_supported(declarations)
+        && qicut_page_text_gradient_is_supported_with_geometry(declarations, geometry)
         && ["background-clip", "-webkit-background-clip"]
             .into_iter()
             .any(|property| {
@@ -5803,16 +5958,23 @@ fn qicut_page_background_paints(
     let background = qicut_page_css_value(declarations, "background")
         .filter(|value| !value.eq_ignore_ascii_case("none"));
     if let Some(image) = background_image {
-        if let Ok(gradient) = qicut_page_parse_background_gradient(image, declarations, false) {
+        if let Ok(gradient) =
+            qicut_page_parse_background_gradient_with_geometry(image, declarations, false, geometry)
+        {
             paints.push(QiCutOpenFilmPageBackgroundPaint::Gradient(gradient));
         } else {
             unsupported = Some(
-                "background-image supports one bounded linear/repeating-linear gradient, centered circle/ellipse radial/repeating-radial gradient, or conic/repeating-conic gradient with bounded percentage/keyword conic centers and percentage stop positions/background geometry; pixel/calc conic centers, images, and non-percentage stop positions are not converted"
+                "background-image supports one bounded linear/repeating-linear gradient, centered circle/ellipse radial/repeating-radial gradient, or conic/repeating-conic gradient; linear stops accept percentages or bounded CSS lengths within the resolved gradient line, circle radial stops accept lengths within the farthest-corner radius, ellipse radial stops use percentages, and conic stops use percentages or angles; unsupported units, out-of-range lengths, pixel/calc conic centers, and images are not converted"
                     .to_owned(),
             );
         }
     } else if let Some(background) = background {
-        if let Ok(gradient) = qicut_page_parse_background_gradient(background, declarations, true) {
+        if let Ok(gradient) = qicut_page_parse_background_gradient_with_geometry(
+            background,
+            declarations,
+            true,
+            geometry,
+        ) {
             paints.push(QiCutOpenFilmPageBackgroundPaint::Gradient(gradient));
         } else if let Some(fill) = qicut_page_color_to_native(background) {
             paints.clear();
@@ -5821,7 +5983,7 @@ fn qicut_page_background_paints(
             }
         } else if !background.eq_ignore_ascii_case("transparent") {
             unsupported = Some(
-                "background supports a simple CSS color or one bounded linear/repeating-linear gradient, centered circle/ellipse radial/repeating-radial gradient, or conic/repeating-conic gradient with bounded percentage/keyword conic centers and percentage stop positions/background geometry; pixel/calc conic centers and non-percentage stop positions are not converted"
+                "background supports a simple CSS color or one bounded linear/repeating-linear gradient, centered circle/ellipse radial/repeating-radial gradient, or conic/repeating-conic gradient; linear stops accept percentages or bounded CSS lengths within the resolved gradient line, circle radial stops accept lengths within the farthest-corner radius, ellipse radial stops use percentages, and conic stops use percentages or angles; unsupported units, out-of-range lengths, and pixel/calc conic centers are not converted"
                     .to_owned(),
             );
         }
@@ -5873,7 +6035,24 @@ fn qicut_page_push_css_background_layers(
     declarations: &[(String, String)],
     has_text: bool,
 ) {
-    let (paints, unsupported) = qicut_page_background_paints(declarations, has_text);
+    let box_dimensions_px = (
+        background
+            .visual
+            .width_px
+            .unwrap_or(background.viewport_dimensions.0)
+            .max(1),
+        background
+            .visual
+            .height_px
+            .unwrap_or(background.viewport_dimensions.1)
+            .max(1),
+    );
+    let (paints, unsupported) = qicut_page_background_paints_for_box(
+        declarations,
+        has_text,
+        box_dimensions_px,
+        background.viewport_dimensions,
+    );
     if let Some(message) = unsupported {
         qicut_push_diagnostic(
             diagnostics,
@@ -13921,6 +14100,11 @@ fn qicut_append_static_page_pseudo_layers(
                 nodes,
                 node_styles,
                 &declarations,
+                (
+                    visual.width_px.unwrap_or(viewport_dimensions.0).max(1),
+                    visual.height_px.unwrap_or(viewport_dimensions.1).max(1),
+                ),
+                viewport_dimensions,
             ) {
                 Ok(fill) => fill,
                 Err(message) => {
