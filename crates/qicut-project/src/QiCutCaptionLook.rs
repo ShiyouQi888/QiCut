@@ -138,7 +138,7 @@ pub fn qicut_caption_look_catalog() -> Vec<QiCutCaptionLookDescriptor> {
             },
             fidelity_notes: match id {
                 QiCutCaptionLook::None => "Removes QiCut-generated look and visual overrides; keeps authored WebVTT styles.".to_owned(),
-                QiCutCaptionLook::Bar | QiCutCaptionLook::SoftBox | QiCutCaptionLook::WhiteBox | QiCutCaptionLook::YellowBox | QiCutCaptionLook::News | QiCutCaptionLook::Type => "Text, weight, color, and cue background are mapped. CSS box padding and corner radius are not represented by the ASS renderer.".to_owned(),
+                QiCutCaptionLook::Bar | QiCutCaptionLook::SoftBox | QiCutCaptionLook::WhiteBox | QiCutCaptionLook::YellowBox | QiCutCaptionLook::News | QiCutCaptionLook::Type => "Text, weight, color, cue background, and static rectangular horizontal/vertical padding are mapped. Rounded corners are not represented; ASS shares its border channel between cue-box padding and glyph outlines.".to_owned(),
                 _ => "Text color, weight, spacing, outline, and shadow use separate native ASS colors. ASS edge blur approximates CSS shadow blur; CSS font stacks are reduced to a platform font. A track with nontransparent cue-background rules reserves ASS BackColour for those boxes, so separate shadow tags are suppressed to preserve them.".to_owned(),
             },
         })
@@ -287,12 +287,13 @@ fn qicut_validate_caption_style_blocks(styles: &[String]) -> Result<(), String> 
 }
 
 fn qicut_caption_look_declarations(look: QiCutCaptionLook) -> Vec<String> {
-    let (family, weight, spacing_em, fill, box_color, stroke, shadow) = match look {
+    let (family, weight, spacing_em, fill, box_color, box_padding, stroke, shadow) = match look {
         QiCutCaptionLook::Outline => (
             "Arial",
             500,
             0.04,
             "#ffffff",
+            None,
             None,
             Some((0.055, "rgba(0,0,0,0.84)")),
             Some((0.0, 0.05, 0.22, "rgba(0,0,0,0.72)")),
@@ -303,6 +304,7 @@ fn qicut_caption_look_declarations(look: QiCutCaptionLook) -> Vec<String> {
             0.04,
             "#ffffff",
             Some("rgba(0,0,0,0.62)"),
+            Some((0.4, 0.12)),
             None,
             None,
         ),
@@ -312,6 +314,7 @@ fn qicut_caption_look_declarations(look: QiCutCaptionLook) -> Vec<String> {
             0.01,
             "#ffffff",
             None,
+            None,
             Some((0.08, "#000000")),
             Some((0.0, 0.03, 0.08, "rgba(0,0,0,0.6)")),
         ),
@@ -320,6 +323,7 @@ fn qicut_caption_look_declarations(look: QiCutCaptionLook) -> Vec<String> {
             700,
             0.04,
             "#ffe14d",
+            None,
             None,
             Some((0.075, "#000000")),
             Some((0.0, 0.03, 0.08, "rgba(0,0,0,0.6)")),
@@ -331,6 +335,7 @@ fn qicut_caption_look_declarations(look: QiCutCaptionLook) -> Vec<String> {
             "#ffffff",
             None,
             None,
+            None,
             Some((0.0, 0.04, 0.2, "rgba(0,0,0,0.62)")),
         ),
         QiCutCaptionLook::SoftBox => (
@@ -339,6 +344,7 @@ fn qicut_caption_look_declarations(look: QiCutCaptionLook) -> Vec<String> {
             0.04,
             "#ffffff",
             Some("rgba(0,0,0,0.38)"),
+            Some((0.6, 0.14)),
             None,
             None,
         ),
@@ -348,16 +354,36 @@ fn qicut_caption_look_declarations(look: QiCutCaptionLook) -> Vec<String> {
             0.04,
             "#111111",
             Some("rgba(255,255,255,0.95)"),
+            Some((0.45, 0.1)),
             None,
             None,
         ),
-        QiCutCaptionLook::YellowBox => ("Arial", 800, 0.04, "#111111", Some("#ffd400"), None, None),
-        QiCutCaptionLook::News => ("Arial", 700, 0.02, "#ffffff", Some("#d81f2a"), None, None),
+        QiCutCaptionLook::YellowBox => (
+            "Arial",
+            800,
+            0.04,
+            "#111111",
+            Some("#ffd400"),
+            Some((0.45, 0.1)),
+            None,
+            None,
+        ),
+        QiCutCaptionLook::News => (
+            "Arial",
+            700,
+            0.02,
+            "#ffffff",
+            Some("#d81f2a"),
+            Some((0.5, 0.12)),
+            None,
+            None,
+        ),
         QiCutCaptionLook::Variety => (
             "Arial",
             900,
             0.02,
             "#ffe14d",
+            None,
             None,
             Some((0.1, "#e8263f")),
             Some((0.04, 0.07, 0.0, "rgba(60,0,10,0.85)")),
@@ -368,6 +394,7 @@ fn qicut_caption_look_declarations(look: QiCutCaptionLook) -> Vec<String> {
             0.02,
             "#ff5fa2",
             None,
+            None,
             Some((0.09, "#ffffff")),
             Some((0.0, 0.06, 0.12, "rgba(120,0,60,0.55)")),
         ),
@@ -376,6 +403,7 @@ fn qicut_caption_look_declarations(look: QiCutCaptionLook) -> Vec<String> {
             800,
             0.02,
             "#ffffff",
+            None,
             None,
             Some((0.09, "#1f6bff")),
             Some((0.0, 0.05, 0.1, "rgba(0,20,80,0.6)")),
@@ -386,6 +414,7 @@ fn qicut_caption_look_declarations(look: QiCutCaptionLook) -> Vec<String> {
             0.03,
             "#ffd77a",
             None,
+            None,
             Some((0.07, "#4a2c00")),
             Some((0.0, 0.05, 0.14, "rgba(0,0,0,0.6)")),
         ),
@@ -394,6 +423,7 @@ fn qicut_caption_look_declarations(look: QiCutCaptionLook) -> Vec<String> {
             900,
             0.01,
             "#ffffff",
+            None,
             None,
             Some((0.06, "#111111")),
             Some((0.05, 0.08, 0.0, "#111111")),
@@ -405,6 +435,7 @@ fn qicut_caption_look_declarations(look: QiCutCaptionLook) -> Vec<String> {
             "#f2feff",
             None,
             None,
+            None,
             Some((0.0, 0.0, 0.35, "#00e1ff")),
         ),
         QiCutCaptionLook::Cinema => (
@@ -412,6 +443,7 @@ fn qicut_caption_look_declarations(look: QiCutCaptionLook) -> Vec<String> {
             400,
             0.08,
             "#f3efe4",
+            None,
             None,
             None,
             Some((0.0, 0.04, 0.25, "rgba(0,0,0,0.75)")),
@@ -422,6 +454,7 @@ fn qicut_caption_look_declarations(look: QiCutCaptionLook) -> Vec<String> {
             0.02,
             "#ffffff",
             Some("rgba(0,0,0,0.8)"),
+            Some((0.35, 0.08)),
             None,
             None,
         ),
@@ -430,6 +463,7 @@ fn qicut_caption_look_declarations(look: QiCutCaptionLook) -> Vec<String> {
             300,
             0.12,
             "#ffffff",
+            None,
             None,
             None,
             Some((0.0, 0.03, 0.18, "rgba(0,0,0,0.55)")),
@@ -448,6 +482,9 @@ fn qicut_caption_look_declarations(look: QiCutCaptionLook) -> Vec<String> {
         declarations.push(format!("  background-color: {color};"));
     } else {
         declarations.push("  background-color: transparent;".to_owned());
+    }
+    if let Some((horizontal, vertical)) = box_padding {
+        declarations.push(format!("  padding: {vertical:.3}em {horizontal:.3}em;"));
     }
     if let Some((dx_em, dy_em, blur_em, color)) = shadow {
         declarations.push(format!(

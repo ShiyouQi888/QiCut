@@ -186,19 +186,25 @@ fn qicut_caption_visual_style_from_scoped_styles(
     caption_id: Option<&str>,
 ) -> QiCutCaptionVisualStyle {
     let mut visual = QiCutCaptionVisualStyle::default();
+    let cue_look_prefix = format!("{QICUT_CAPTION_LOOK_MARKER} cue=");
     for style in styles.iter().filter(|style| {
-        style
-            .trim_start()
-            .starts_with(QICUT_CAPTION_VISUAL_STYLE_MARKER)
+        let style = style.trim_start();
+        style.starts_with(QICUT_CAPTION_VISUAL_STYLE_MARKER)
+            || (style.starts_with(QICUT_CAPTION_LOOK_MARKER)
+                && !style.starts_with(&cue_look_prefix))
     }) {
         qicut_caption_visual_style_parse_block(style, &mut visual);
     }
     if let Some(caption_id) = caption_id {
         let cue_marker = qicut_caption_cue_visual_style_marker(caption_id);
-        for style in styles
-            .iter()
-            .filter(|style| style.trim_start().starts_with(&cue_marker))
-        {
+        let cue_look_marker = format!(
+            "{QICUT_CAPTION_LOOK_MARKER} cue={} ",
+            qicut_caption_scope_key(caption_id)
+        );
+        for style in styles.iter().filter(|style| {
+            let style = style.trim_start();
+            style.starts_with(&cue_marker) || style.starts_with(&cue_look_marker)
+        }) {
             qicut_caption_visual_style_parse_block(style, &mut visual);
         }
     }

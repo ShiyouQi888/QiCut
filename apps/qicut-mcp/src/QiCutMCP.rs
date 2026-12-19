@@ -8540,6 +8540,7 @@ impl QiCutMcpServer {
             "limit": QICUT_SAVED_CAPTION_LOOK_LIMIT,
             "saved_properties": [
                 "font_family", "font_weight", "font_stretch_percent", "font_style", "italic", "text_color", "background_color",
+                "background_padding_x_em", "background_padding_y_em",
                 "outline_width_px", "outline_width_em", "outline_color",
                 "shadow_offset_x_px", "shadow_offset_x_em", "shadow_offset_y_px",
                 "shadow_offset_y_em", "shadow_blur_px", "shadow_blur_em", "shadow_color",
@@ -8547,7 +8548,7 @@ impl QiCutMcpServer {
             ],
             "preserves_caption_size": true,
             "mutation": "Saved profile data uses a cross-process lock and atomic replace; applying a look is revision-checked and undoable.",
-            "limitations": "ASS approximates CSS relative em stroke/spacing and does not represent OpenFilm box padding/radius or glow."
+            "limitations": "ASS approximates CSS relative em stroke/spacing and represents rectangular box padding, but does not represent rounded corners, independent glyph outline plus box padding, or glow."
         });
         capabilities["caption_word_effects"] = json!({
             "tools": ["caption.word_timing.auto", "caption.word_effect"],
@@ -33798,7 +33799,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.look.apply",
-        description = "Apply one OpenFilm built-in static caption look to a captions track, one cue via cue_id, or 1..256 distinct cues via caption_ids; cue_id and caption_ids are mutually exclusive. Presets are outline, bar, bold, yellow, clean, soft-box, white-box, yellow-box, news, variety, pink, blue-edge, gold, block, neon, cinema, type, thin, or none. Without a cue selection, `none` removes all QiCut-generated track and cue looks plus typed visual overrides. With cue_id or caption_ids, `none` removes generated looks only from the selected cue scope. Authored WebVTT STYLE rules remain; the change is revision-checked, undoable, and uses the shared native subtitle preview/export renderer. A cue without a WebVTT selector ID receives a stable QiCut ID in the same transaction. Outline and shadow colors map separately; ASS edge blur approximates CSS shadow blur. A track with nontransparent cue-background CSS reserves ASS BackColour for boxes, suppressing separate shadow tags. Font stacks reduce to a platform font, and CSS box padding/radius are omitted."
+        description = "Apply one OpenFilm built-in static caption look to a captions track, one cue via cue_id, or 1..256 distinct cues via caption_ids; cue_id and caption_ids are mutually exclusive. Presets are outline, bar, bold, yellow, clean, soft-box, white-box, yellow-box, news, variety, pink, blue-edge, gold, block, neon, cinema, type, thin, or none. Without a cue selection, `none` removes all QiCut-generated track and cue looks plus typed visual overrides. With cue_id or caption_ids, `none` removes generated looks only from the selected cue scope. Authored WebVTT STYLE rules remain; the change is revision-checked, undoable, and uses the shared native subtitle preview/export renderer. A cue without a WebVTT selector ID receives a stable QiCut ID in the same transaction. Outline and shadow colors map separately; ASS edge blur approximates CSS shadow blur. Box presets map static horizontal/vertical padding to rectangular ASS boxes; rounded corners and independent glyph outline plus box padding are unsupported. A track with nontransparent cue-background CSS reserves ASS BackColour for boxes, suppressing separate shadow tags. Font stacks reduce to a platform font."
     )]
     async fn caption_look_apply(
         &self,
@@ -33905,7 +33906,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.look.saved.list",
-        description = "List up to 24 per-user caption looks saved for reuse across QiCut projects. Each saved look contains typed font, color, box, spacing, outline, shadow, and font_style values; legacy italic booleans remain readable. Caption size is not changed by applying a saved look."
+        description = "List up to 24 per-user caption looks saved for reuse across QiCut projects. Each saved look contains typed font, color, rectangular box padding, spacing, outline, shadow, and font_style values; legacy italic booleans remain readable. Caption size is not changed by applying a saved look."
     )]
     async fn caption_saved_look_list(&self) -> Json<QiCutToolResponse> {
         match QiCutCaptionLookStore::for_current_user().and_then(|store| store.list()) {
@@ -33919,7 +33920,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.look.saved.save",
-        description = "Save a per-user caption look for reuse across QiCut projects. Provide a name up to 48 characters and a typed QiCutCaptionVisualStyle. The latest 24 looks are retained. OpenFilm look variables are mapped to QiCut's supported typed fields; font size, underline, and strike are excluded so applying the saved look does not change caption size or placement. font_style preserves normal, italic, or oblique; the legacy italic boolean remains accepted and is used when font_style is omitted."
+        description = "Save a per-user caption look for reuse across QiCut projects. Provide a name up to 48 characters and a typed QiCutCaptionVisualStyle. The latest 24 looks are retained. OpenFilm look variables are mapped to QiCut's supported typed fields, including horizontal/vertical background padding from 0 to 2 em; font size, underline, and strike are excluded so applying the saved look does not change caption size or placement. font_style preserves normal, italic, or oblique; the legacy italic boolean remains accepted and is used when font_style is omitted."
     )]
     async fn caption_saved_look_save(
         &self,
@@ -33951,7 +33952,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.look.saved.apply",
-        description = "Apply a saved per-user caption look to a captions track, one cue via cue_id, or 1..256 distinct cues via caption_ids; cue_id and caption_ids are mutually exclusive. Caption size remains unchanged. Cue and style changes are assigned atomically through one revision-checked, undoable project mutation; a cue without a WebVTT ID receives a stable QiCut selector ID. Authored CSS and independent animation/word-effect styles remain intact. Track scope replaces QiCut-generated looks on all cues; cue or batch scope changes only the selected cues. ASS approximates CSS em stroke/spacing and omits OpenFilm box padding/radius and glow."
+        description = "Apply a saved per-user caption look to a captions track, one cue via cue_id, or 1..256 distinct cues via caption_ids; cue_id and caption_ids are mutually exclusive. Caption size remains unchanged. Cue and style changes are assigned atomically through one revision-checked, undoable project mutation; a cue without a WebVTT ID receives a stable QiCut selector ID. Authored CSS and independent animation/word-effect styles remain intact. Track scope replaces QiCut-generated looks on all cues; cue or batch scope changes only the selected cues. Static horizontal/vertical background padding renders as a rectangular ASS box; rounded corners and independent text outline plus box padding are unsupported."
     )]
     async fn caption_saved_look_apply(
         &self,
