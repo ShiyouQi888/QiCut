@@ -9,17 +9,132 @@ use super::{
     QiCutOpenFilmNode, qicut_page_computed_font_size_px, qicut_page_css_space_tokens,
     qicut_page_css_value,
 };
+use read_fonts::{FontRef, TableProvider};
+use std::sync::OnceLock;
+
 struct QiCutOpenFilmFlexItem {
     node_index: usize,
     order: i32,
     width: u32,
     height: u32,
+    baseline: f64,
     margin: [f64; 4],
     main_size: f64,
     grow: f64,
     shrink: f64,
     min_main: f64,
     max_main: f64,
+}
+
+fn qicut_page_flex_alignment<'a>(value: &'a str, direction: &str) -> Option<&'a str> {
+    if value.trim().eq_ignore_ascii_case("baseline") {
+        return Some(if direction == "row" {
+            "baseline"
+        } else {
+            "start"
+        });
+    }
+    qicut_page_grid_alignment(value)
+}
+
+fn qicut_page_flex_item_baseline(
+    index: usize,
+    text: Option<&str>,
+    height: u32,
+    font_size: f64,
+    nodes: &[QiCutOpenFilmNode],
+    styles: &[Vec<(String, String)>],
+    viewport: (u32, u32),
+) -> f64 {
+    let Some(node) = nodes.get(index) else {
+        return f64::from(height);
+    };
+    let Some(declarations) = styles.get(index) else {
+        return f64::from(height);
+    };
+    let has_text = text
+        .or_else(|| (!node.text.trim().is_empty()).then_some(node.text.as_str()))
+        .is_some_and(|text| !text.is_empty());
+    if !has_text {
+        return f64::from(height);
+    }
+
+    static SYSTEM_FONTS: OnceLock<fontdb::Database> = OnceLock::new();
+    let database = SYSTEM_FONTS.get_or_init(|| {
+        let mut database = fontdb::Database::new();
+        database.load_system_fonts();
+        database
+    });
+    let font_family =
+        super::qicut_page_inherited_css_value(index, nodes, styles, declarations, "font-family")
+            .map(|value| super::qicut_page_font_family(&value))
+            .unwrap_or_else(|| "Times New Roman".to_owned());
+    let font_weight =
+        super::qicut_page_inherited_css_value(index, nodes, styles, declarations, "font-weight")
+            .and_then(|value| super::qicut_parse_page_font_weight(&value))
+            .unwrap_or(400.0);
+    let font_style =
+        super::qicut_page_inherited_css_value(index, nodes, styles, declarations, "font-style")
+            .and_then(|value| super::qicut_parse_page_font_style(&value))
+            .unwrap_or(super::QiCutFontStyle::Normal);
+    let font_face_style = match font_style {
+        super::QiCutFontStyle::Normal => fontdb::Style::Normal,
+        super::QiCutFontStyle::Italic => fontdb::Style::Italic,
+        super::QiCutFontStyle::Oblique => fontdb::Style::Oblique,
+    };
+    let families = [
+        fontdb::Family::Name(&font_family),
+        fontdb::Family::SansSerif,
+    ];
+    let query = fontdb::Query {
+        families: &families,
+        weight: fontdb::Weight(font_weight.round().clamp(1.0, 1000.0) as u16),
+        style: font_face_style,
+        ..fontdb::Query::default()
+    };
+    let ascent_em = database
+        .query(&query)
+        .and_then(|face_id| {
+            database
+                .with_face_data(face_id, |data, face_index| {
+                    let font = FontRef::from_index(data, face_index).ok()?;
+                    let units_per_em = f64::from(font.head().ok()?.units_per_em());
+                    if units_per_em <= 0.0 {
+                        return None;
+                    }
+                    let ascent = font
+                        .os2()
+                        .ok()
+                        .map(|table| table.s_typo_ascender())
+                        .filter(|ascent| *ascent > 0)
+                        .map(f64::from)
+                        .or_else(|| {
+                            font.hhea()
+                                .ok()
+                                .map(|table| i16::from(table.ascender()))
+                                .filter(|ascent| *ascent > 0)
+                                .map(f64::from)
+                        })?;
+                    Some((ascent / units_per_em).clamp(0.5, 1.5))
+                })
+                .flatten()
+        })
+        .unwrap_or(0.8);
+    let line_height =
+        super::qicut_resolve_page_line_height(index, nodes, styles, declarations, font_size)
+            .ok()
+            .flatten()
+            .unwrap_or(font_size * 1.2);
+    let padding_top = qicut_page_padding(
+        declarations,
+        font_size,
+        viewport,
+        qicut_page_containing_dimensions(index, nodes, styles, viewport).0,
+    )
+    .map(|padding| padding[0])
+    .unwrap_or(0.0);
+    (padding_top + (line_height - font_size) / 2.0 + font_size * ascent_em)
+        .clamp(0.0, f64::from(height))
 }
 
 #[derive(Clone)]
@@ -665,7 +780,8 @@ fn qicut_page_resolve_flex_item_box_at_depth(
             position.trim().to_ascii_lowercase().as_str(),
             "static" | "relative"
         ) || qicut_page_css_value(style, "align-self").is_some_and(|value| {
-            !value.eq_ignore_ascii_case("auto") && qicut_page_grid_alignment(value).is_none()
+            !value.eq_ignore_ascii_case("auto")
+                && qicut_page_flex_alignment(value, &direction).is_none()
         }) || ["left", "right", "top", "bottom", "inset"]
             .into_iter()
             .any(|property| {
@@ -720,11 +836,31 @@ fn qicut_page_resolve_flex_item_box_at_depth(
         .ok()?;
         let order = qicut_page_css_value(style, "order")
             .map_or(Some(0), |value| value.parse::<i32>().ok())?;
+        let item_align = qicut_page_css_value(style, "align-self")
+            .filter(|value| !value.eq_ignore_ascii_case("auto"))
+            .or_else(|| qicut_page_css_value(parent_style, "align-items"))
+            .unwrap_or("stretch");
+        let baseline = if qicut_page_flex_alignment(item_align, &direction) == Some("baseline") {
+            qicut_page_flex_item_baseline(
+                child_index,
+                child_text,
+                height,
+                child_font_size,
+                nodes,
+                styles,
+                viewport,
+            )
+        } else if direction == "row" {
+            f64::from(height)
+        } else {
+            f64::from(width)
+        };
         items.push(QiCutOpenFilmFlexItem {
             node_index: child_index,
             order,
             width,
             height,
+            baseline,
             margin,
             main_size,
             grow: sizing.grow,
@@ -798,10 +934,10 @@ fn qicut_page_resolve_flex_item_box_at_depth(
     )?;
     let cross_start_margin = if direction == "row" { 0 } else { 3 };
     let cross_end_margin = if direction == "row" { 2 } else { 1 };
-    let mut line_cross_sizes = line_ranges
+    let line_metrics = line_ranges
         .iter()
         .map(|(start, end)| {
-            items[*start..*end]
+            let mut line_cross_size = items[*start..*end]
                 .iter()
                 .map(|item| {
                     let cross_size = if direction == "row" {
@@ -811,8 +947,42 @@ fn qicut_page_resolve_flex_item_box_at_depth(
                     };
                     cross_size + item.margin[cross_start_margin] + item.margin[cross_end_margin]
                 })
-                .fold(0.0_f64, f64::max)
+                .fold(0.0_f64, f64::max);
+            let mut baseline_ascent = 0.0_f64;
+            let mut baseline_descent = 0.0_f64;
+            let mut has_baseline_item = false;
+            if direction == "row" {
+                for item in &items[*start..*end] {
+                    let item_style = &styles[item.node_index];
+                    let align_value = qicut_page_css_value(item_style, "align-self")
+                        .filter(|value| !value.eq_ignore_ascii_case("auto"))
+                        .or_else(|| qicut_page_css_value(parent_style, "align-items"))
+                        .unwrap_or("stretch");
+                    if qicut_page_flex_alignment(align_value, &direction) != Some("baseline") {
+                        continue;
+                    }
+                    has_baseline_item = true;
+                    let cross_size = f64::from(item.height);
+                    baseline_ascent = baseline_ascent.max(item.margin[0] + item.baseline);
+                    baseline_descent =
+                        baseline_descent.max(item.margin[2] + cross_size - item.baseline);
+                }
+            }
+            if has_baseline_item {
+                line_cross_size = line_cross_size.max(baseline_ascent + baseline_descent);
+                (line_cross_size, Some(baseline_ascent))
+            } else {
+                (line_cross_size, None)
+            }
         })
+        .collect::<Vec<_>>();
+    let line_baselines = line_metrics
+        .iter()
+        .map(|(_, baseline)| *baseline)
+        .collect::<Vec<_>>();
+    let mut line_cross_sizes = line_metrics
+        .into_iter()
+        .map(|(line_cross_size, _)| line_cross_size)
         .collect::<Vec<_>>();
     let (line_cross_offset, distributed_line_gap) = if flex_wrap == "nowrap" {
         line_cross_sizes[0] = cross_available;
@@ -882,7 +1052,7 @@ fn qicut_page_resolve_flex_item_box_at_depth(
         .filter(|value| !value.eq_ignore_ascii_case("auto"))
         .or_else(|| qicut_page_css_value(parent_style, "align-items"))
         .unwrap_or("stretch");
-    let align = qicut_page_grid_alignment(align_value)?.to_owned();
+    let align = qicut_page_flex_alignment(align_value, &direction)?.to_owned();
     let main_sizes = qicut_page_flex_main_sizes(line_items, &direction, main_available, gap)?;
     let total_main = main_sizes.iter().sum::<f64>()
         + line_items.iter().map(item_main_margins).sum::<f64>()
@@ -957,6 +1127,7 @@ fn qicut_page_resolve_flex_item_box_at_depth(
                 + target_margin[0]
         }
         ("row", "flex-end" | "end") => cross_available - f64::from(item_height) - target_margin[2],
+        ("row", "baseline") => line_baselines[target_line]? - items[target_position].baseline,
         ("column", "flex-start" | "start" | "stretch") => target_margin[3],
         ("column", "center") => {
             (cross_available - f64::from(item_width) - target_margin[3] - target_margin[1]) / 2.0
@@ -1944,7 +2115,12 @@ pub(super) fn qicut_page_layout_property_is_supported(property: &str, value: &st
                 || qicut_page_css_length(value, 1_000, (1920, 1080), 32.0)
                     .is_ok_and(|length| length >= 0.0)
         }
-        "align-items" | "align-self" | "justify-items" | "justify-self" => {
+        "align-items" | "align-self" => {
+            qicut_page_grid_alignment(value).is_some()
+                || value.trim().eq_ignore_ascii_case("baseline")
+                || value.trim().eq_ignore_ascii_case("auto")
+        }
+        "justify-items" | "justify-self" => {
             qicut_page_grid_alignment(value).is_some() || value.trim().eq_ignore_ascii_case("auto")
         }
         "align-content" | "justify-content" => {
