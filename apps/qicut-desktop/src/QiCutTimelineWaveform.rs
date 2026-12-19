@@ -12,11 +12,11 @@ pub(super) fn qicut_timeline_waveform_display_level(peak_amplitude: f32, volume:
         0.0
     };
     let volume = if volume.is_finite() {
-        volume.clamp(0.0, 1.0)
+        volume.clamp(0.0, 5.0)
     } else {
         0.0
     };
-    peak.sqrt() * volume
+    (peak * volume).sqrt().min(1.0)
 }
 
 use qicut_render::QiCutWaveformPoint;

@@ -36,6 +36,7 @@ const QICUT_CAPTION_TRACK: COLORREF = 0x003C7468;
 const QICUT_CLIP_IMAGE: COLORREF = 0x00705229;
 const QICUT_CLIP_COMPOSITION: COLORREF = 0x006B4A83;
 const QICUT_CLIP_DISABLED: COLORREF = 0x003B3936;
+const QICUT_AUDIO_WAVEFORM: COLORREF = 0x00C2F59C;
 const QICUT_TIMELINE_MEDIA_CLIP_COLORS: [COLORREF; 6] = [
     0x003B4FBB, 0x006B348B, 0x007526A2, 0x00723D32, 0x003D52C5, 0x005C7627,
 ];
@@ -10520,7 +10521,7 @@ unsafe fn qicut_draw_audio_waveform(
     );
 
     unsafe {
-        let pen = CreatePen(PS_SOLID, 1, QICUT_WAVEFORM);
+        let pen = CreatePen(PS_SOLID, 1, QICUT_AUDIO_WAVEFORM);
         if pen.is_null() {
             return;
         }
@@ -10533,11 +10534,13 @@ unsafe fn qicut_draw_audio_waveform(
             layout.row_height_px,
         );
         let volume = if layout.volume.is_finite() {
-            layout.volume.clamp(0.0, 100.0) as f32
+            layout.volume.clamp(0.0, 5.0) as f32
         } else {
             1.0
         };
-        let bottom_y = layout.row_y + layout.row_height_px - 4;
+        let center_y = layout.row_y + layout.row_height_px / 2;
+        let top_limit = layout.row_y + 4;
+        let bottom_limit = layout.row_y + layout.row_height_px - 4;
         for (index, bounds) in columns.into_iter().enumerate() {
             let Some((low, high)) = bounds else {
                 continue;
@@ -10547,12 +10550,16 @@ unsafe fn qicut_draw_audio_waveform(
                 amplitude, volume,
             );
             let bar_height = (level * peak_height).round() as i32;
-            let top = bottom_y
-                .saturating_sub(bar_height.max(1))
-                .clamp(layout.row_y + 4, bottom_y);
+            let rendered_height = bar_height.max(1);
+            let top = center_y
+                .saturating_sub(rendered_height / 2)
+                .clamp(top_limit, bottom_limit);
+            let bottom = top
+                .saturating_add(rendered_height)
+                .clamp(top.saturating_add(1), bottom_limit);
             let x = layout.left + index as i32;
             let _ = MoveToEx(hdc, x, top, std::ptr::null_mut());
-            let _ = LineTo(hdc, x, bottom_y + 1);
+            let _ = LineTo(hdc, x, bottom);
         }
         SelectObject(hdc, previous);
         DeleteObject(pen as _);
