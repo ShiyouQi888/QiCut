@@ -10543,8 +10543,10 @@ unsafe fn qicut_draw_audio_waveform(
                 continue;
             };
             let amplitude = low.abs().max(high.abs()).clamp(0.0, 1.0);
-            let level = amplitude * volume;
-            let bar_height = (level.min(1.0) * peak_height).round() as i32;
+            let level = super::qicut_timeline_waveform::qicut_timeline_waveform_display_level(
+                amplitude, volume,
+            );
+            let bar_height = (level * peak_height).round() as i32;
             let top = bottom_y
                 .saturating_sub(bar_height.max(1))
                 .clamp(layout.row_y + 4, bottom_y);

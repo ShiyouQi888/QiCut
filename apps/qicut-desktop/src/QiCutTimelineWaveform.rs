@@ -4,6 +4,21 @@ pub(super) fn qicut_timeline_waveform_peak_height(row_height_px: i32) -> f32 {
     row_height_px.saturating_sub(8).max(1) as f32
 }
 
+/// Expand quiet source peaks for timeline readability while preserving silence and clip gain.
+pub(super) fn qicut_timeline_waveform_display_level(peak_amplitude: f32, volume: f32) -> f32 {
+    let peak = if peak_amplitude.is_finite() {
+        peak_amplitude.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let volume = if volume.is_finite() {
+        volume.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    peak.sqrt() * volume
+}
+
 use qicut_render::QiCutWaveformPoint;
 use std::ops::Range;
 
