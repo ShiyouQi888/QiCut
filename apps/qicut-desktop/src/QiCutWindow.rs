@@ -80,6 +80,8 @@ pub(super) mod qicut_vision_tools;
 mod qicut_window_chrome;
 #[path = "QiCutWorkspaceLayout.rs"]
 mod qicut_workspace_layout;
+#[path = "QiCutWorkspaceSplitters.rs"]
+mod qicut_workspace_splitters;
 
 use std::{
     ffi::{OsString, c_void},
@@ -130,17 +132,18 @@ use windows_sys::Win32::{
             DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, EN_CHANGE, EN_KILLFOCUS,
             EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN,
             EnumChildWindows, GetClientRect, GetCursorPos, GetDlgCtrlID, GetDlgItem, GetMessageW,
-            GetWindowTextLengthW, GetWindowTextW, HMENU, HTCAPTION, HTCLIENT, IDC_ARROW, IDYES,
-            IsZoomed, KillTimer, LoadCursorW, MB_ICONWARNING, MB_YESNO, MF_CHECKED, MF_GRAYED,
-            MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, MoveWindow, PostMessageW,
-            PostQuitMessage, RegisterClassW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-            SW_SHOW, SW_SHOWMAXIMIZED, SendMessageW, SetTimer, SetWindowTextW, ShowWindow,
-            TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_CAPTURECHANGED,
-            WM_CHAR, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DRAWITEM, WM_DROPFILES,
-            WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL,
-            WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT,
-            WM_RBUTTONDOWN, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION,
-            WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+            GetWindowTextLengthW, GetWindowTextW, HMENU, HTCAPTION, HTCLIENT, IDC_ARROW,
+            IDC_SIZEWE, IDYES, IsZoomed, KillTimer, LoadCursorW, MB_ICONWARNING, MB_YESNO,
+            MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, MoveWindow,
+            PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
+            SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SendMessageW, SetCursor, SetTimer,
+            SetWindowTextW, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+            TranslateMessage, WM_CAPTURECHANGED, WM_CHAR, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT,
+            WM_DESTROY, WM_DRAWITEM, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+            WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST,
+            WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN,
+            WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE,
+            WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -500,17 +503,67 @@ pub(super) fn qicut_media_panel_width() -> i32 {
 }
 static QICUT_MEDIA_PANEL_WIDTH: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(360);
+static QICUT_WORKSPACE_LAYOUT_ERROR_REPORTED: AtomicBool = AtomicBool::new(false);
 
 fn qicut_update_workspace_width(hwnd: HWND) {
     let mut client = RECT::default();
     if unsafe { GetClientRect(hwnd, &mut client) } != 0 {
+        if let Err(error) = qicut_workspace_splitters::qicut_workspace_splitter_initialize()
+            && !QICUT_WORKSPACE_LAYOUT_ERROR_REPORTED.swap(true, Ordering::Relaxed)
+        {
+            qicut_set_status(format!(
+                "Workspace layout preferences unavailable; using defaults: {error}"
+            ));
+        }
         let width = client.right.max(0);
         qicut_timeline::qicut_resize_timeline_for_window(client.bottom);
         let inspector = qicut_editor::qicut_inspector_panel_width(width);
-        let preferred = (width * 28 / 100).clamp(300, 760);
+        let preferred = (width
+            * qicut_workspace_splitters::qicut_workspace_media_panel_percent_tenths()
+            / 1_000)
+            .clamp(300, 760);
         let available = (width - inspector - 220).max(0);
         QICUT_MEDIA_PANEL_WIDTH.store(preferred.min(available), Ordering::Relaxed);
     }
+}
+
+fn qicut_relayout_workspace_children(hwnd: HWND) {
+    unsafe {
+        qicut_update_workspace_width(hwnd);
+        qicut_editor::qicut_clear_timeline_skim_preview();
+        qicut_layout_toolbar(hwnd);
+        qicut_layout_preview_controls(hwnd);
+        qicut_layout_media_controls(hwnd);
+        qicut_layout_sequence_controls(hwnd);
+        qicut_layout_sequence_settings_controls(hwnd);
+        qicut_layout_track_state_controls(hwnd);
+        qicut_layout_caption_controls(hwnd);
+        qicut_layout_review_controls(hwnd);
+        qicut_layout_canvas_controls(hwnd);
+        qicut_layout_keyframe_controls(hwnd);
+        qicut_layout_text_animation_controls(hwnd);
+        qicut_apply_preview_fullscreen_child_visibility(hwnd);
+    }
+}
+
+unsafe fn qicut_workspace_panel_splitter_at(
+    hwnd: HWND,
+    x: i32,
+    y: i32,
+) -> Option<qicut_workspace_splitters::QiCutWorkspaceSplitter> {
+    let mut client = RECT::default();
+    if unsafe { GetClientRect(hwnd, &mut client) } == 0 {
+        return None;
+    }
+    let inspector_width = qicut_editor::qicut_inspector_panel_width(client.right);
+    qicut_workspace_splitters::qicut_workspace_splitter_hit_test(
+        x,
+        y,
+        48,
+        qicut_timeline::qicut_timeline_top(client.bottom).saturating_sub(8),
+        qicut_media_panel_width(),
+        client.right.saturating_sub(inspector_width),
+    )
 }
 pub(super) const QICUT_TIMELINE_CONTENT_LEFT: i32 = 168;
 const QICUT_MEDIA_LIST_TOP: i32 = 164;
@@ -730,20 +783,7 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_SIZE => {
-                qicut_update_workspace_width(hwnd);
-                qicut_editor::qicut_clear_timeline_skim_preview();
-                qicut_layout_toolbar(hwnd);
-                qicut_layout_preview_controls(hwnd);
-                qicut_layout_media_controls(hwnd);
-                qicut_layout_sequence_controls(hwnd);
-                qicut_layout_sequence_settings_controls(hwnd);
-                qicut_layout_track_state_controls(hwnd);
-                qicut_layout_caption_controls(hwnd);
-                qicut_layout_review_controls(hwnd);
-                qicut_layout_canvas_controls(hwnd);
-                qicut_layout_keyframe_controls(hwnd);
-                qicut_layout_text_animation_controls(hwnd);
-                qicut_apply_preview_fullscreen_child_visibility(hwnd);
+                qicut_relayout_workspace_children(hwnd);
                 0
             }
             WM_NCCALCSIZE => 0,
@@ -766,6 +806,19 @@ unsafe extern "system" fn qicut_window_proc(
                     IsZoomed(hwnd) != 0,
                 )
                 .unwrap_or(HTCLIENT as LRESULT)
+            }
+            WM_SETCURSOR if lparam as u16 == HTCLIENT as u16 => {
+                let mut point = POINT::default();
+                if GetCursorPos(&mut point) != 0 {
+                    ScreenToClient(hwnd, &mut point);
+                    if qicut_workspace_splitters::qicut_workspace_splitter_active()
+                        || qicut_workspace_panel_splitter_at(hwnd, point.x, point.y).is_some()
+                    {
+                        SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
+                        return 1;
+                    }
+                }
+                DefWindowProcW(hwnd, message, wparam, lparam)
             }
             WM_TIMER if wparam == QICUT_INSPECTOR_PREVIEW_TIMER => {
                 KillTimer(hwnd, QICUT_INSPECTOR_PREVIEW_TIMER);
@@ -1127,6 +1180,16 @@ unsafe extern "system" fn qicut_window_proc(
                 if qicut_window_chrome::qicut_is_chrome_drag_point(y) {
                     ReleaseCapture();
                     SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
+                    return 0;
+                }
+                if let Some(splitter) =
+                    qicut_workspace_panel_splitter_at(hwnd, (lparam as i16) as i32, y)
+                    && qicut_workspace_splitters::qicut_workspace_splitter_begin(
+                        splitter,
+                        qicut_editor::qicut_inspector_is_wide(),
+                    )
+                {
+                    SetCapture(hwnd);
                     return 0;
                 }
                 if qicut_zoom_bar_input(hwnd, lparam, false) {
@@ -1524,6 +1587,16 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_track_mouse_leave(hwnd);
                 let mut client = RECT::default();
                 GetClientRect(hwnd, &mut client);
+                if qicut_workspace_splitters::qicut_workspace_splitter_update(
+                    (lparam as i16) as i32,
+                    client.right,
+                    qicut_media_panel_width(),
+                    qicut_editor::qicut_inspector_panel_width(client.right),
+                ) {
+                    qicut_relayout_workspace_children(hwnd);
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_editor::qicut_preview_pan_active() {
                     qicut_editor::qicut_update_preview_pan(
                         (lparam as i16) as i32,
@@ -1859,6 +1932,14 @@ unsafe extern "system" fn qicut_window_proc(
             }
             WM_CAPTURECHANGED => {
                 QICUT_ZOOM_DRAG.store(false, Ordering::Relaxed);
+                if qicut_workspace_splitters::qicut_workspace_splitter_active() {
+                    let result = qicut_workspace_splitters::qicut_workspace_splitter_finish();
+                    qicut_relayout_workspace_children(hwnd);
+                    if let Err(error) = result {
+                        qicut_set_status(format!("Workspace panel sizes were not saved: {error}"));
+                    }
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 if qicut_editor::qicut_timeline_hand_pan_active() {
                     qicut_editor::qicut_cancel_timeline_hand_pan();
                     InvalidateRect(hwnd, null(), 0);
@@ -1994,6 +2075,24 @@ unsafe extern "system" fn qicut_window_proc(
                 if QICUT_ZOOM_DRAG.swap(false, Ordering::Relaxed) {
                     qicut_zoom_bar_input(hwnd, lparam, true);
                     ReleaseCapture();
+                    return 0;
+                }
+                if qicut_workspace_splitters::qicut_workspace_splitter_active() {
+                    let mut client = RECT::default();
+                    GetClientRect(hwnd, &mut client);
+                    qicut_workspace_splitters::qicut_workspace_splitter_update(
+                        (lparam as i16) as i32,
+                        client.right,
+                        qicut_media_panel_width(),
+                        qicut_editor::qicut_inspector_panel_width(client.right),
+                    );
+                    let result = qicut_workspace_splitters::qicut_workspace_splitter_finish();
+                    ReleaseCapture();
+                    qicut_relayout_workspace_children(hwnd);
+                    if let Err(error) = result {
+                        qicut_set_status(format!("Workspace panel sizes were not saved: {error}"));
+                    }
+                    InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
                 if qicut_editor::qicut_preview_pan_active() {

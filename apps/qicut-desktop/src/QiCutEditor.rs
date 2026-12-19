@@ -21857,12 +21857,16 @@ pub(super) fn qicut_color_style_hover_preview_playback_allowed(state: &QiCutDesk
     state.playback.is_none()
 }
 pub(super) fn qicut_inspector_panel_width(client_width: i32) -> i32 {
-    let preferred_width = if QICUT_WIDE_COLOR_STYLES_PANEL_ACTIVE.load(Ordering::Relaxed) {
-        (client_width / 3).clamp(400, 540)
-    } else {
-        (client_width * 22 / 100).clamp(280, 600)
-    };
+    let wide = QICUT_WIDE_COLOR_STYLES_PANEL_ACTIVE.load(Ordering::Relaxed);
+    let preferred_width = (client_width
+        * super::qicut_workspace_splitters::qicut_workspace_inspector_panel_percent_tenths(wide)
+        / 1_000)
+        .clamp(if wide { 400 } else { 280 }, if wide { 540 } else { 600 });
     preferred_width.min(client_width.saturating_sub(390).max(0))
+}
+
+pub(super) fn qicut_inspector_is_wide() -> bool {
+    QICUT_WIDE_COLOR_STYLES_PANEL_ACTIVE.load(Ordering::Relaxed)
 }
 
 pub(super) fn qicut_color_style_grid_columns(panel_width: i32) -> usize {

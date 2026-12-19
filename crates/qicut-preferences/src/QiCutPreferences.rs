@@ -53,6 +53,12 @@ pub use qicut_timeline_magnet::QiCutTimelineMagnetStore;
 mod qicut_timeline_linkage;
 pub use qicut_timeline_linkage::QiCutTimelineLinkageStore;
 
+#[path = "QiCutWorkspaceLayoutPreferences.rs"]
+mod qicut_workspace_layout_preferences;
+pub use qicut_workspace_layout_preferences::{
+    QiCutWorkspaceLayoutPreferences, QiCutWorkspaceLayoutStore,
+};
+
 #[path = "QiCutVideoExportSettings.rs"]
 mod qicut_video_export_settings;
 pub use qicut_video_export_settings::{
@@ -92,6 +98,8 @@ pub enum QiCutPreferencesError {
     InvalidCanvasMaterials(String),
     #[error("installed QiCut Canvas template was not found: {0}")]
     CanvasTemplateNotFound(String),
+    #[error("invalid QiCut workspace layout preference: {0}")]
+    InvalidWorkspaceLayout(String),
 }
 
 pub fn qicut_user_config_directory() -> Result<PathBuf, QiCutPreferencesError> {
