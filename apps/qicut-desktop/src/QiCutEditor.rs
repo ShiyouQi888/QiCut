@@ -5109,20 +5109,23 @@ fn qicut_open_project_state(path: PathBuf) -> Result<QiCutDesktopState, String> 
                 track.enabled
                     && matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
             })
-            .find_map(|track| {
+            .flat_map(|track| {
                 track
                     .clips
                     .iter()
-                    .filter(|clip| clip.enabled && clip.start_us == 0)
-                    .min_by_key(|clip| &clip.id)
-                    .map(|clip| (track.id.clone(), clip.id.clone()))
+                    .filter(|clip| clip.enabled)
+                    .map(move |clip| (track, clip))
             })
+            .min_by_key(|(_, clip)| (clip.start_us, clip.id.as_str()))
+            .map(|(track, clip)| (track.id.clone(), clip.id.clone(), clip.start_us))
     });
     let selected_track_id = initial_clip
         .as_ref()
-        .map(|(track, _)| track.clone())
+        .map(|(track, _, _)| track.clone())
         .or(selected_track_id);
-    let selected_clip_id = initial_clip.map(|(_, clip)| clip);
+    let (selected_clip_id, playhead_us) = initial_clip
+        .map(|(_, clip, start_us)| (Some(clip), start_us))
+        .unwrap_or((None, 0));
     let selected_canvas_board_id = project.canvases.first().map(|board| board.id.clone());
     Ok(QiCutDesktopState {
         store: Some(store),
@@ -5132,6 +5135,7 @@ fn qicut_open_project_state(path: PathBuf) -> Result<QiCutDesktopState, String> 
         selected_clip_id: selected_clip_id.clone(),
         selected_clip_ids: selected_clip_id.into_iter().collect(),
         selected_track_id,
+        playhead_us,
         selected_canvas_board_id,
         timeline_snap_enabled: true,
         timeline_magnet_enabled: qicut_timeline_magnet_preference(),
