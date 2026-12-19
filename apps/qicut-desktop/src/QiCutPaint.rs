@@ -9238,7 +9238,7 @@ unsafe fn qicut_draw_track_row(
         let track_label = qicut_timeline_elide_label(&track.name, 10);
         qicut_draw_text(
             hdc,
-            52,
+            48,
             track_center_y,
             &track_label,
             if !track.enabled {

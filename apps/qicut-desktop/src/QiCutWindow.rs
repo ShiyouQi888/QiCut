@@ -509,7 +509,7 @@ fn qicut_update_workspace_width(hwnd: HWND) {
         QICUT_MEDIA_PANEL_WIDTH.store(preferred.min(available), Ordering::Relaxed);
     }
 }
-pub(super) const QICUT_TIMELINE_CONTENT_LEFT: i32 = 180;
+pub(super) const QICUT_TIMELINE_CONTENT_LEFT: i32 = 168;
 const QICUT_MEDIA_LIST_TOP: i32 = 164;
 const QICUT_MEDIA_PREVIEW_LIST_TOP: i32 = 230;
 pub(super) fn qicut_media_list_top(preview_card_visible: bool) -> i32 {
@@ -4384,7 +4384,7 @@ unsafe fn qicut_layout_track_state_controls(hwnd: HWND) {
         }
         Some(controls)
     });
-    let lefts = [124, 0, 148, 0, 0];
+    let lefts = [117, 0, 137, 0, 0];
     for row in 0..5_usize {
         let track_state = visible_tracks.as_ref().and_then(|tracks| tracks.get(row));
         let (row_offset, row_height) = visible_tracks
@@ -4409,7 +4409,7 @@ unsafe fn qicut_layout_track_state_controls(hwnd: HWND) {
                 _ => None,
             };
             unsafe {
-                MoveWindow(button, left, top, 22, 24, 1);
+                MoveWindow(button, left, top, 20, 24, 1);
                 if let Some(label) = label.filter(|_| left > 0) {
                     SetWindowTextW(button, qicut_wide(label).as_ptr());
                     ShowWindow(button, SW_SHOW);
