@@ -796,7 +796,7 @@ pub enum QiCutTrackKind {
 
 pub const QICUT_TRACK_HEIGHT_MIN_PX: u16 = 28;
 pub const QICUT_TRACK_HEIGHT_MAX_PX: u16 = 160;
-pub const QICUT_MAIN_VIDEO_TRACK_HEIGHT_MIN_PX: u16 = 64;
+pub const QICUT_MAIN_VIDEO_TRACK_HEIGHT_MIN_PX: u16 = 52;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -812,7 +812,7 @@ impl QiCutTrack {
             QICUT_TRACK_HEIGHT_MIN_PX
         } else {
             self.timeline_height_px.unwrap_or(match self.kind {
-                QiCutTrackKind::Video if track_index == 0 => 68,
+                QiCutTrackKind::Video if track_index == 0 => 52,
                 QiCutTrackKind::Video => 52,
                 QiCutTrackKind::Audio => 52,
                 QiCutTrackKind::Overlay => 52,

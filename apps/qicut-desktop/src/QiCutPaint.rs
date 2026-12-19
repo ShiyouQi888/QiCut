@@ -309,7 +309,7 @@ unsafe fn qicut_draw_workspace_contents(
             && width >= 1150
         {
             let title = qicut_canvas_truncate(&project.name, 42);
-            let title_x = (width / 2 - 60).max(680);
+            let title_x = width / 2;
             qicut_draw_text(hdc, title_x, 15, &title, QICUT_TEXT);
             let title_width = title
                 .chars()
@@ -441,11 +441,50 @@ unsafe fn qicut_draw_workspace_contents(
             },
             QICUT_ACCENT,
         );
-        qicut_draw_text(hdc, 10, height - 19, &state.status, QICUT_TEXT_MUTED);
+        if qicut_status_requires_attention(&state.status) {
+            let toast_width = (width - 16).clamp(180, 720);
+            let toast = qicut_canvas_truncate(&state.status, ((toast_width - 24) / 8) as usize);
+            let toast_bounds = RECT {
+                left: 8,
+                top: height - 34,
+                right: 8 + toast_width,
+                bottom: height - 6,
+            };
+            qicut_fill_round_rect(hdc, toast_bounds, QICUT_PANEL_ALT, 8);
+            qicut_draw_panel_border(hdc, toast_bounds);
+            qicut_draw_text(hdc, 18, height - 27, &toast, QICUT_TEXT);
+        }
         if state.busy {
             qicut_draw_text(hdc, width - 150, height - 19, "WORKING…", QICUT_ACCENT);
         }
     }
+}
+
+fn qicut_status_requires_attention(status: &str) -> bool {
+    let status = status.to_ascii_lowercase();
+    [
+        "failed",
+        "failure",
+        "could not",
+        "couldn't",
+        "unavailable",
+        "error",
+        "invalid",
+        "not supported",
+        "not allowed",
+        "not found",
+        "rejected",
+        "cannot",
+        "can't",
+        "must be",
+        "is required",
+        "missing",
+        "no longer available",
+        "cancelled",
+        "canceled",
+    ]
+    .iter()
+    .any(|phrase| status.contains(phrase))
 }
 
 unsafe fn qicut_draw_canvas_workspace(
