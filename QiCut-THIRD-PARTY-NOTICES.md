@@ -1,5 +1,9 @@
 # QiCut third-party notices
 
+## OpenFilm title templates and bundled display fonts
+
+`crates/qicut-openfilm/src/QiCut-OpenFilm-Title-Library.json` embeds 76 hand-authored OpenFilm graphic title pages and their poster JPEGs; OpenFilm dedicates its built-in text library to the public domain under CC0 1.0. The `text` template also embeds OpenFilm's local font files and license notices: Smiley Sans (atelierAnchor) and ZCOOL KuaiLe (Google Fonts project), each under the SIL Open Font License 1.1. QiCut imports supported TTF/OTF faces into project-managed font storage and retains this notice; WOFF2 is not currently imported. Source JavaScript is not executed.
+
 ## OpenFilm camera/HDR input and display output transforms
 
 `crates/qicut-project/QiCut-Color-Transforms/QiCut-in-*.ctf` bundles OpenFilm's named Rec.709, HLG, PQ, Apple Log, Sony S-Log3, ARRI LogC, Canon Log, Panasonic V-Log, Fujifilm F-Log, Nikon N-Log, DJI D-Log, and Blackmagic Film Gen 5 input transforms. `QiCut-out-rec709.ctf` bundles OpenFilm ColorDesk's default ACEScct-to-SDR-Rec.709 output transform (ACES 2.0, 100 nit, Rec.1886). These are converted through QiCut's bounded CTF importer and stored as project-managed LUTs when selected. The source files are from `packages/openfilm/src/color/transforms/` and remain under OpenFilm contributors' MIT license.

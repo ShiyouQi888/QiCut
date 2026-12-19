@@ -6094,6 +6094,54 @@ pub struct QiCutCompositionCreateClipInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTitleTemplateCatalogInput {
+    pub project_id: String,
+    /// Optional case-insensitive search across name, category, ID and editable field names.
+    #[schemars(length(max = 128))]
+    pub query: Option<String>,
+    /// Zero-based result offset, bounded to 0–100000.
+    pub offset: Option<usize>,
+    /// Page size, 1–64. Defaults to 24.
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTitleTemplatePreviewInput {
+    pub project_id: String,
+    /// Exact template ID returned by title.template.catalog.
+    #[schemars(length(min = 1, max = 96))]
+    pub template_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTitleTemplateApplyInput {
+    pub project_id: String,
+    /// Exact template ID returned by title.template.catalog.
+    #[schemars(length(min = 1, max = 96))]
+    pub template_id: String,
+    pub sequence_id: String,
+    /// Existing overlay track, or a new ID when create_overlay_track=true.
+    pub track_id: String,
+    /// Create an Overlay lane in the same transaction when no suitable lane exists.
+    pub create_overlay_track: Option<bool>,
+    /// Project-unique IDs for the native composition and timeline clip.
+    #[schemars(length(min = 1, max = 128))]
+    pub composition_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub clip_id: String,
+    /// Timeline start in integer microseconds.
+    pub start_us: u64,
+    /// Optional text field replacements keyed by the names returned in the catalog.
+    #[serde(default)]
+    pub text_overrides: BTreeMap<String, String>,
+    /// Accept a native static subset when the importer reports unsupported source content.
+    pub allow_partial: Option<bool>,
+    pub expected_revision: u64,
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutCompositionDeleteInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -7671,6 +7719,9 @@ impl QiCutMcpServer {
                 "history.inspect",
                 "history.undo",
                 "history.redo",
+                "title.template.catalog",
+                "title.template.preview",
+                "title.template.apply",
                 "composition.create",
                 "composition.create_clip",
                 "composition.delete",
@@ -8539,6 +8590,20 @@ impl QiCutMcpServer {
             "diagnostic_policy": "Rejects skipped elements and importer diagnostics unless allow_partial=true",
             "external_assets_supported": false,
             "javascript_executed": false
+        });
+        capabilities["openfilm_title_templates"] = json!({
+            "available": true,
+            "template_count": qicut_openfilm::qicut_openfilm_title_template_catalog()
+                .map_or(0, |templates| templates.len()),
+            "tools": ["title.template.catalog", "title.template.preview", "title.template.apply"],
+            "license": "CC0 1.0",
+            "search_fields": ["template_id", "name", "category", "editable_field_names"],
+            "placement": "native editable composition on an unlocked overlay track at start_us; create_overlay_track=true atomically creates a missing lane",
+            "editable_content": ["native text layers", "project-local TTF/OTF fonts", "composition transforms and keyframes"],
+            "text_overrides": "title.template.apply accepts catalog field names and validates values before static conversion",
+            "mutation": "composition, native title clip, imported font registrations and provenance commit in one revision-checked undoable operation",
+            "partial_conversion": "unsupported elements and diagnostics require allow_partial=true",
+            "source_javascript_executed": false
         });
         capabilities["community_template_application"] = json!({
             "tool": "clip.apply_community_template",
@@ -36351,6 +36416,272 @@ impl QiCutMcpServer {
         })
         .await
         {
+            Ok(Ok(data)) => Self::response_ok(data),
+            Ok(Err((code, message))) => Self::response_error(code, message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "title.template.catalog",
+        description = "Search and page through the 76 bundled OpenFilm CC0 title templates. Returns native import IDs, categories, durations, editable text fields and CSS-variable fields. Use title.template.preview for the poster, then title.template.apply to place one editable native composition on an unlocked overlay track. Read-only; no browser or source JavaScript is used."
+    )]
+    fn title_template_catalog(
+        &self,
+        Parameters(input): Parameters<QiCutTitleTemplateCatalogInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let query = input.query.as_deref().unwrap_or_default().trim();
+        if query.len() > 128 {
+            return Self::response_error("INVALID_QUERY", "query must be at most 128 bytes");
+        }
+        let offset = input.offset.unwrap_or(0);
+        let limit = input.limit.unwrap_or(24);
+        if offset > 100_000 || !(1..=64).contains(&limit) {
+            return Self::response_error(
+                "INVALID_PAGINATION",
+                "offset must be 0–100000 and limit must be 1–64",
+            );
+        }
+        let templates = match qicut_openfilm::qicut_openfilm_search_title_templates(query) {
+            Ok(templates) => templates,
+            Err(error) => return Self::response_error("TITLE_CATALOG_INVALID", error),
+        };
+        let total = templates.len();
+        let results: Vec<_> = templates
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|template| {
+                json!({
+                    "template_id": template.id,
+                    "name": template.name,
+                    "category": template.category,
+                    "duration_us": template.duration_us,
+                    "license": "CC0 1.0",
+                    "poster_available": true,
+                    "editable_fields": template.editable_fields.iter().map(|field| json!({
+                        "name": field.name,
+                        "kind": field.kind,
+                        "selector": field.selector,
+                        "css_variable": field.css_variable
+                    })).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "project_revision": project.revision,
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "next_offset": (offset + results.len() < total).then_some(offset + results.len()),
+            "query": if query.is_empty() { None } else { Some(query) },
+            "templates": results,
+            "source_javascript_executed": false
+        }))
+    }
+
+    #[tool(
+        name = "title.template.preview",
+        description = "Return the bundled JPEG poster for one exact title template as MCP image content. This is read-only and does not download or execute the source page."
+    )]
+    fn title_template_preview(
+        &self,
+        Parameters(input): Parameters<QiCutTitleTemplatePreviewInput>,
+    ) -> CallToolResult {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return CallToolResult::structured_error(json!({
+                "code": "PROJECT_ACCESS_ERROR",
+                "message": message
+            }));
+        }
+        let template = match qicut_openfilm::qicut_openfilm_title_template_info(&input.template_id)
+        {
+            Ok(Some(template)) => template,
+            Ok(None) => {
+                return CallToolResult::structured_error(json!({
+                    "code": "TITLE_TEMPLATE_NOT_FOUND",
+                    "message": format!("unknown QiCut title template: {}", input.template_id)
+                }));
+            }
+            Err(error) => {
+                return CallToolResult::structured_error(json!({
+                    "code": "TITLE_CATALOG_INVALID",
+                    "message": error
+                }));
+            }
+        };
+        let mut response = CallToolResult::success(vec![
+            ContentBlock::image(
+                base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    &template.poster_jpeg,
+                ),
+                "image/jpeg",
+            ),
+            ContentBlock::text("Bundled QiCut/OpenFilm CC0 title template poster."),
+        ]);
+        response.structured_content = Some(json!({
+            "project_id": input.project_id,
+            "template_id": template.id,
+            "name": template.name,
+            "category": template.category,
+            "license": "CC0 1.0",
+            "project_mutated": false
+        }));
+        response
+    }
+
+    #[tool(
+        name = "title.template.apply",
+        description = "Convert one bundled OpenFilm CC0 title page into an editable native QiCut composition and place it at start_us on an unlocked overlay track. If no overlay lane exists, create_overlay_track=true creates one atomically using track_id. Optional text_overrides use exact editable text field names from title.template.catalog. Managed local font files, the lane when requested, the composition, the timeline clip and provenance commit in one revision-checked undoable operation. Conversion is static: source JavaScript never executes. Unsupported elements or conversion notes are rejected unless allow_partial=true."
+    )]
+    async fn title_template_apply(
+        &self,
+        Parameters(input): Parameters<QiCutTitleTemplateApplyInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if project.revision != input.expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected revision {}, current project revision is {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        let Some(sequence) = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == input.sequence_id)
+        else {
+            return Self::response_error("NOT_FOUND", "sequence_id was not found");
+        };
+        let create_overlay_track = input.create_overlay_track.unwrap_or(false);
+        let track = sequence
+            .tracks
+            .iter()
+            .find(|track| track.id == input.track_id);
+        if create_overlay_track {
+            if track.is_some() {
+                return Self::response_error(
+                    "INVALID_TRACK",
+                    "track_id must be new when create_overlay_track=true",
+                );
+            }
+        } else {
+            let Some(track) = track else {
+                return Self::response_error("NOT_FOUND", "track_id was not found");
+            };
+            if track.kind != QiCutTrackKind::Overlay || track.locked {
+                return Self::response_error(
+                    "INVALID_TRACK",
+                    "title templates require an unlocked overlay track",
+                );
+            }
+        }
+        match qicut_openfilm::qicut_openfilm_title_template_info(&input.template_id) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Self::response_error(
+                    "TITLE_TEMPLATE_NOT_FOUND",
+                    format!("unknown title template: {}", input.template_id),
+                );
+            }
+            Err(error) => return Self::response_error("TITLE_CATALOG_INVALID", error),
+        }
+        let store = self.store.clone();
+        let allow_partial = input.allow_partial.unwrap_or(false);
+        let task = tokio::task::spawn_blocking(move || {
+            let project_root = store
+                .manifest_path()
+                .parent()
+                .ok_or_else(|| {
+                    ("PROJECT_PATH_ERROR".to_owned(), "project manifest has no parent directory".to_owned())
+                })?
+                .to_path_buf();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .map_err(|error| ("INTERNAL".to_owned(), error.to_string()))?;
+            let imported = runtime
+                .block_on(qicut_openfilm::qicut_openfilm_import_title_template(
+                    &input.template_id,
+                    &input.composition_id,
+                    &input.text_overrides,
+                    &project_root,
+                ))
+                .map_err(|error| ("TITLE_TEMPLATE_IMPORT_FAILED".to_owned(), error))?;
+            if !allow_partial
+                && (imported.skipped_element_count > 0 || !imported.diagnostics.is_empty())
+            {
+                let message = format!(
+                    "title conversion reported {} skipped elements and {} diagnostics; set allow_partial=true to accept the native subset",
+                    imported.skipped_element_count,
+                    imported.diagnostics.len()
+                );
+                qicut_openfilm::qicut_openfilm_discard_title_template_files(
+                    &imported.created_font_files,
+                );
+                return Err(("TITLE_TEMPLATE_PARTIAL".to_owned(), message));
+            }
+            if input.start_us.checked_add(imported.composition.duration_us).is_none() {
+                qicut_openfilm::qicut_openfilm_discard_title_template_files(
+                    &imported.created_font_files,
+                );
+                return Err((
+                    "INVALID_POSITION".to_owned(),
+                    "title clip end time exceeds the supported range".to_owned(),
+                ));
+            }
+            let layer_count = imported.imported_layer_count;
+            let skipped_element_count = imported.skipped_element_count;
+            let diagnostics = imported.diagnostics;
+            let font_count = imported.fonts.len();
+            let duration_us = imported.composition.duration_us;
+            let font_files = imported.created_font_files.clone();
+            let command = QiCutEditCommand::ImportTitleTemplateClip {
+                sequence_id: input.sequence_id.clone(),
+                track_id: input.track_id.clone(),
+                create_overlay_track,
+                composition: imported.composition,
+                fonts: imported.fonts,
+                clip_id: input.clip_id.clone(),
+                start_us: input.start_us,
+            };
+            match store.apply(&input.operation_id, input.expected_revision, command) {
+                Ok(mutation) => Ok(json!({
+                    "project_id": input.project_id,
+                    "mutation": mutation,
+                    "template_id": input.template_id,
+                    "sequence_id": input.sequence_id,
+                    "track_id": input.track_id,
+                    "composition_id": input.composition_id,
+                    "clip_id": input.clip_id,
+                    "start_us": input.start_us,
+                    "duration_us": duration_us,
+                    "imported_layer_count": layer_count,
+                    "imported_font_count": font_count,
+                    "skipped_element_count": skipped_element_count,
+                    "diagnostics": diagnostics,
+                    "license": "CC0 1.0",
+                    "source_javascript_executed": false
+                })),
+                Err(error) => {
+                    qicut_openfilm::qicut_openfilm_discard_title_template_files(&font_files);
+                    Err((error.code().to_owned(), error.to_string()))
+                }
+            }
+        })
+        .await;
+        match task {
             Ok(Ok(data)) => Self::response_ok(data),
             Ok(Err((code, message))) => Self::response_error(code, message),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),

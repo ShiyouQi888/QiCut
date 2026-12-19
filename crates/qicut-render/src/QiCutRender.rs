@@ -84,7 +84,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use fontdb::{Database as QiCutFontDatabase, Family as QiCutFontFamily, Query as QiCutFontQuery};
+use fontdb::{
+    Database as QiCutFontDatabase, Family as QiCutFontFamily, Query as QiCutFontQuery,
+    Source as QiCutFontSource, Stretch as QiCutFontStretch, Style as QiCutFontDbStyle,
+    Weight as QiCutFontDbWeight,
+};
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 pub use qicut_animated_sticker::{
     QiCutRenderedSticker, QiCutStickerPreviewFrame, QiCutStickerRenderError,
@@ -7738,7 +7742,11 @@ fn qicut_resolve_project_font_file(
             )
         })
     else {
-        return Ok(None);
+        return Ok(qicut_resolve_system_font_file(
+            &requested_families,
+            weight,
+            style,
+        ));
     };
     store
         .resolve_asset_path(&font.relative_path)
@@ -7746,14 +7754,91 @@ fn qicut_resolve_project_font_file(
         .map_err(|error| QiCutRenderError::Media(error.to_string()))
 }
 
-fn qicut_text_draw_font_options(font_selector: &str, font_file: Option<&Path>) -> String {
+fn qicut_resolve_system_font_file(
+    requested_families: &[&str],
+    weight: f64,
+    style: QiCutFontStyle,
+) -> Option<PathBuf> {
+    let database = qicut_system_font_database();
+    let style = match style {
+        QiCutFontStyle::Normal => QiCutFontDbStyle::Normal,
+        QiCutFontStyle::Italic => QiCutFontDbStyle::Italic,
+        QiCutFontStyle::Oblique => QiCutFontDbStyle::Oblique,
+    };
+    let weight = QiCutFontDbWeight(weight.clamp(1.0, 1_000.0).round() as u16);
+    for family in requested_families {
+        let query = QiCutFontQuery {
+            families: &[QiCutFontFamily::Name(family)],
+            weight,
+            stretch: QiCutFontStretch::Normal,
+            style,
+        };
+        if let Some(path) = qicut_font_query_file_path(database, &query) {
+            return Some(path);
+        }
+    }
+    let query = QiCutFontQuery {
+        families: &[QiCutFontFamily::SansSerif],
+        weight,
+        stretch: QiCutFontStretch::Normal,
+        style,
+    };
+    qicut_font_query_file_path(database, &query)
+}
+
+fn qicut_font_query_file_path(
+    database: &QiCutFontDatabase,
+    query: &QiCutFontQuery<'_>,
+) -> Option<PathBuf> {
+    let face = database.face(database.query(query)?)?;
+    match &face.source {
+        QiCutFontSource::File(path) => Some(path.clone()),
+        QiCutFontSource::SharedFile(path, _) => Some(path.clone()),
+        QiCutFontSource::Binary(_) => None,
+    }
+}
+
+fn qicut_text_draw_font_options(
+    font_selector: &str,
+    font_file: Option<&Path>,
+    workspace: &Path,
+    temporary_files: &mut Vec<NamedTempFile>,
+) -> Result<String, QiCutRenderError> {
     if let Some(path) = font_file {
-        format!(
-            "fontfile='{}'",
-            qicut_escape_filter_option(&path.to_string_lossy())
-        )
+        let path = if path.to_string_lossy().contains(':') {
+            let extension = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .filter(|extension| {
+                    !extension.is_empty()
+                        && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                })
+                .unwrap_or("ttf");
+            let temporary_font = Builder::new()
+                .prefix("QiCut-font-")
+                .suffix(&format!(".{extension}"))
+                .tempfile_in(workspace)?;
+            fs::copy(path, temporary_font.path())?;
+            temporary_font.as_file().sync_all()?;
+            let file_name = temporary_font
+                .path()
+                .file_name()
+                .ok_or_else(|| {
+                    QiCutRenderError::Media("temporary font has no filename".to_owned())
+                })?
+                .to_string_lossy()
+                .into_owned();
+            temporary_files.push(temporary_font);
+            file_name
+        } else {
+            path.to_string_lossy().into_owned()
+        };
+        Ok(format!("fontfile='{}'", qicut_escape_filter_option(&path)))
     } else {
-        format!("font='{}'", qicut_escape_filter_option(font_selector))
+        Ok(format!(
+            "font='{}'",
+            qicut_escape_filter_option(font_selector)
+        ))
     }
 }
 
@@ -7796,7 +7881,8 @@ fn qicut_text_layer_filter(
         .iter()
         .find(|animation| animation.property == QiCutAnimatedProperty::Text);
     let font_selector = qicut_text_font_selector(font_family, *font_weight, *font_style);
-    let font_options = qicut_text_draw_font_options(&font_selector, font_file);
+    let font_options =
+        qicut_text_draw_font_options(&font_selector, font_file, workspace, text_files)?;
     if let Some(animation) = &layer.text_animation {
         return qicut_text_split_animation_filter(QiCutTextAnimationRenderContext {
             layer_id: &layer.id,
@@ -7872,7 +7958,7 @@ fn qicut_text_layer_filter(
         }
         let segment_text = text_transform.apply(&segment_text);
         let enable = format!(
-            ":enable='gte(t,{})*lt(t,{})'",
+            ":enable='gte(t\\,{})*lt(t\\,{})'",
             qicut_seconds(start_us),
             qicut_seconds(end_us)
         );
@@ -8179,6 +8265,10 @@ fn qicut_append_blurred_text_shadow(
         qicut_escape_filter_expression(&format!("({y_expression})+{}", qicut_decimal(offset_y_px)));
     let shadow_color = qicut_escape_filter_option(color);
     let shadow_opacity = qicut_decimal(qicut_text_shadow_color_opacity(color));
+    let shadow_red = qicut_escape_filter_expression("r(X,Y)");
+    let shadow_green = qicut_escape_filter_expression("g(X,Y)");
+    let shadow_blue = qicut_escape_filter_expression("b(X,Y)");
+    let shadow_alpha = qicut_escape_filter_expression("alpha(X,Y)");
     let blur_filter = if blur_radius_px > 0.0 {
         format!(",gblur=sigma={}", qicut_decimal(blur_radius_px))
     } else {
@@ -8189,7 +8279,7 @@ fn qicut_append_blurred_text_shadow(
     let width = size.0;
     let height = size.1;
     graph.push_str(&format!(
-        ";color=c=black@0:s={width}x{height}:r={rate}:d={duration},format=rgba,drawtext={}:textfile='{}':fontsize={}:fontcolor=white:x='{x}':y='{y}'{alpha_clause}:fix_bounds=1{enable_clause}[{mask_rgba}];[{mask_rgba}]alphaextract,format=gray{blur_filter}[{blurred_mask}];color=c='{}':s={width}x{height}:r={rate}:d={duration},format=rgba[{color_source}];[{color_source}][{blurred_mask}]alphamerge,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({shadow_opacity})'[{shadow}];[{base_label}][{shadow}]overlay=x=0:y=0:eof_action=pass:shortest=1:format=auto,format=rgba[{output_label}]",
+        ";color=c=black@0:s={width}x{height}:r={rate}:d={duration},format=rgba,drawtext={}:textfile='{}':fontsize={}:fontcolor=white:x='{x}':y='{y}'{alpha_clause}:fix_bounds=1{enable_clause}[{mask_rgba}];[{mask_rgba}]alphaextract,format=gray{blur_filter}[{blurred_mask}];color=c='{}':s={width}x{height}:r={rate}:d={duration},format=rgba[{color_source}];[{color_source}][{blurred_mask}]alphamerge,geq=r='{shadow_red}':g='{shadow_green}':b='{shadow_blue}':a='{shadow_alpha}*({shadow_opacity})'[{shadow}];[{base_label}][{shadow}]overlay=x=0:y=0:eof_action=pass:shortest=1:format=auto,format=rgba[{output_label}]",
         font_options,
         qicut_escape_filter_option(text_file),
         qicut_decimal(font_size_px),
@@ -8298,7 +8388,7 @@ fn qicut_text_split_animation_filter(
             context.index, segment_index
         );
         graph.push_str(&format!(
-            ";[{active_label}][qicut_layer_source_{}_{}]overlay=x=0:y=0:eof_action=pass:shortest=1:format=auto:enable='gte(t,{})*lt(t,{})'[{next_label}]",
+            ";[{active_label}][qicut_layer_source_{}_{}]overlay=x=0:y=0:eof_action=pass:shortest=1:format=auto:enable='gte(t\\,{})*lt(t\\,{})'[{next_label}]",
             context.index,
             segment_index,
             qicut_seconds(segment.start_us),
@@ -8410,7 +8500,8 @@ fn qicut_text_split_animation_segment_filter(
             .to_owned();
         text_files.push(text_file);
         let font_selector = qicut_text_font_selector(font_family, font_weight, font_style);
-        let font_options = qicut_text_draw_font_options(&font_selector, font_file);
+        let font_options =
+            qicut_text_draw_font_options(&font_selector, font_file, workspace, text_files)?;
         let draw_text_base = format!(
             "drawtext={}:textfile='{}':fontsize={}",
             font_options,
@@ -9224,7 +9315,14 @@ fn qicut_shape_layer_filter(
             "color=c=black@0:s={width}x{height}:r={frame_rate}:d={duration},format=rgba,drawbox=x=0:y='(ih-max(2,ih*0.02))/2':w=iw:h='max(2,ih*0.02)':color='{color}':t=fill"
         ),
         QiCutShape::Ellipse => format!(
-            "color=c='{color}':s={width}x{height}:r={frame_rate}:d={duration},format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(pow((X-W/2)/max(W/2,1),2)+pow((Y-H/2)/max(H/2,1),2),1),alpha(X,Y),0)'"
+            "color=c='{color}':s={width}x{height}:r={frame_rate}:d={duration},format=rgba,{}",
+            qicut_geq_rgb_filter("r(X,Y)", "g(X,Y)", "b(X,Y)",)
+                + &format!(
+                    ":a='{}'",
+                    qicut_escape_filter_expression(
+                        "if(lt(pow((X-W/2)/max(W/2,1),2)+pow((Y-H/2)/max(H/2,1),2),1),alpha(X,Y),0)"
+                    )
+                )
         ),
     };
     format!("{source}[qicut_layer_source_{index}]")
@@ -12077,6 +12175,10 @@ fn qicut_visual_filter_graph(
                 let output = format!("{id}_out");
                 let animated_blur =
                     qicut_runtime_gblur_filter(&format!("{id}_blur"), *sigma_px, commands);
+                let shadow_red = qicut_escape_filter_expression("r(X,Y)");
+                let shadow_green = qicut_escape_filter_expression("g(X,Y)");
+                let shadow_blue = qicut_escape_filter_expression("b(X,Y)");
+                let shadow_alpha = qicut_escape_filter_expression("alpha(X,Y)");
                 let red_expression = qicut_escape_filter_expression(red_expression);
                 let green_expression = qicut_escape_filter_expression(green_expression);
                 let blue_expression = qicut_escape_filter_expression(blue_expression);
@@ -12091,7 +12193,7 @@ fn qicut_visual_filter_graph(
                     graph.push_str(&format!(",format=rgba,split=2[{source}][{alpha_source}]"));
                 }
                 graph.push_str(&format!(
-                    ";[{alpha_source}]alphaextract,format=gray,{animated_blur}[{alpha_label}];color=c=white:s={width}x{height}:r={frame_rate},format=rgb24,geq=r='{red_expression}':g='{green_expression}':b='{blue_expression}'[{color_source}];[{color_source}][{alpha_label}]alphamerge,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({alpha_expression})'[{shadow}];[{shadow}][{source}]overlay=x='{offset_x_expression}':y='{offset_y_expression}':eval=frame:eof_action=pass:shortest=1:format=auto[{output}]"
+                    ";[{alpha_source}]alphaextract,format=gray,{animated_blur}[{alpha_label}];color=c=white:s={width}x{height}:r={frame_rate},format=rgb24,geq=r='{red_expression}':g='{green_expression}':b='{blue_expression}'[{color_source}];[{color_source}][{alpha_label}]alphamerge,geq=r='{shadow_red}':g='{shadow_green}':b='{shadow_blue}':a='{shadow_alpha}*({alpha_expression})'[{shadow}];[{shadow}][{source}]overlay=x='{offset_x_expression}':y='{offset_y_expression}':eval=frame:eof_action=pass:shortest=1:format=auto[{output}]"
                 ));
                 active_label = Some(output);
             }
@@ -12659,10 +12761,11 @@ fn qicut_css_saturation_filter(amount: &str) -> String {
 
 fn qicut_geq_rgb_filter(red: &str, green: &str, blue: &str) -> String {
     format!(
-        "geq=r='{}':g='{}':b='{}':a='alpha(X,Y)'",
+        "geq=r='{}':g='{}':b='{}':a='{}'",
         qicut_escape_filter_expression(red),
         qicut_escape_filter_expression(green),
         qicut_escape_filter_expression(blue),
+        qicut_escape_filter_expression("alpha(X,Y)"),
     )
 }
 
@@ -12671,8 +12774,12 @@ fn qicut_clip_crop_filter(crop: QiCutCrop, width: u32, height: u32) -> String {
     let right = qicut_decimal(f64::from(width) * (1.0 - crop.right_percent / 100.0));
     let top = qicut_decimal(f64::from(height) * crop.top_percent / 100.0);
     let bottom = qicut_decimal(f64::from(height) * (1.0 - crop.bottom_percent / 100.0));
+    let red = qicut_escape_filter_expression("r(X,Y)");
+    let green = qicut_escape_filter_expression("g(X,Y)");
+    let blue = qicut_escape_filter_expression("b(X,Y)");
+    let alpha = qicut_escape_filter_expression("alpha(X,Y)");
     format!(
-        "geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*max(0,min(X+1,{right})-max(X,{left}))*max(0,min(Y+1,{bottom})-max(Y,{top}))"
+        "geq=r='{red}':g='{green}':b='{blue}':a='{alpha}*max(0,min(X+1,{right})-max(X,{left}))*max(0,min(Y+1,{bottom})-max(Y,{top}))'"
     )
 }
 
@@ -12691,8 +12798,12 @@ fn qicut_clip_crop_filter_with_padding(
     let top = qicut_decimal(f64::from(padding) + f64::from(height) * crop.top_percent / 100.0);
     let bottom =
         qicut_decimal(f64::from(padding) + f64::from(height) * (1.0 - crop.bottom_percent / 100.0));
+    let red = qicut_escape_filter_expression("r(X,Y)");
+    let green = qicut_escape_filter_expression("g(X,Y)");
+    let blue = qicut_escape_filter_expression("b(X,Y)");
+    let alpha = qicut_escape_filter_expression("alpha(X,Y)");
     format!(
-        "geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*max(0,min(X+1,{right})-max(X,{left}))*max(0,min(Y+1,{bottom})-max(Y,{top}))"
+        "geq=r='{red}':g='{green}':b='{blue}':a='{alpha}*max(0,min(X+1,{right})-max(X,{left}))*max(0,min(Y+1,{bottom})-max(Y,{top}))'"
     )
 }
 

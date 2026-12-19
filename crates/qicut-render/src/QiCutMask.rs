@@ -97,7 +97,7 @@ pub(super) fn qicut_mask_filter(
     } else {
         format!("if({has_nonzero_area},({coverage}),{empty_mask_coverage})")
     };
-    format!("geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({coverage})'")
+    qicut_mask_geq_filter(&coverage)
 }
 
 pub(super) fn qicut_mask_stroke_filter(
@@ -137,10 +137,11 @@ pub(super) fn qicut_mask_stroke_filter(
         )
     };
     Some(format!(
-        "geq=r='{}':g='{}':b='{}':a='({output_alpha})*255",
-        channel(red, "r(X,Y)"),
-        channel(green, "g(X,Y)"),
-        channel(blue, "b(X,Y)"),
+        "geq=r='{}':g='{}':b='{}':a='{}'",
+        qicut_mask_escape_filter_expression(&channel(red, "r(X,Y)")),
+        qicut_mask_escape_filter_expression(&channel(green, "g(X,Y)")),
+        qicut_mask_escape_filter_expression(&channel(blue, "b(X,Y)")),
+        qicut_mask_escape_filter_expression(&format!("({output_alpha})*255")),
     ))
 }
 
@@ -395,9 +396,22 @@ pub(super) fn qicut_mask_fade_filter(
         .map(|edge| format!("({edge})"))
         .collect::<Vec<_>>()
         .join("*");
-    Some(format!(
-        "geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({coverage})"
-    ))
+    Some(qicut_mask_geq_filter(&coverage))
+}
+
+fn qicut_mask_geq_filter(coverage: &str) -> String {
+    format!(
+        "geq=r='{}':g='{}':b='{}':a='{}*({})'",
+        qicut_mask_escape_filter_expression("r(X,Y)"),
+        qicut_mask_escape_filter_expression("g(X,Y)"),
+        qicut_mask_escape_filter_expression("b(X,Y)"),
+        qicut_mask_escape_filter_expression("alpha(X,Y)"),
+        qicut_mask_escape_filter_expression(coverage),
+    )
+}
+
+fn qicut_mask_escape_filter_expression(expression: &str) -> String {
+    expression.replace(',', "\\,")
 }
 
 fn polygon_signed_distance_expr(

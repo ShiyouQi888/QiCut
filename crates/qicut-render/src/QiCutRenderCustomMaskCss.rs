@@ -3413,5 +3413,16 @@ fn qicut_css_mask_number(value: f64) -> String {
 }
 
 fn qicut_alpha_mask_filter(coverage: &str) -> String {
-    format!("geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({coverage})")
+    format!(
+        "geq=r='{}':g='{}':b='{}':a='{}*({})'",
+        qicut_css_escape_filter_expression("r(X,Y)"),
+        qicut_css_escape_filter_expression("g(X,Y)"),
+        qicut_css_escape_filter_expression("b(X,Y)"),
+        qicut_css_escape_filter_expression("alpha(X,Y)"),
+        qicut_css_escape_filter_expression(coverage),
+    )
+}
+
+fn qicut_css_escape_filter_expression(expression: &str) -> String {
+    expression.replace(',', "\\,")
 }

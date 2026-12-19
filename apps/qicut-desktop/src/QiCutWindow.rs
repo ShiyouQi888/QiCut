@@ -11762,24 +11762,33 @@ unsafe fn qicut_handle_title_library_card(hwnd: HWND, x: i32, y: i32) -> bool {
     } else {
         qicut_timeline::qicut_timeline_top(client.bottom)
     } - QICUT_MEDIA_BOTTOM_RESERVE;
-    let row_height = qicut_workspace_layout::QICUT_LIBRARY_CARD_HEIGHT
-        + qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
+    let card_height =
+        qicut_workspace_layout::qicut_title_template_card_height(qicut_media_panel_width());
+    let row_height = card_height + qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
     let visible_rows = ((content_bottom - qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP).max(0)
         / row_height) as usize;
     if !(qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP..content_bottom).contains(&y) {
         return false;
     }
     let first = scroll_rows * qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS;
-    let presets = qicut_editor::qicut_library_title_presets(&query);
+    let templates = match qicut_openfilm::qicut_openfilm_search_title_templates(&query) {
+        Ok(templates) => templates,
+        Err(error) => {
+            qicut_set_status(format!("Could not load title templates: {error}"));
+            return true;
+        }
+    };
     for slot in 0..visible_rows * qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS {
-        let bounds =
-            qicut_workspace_layout::qicut_library_card_bounds(qicut_media_panel_width(), slot);
+        let bounds = qicut_workspace_layout::qicut_title_template_card_bounds(
+            qicut_media_panel_width(),
+            slot,
+        );
         if (bounds.left..bounds.right).contains(&x)
             && (bounds.top..bounds.bottom).contains(&y)
-            && let Some((preset, name, _)) = presets.get(first + slot).copied()
+            && let Some(template) = templates.get(first + slot)
         {
-            match qicut_add_title_preset_at_playhead(hwnd, preset) {
-                Ok(()) => qicut_set_status(format!("Added {name} at the playhead")),
+            match qicut_editor::qicut_spawn_openfilm_title_apply(hwnd, template.id.clone()) {
+                Ok(()) => qicut_set_status(format!("Adding title: {}…", template.name)),
                 Err(error) => qicut_set_status(format!("Could not add title: {error}")),
             }
             unsafe {
@@ -11793,7 +11802,37 @@ unsafe fn qicut_handle_title_library_card(hwnd: HWND, x: i32, y: i32) -> bool {
 }
 
 fn qicut_add_title_at_playhead(hwnd: HWND) -> Result<(), String> {
-    qicut_add_title_preset_at_playhead(hwnd, None)
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        return Err("Windows could not create the title preset menu".to_owned());
+    }
+    for (index, (_, name, description)) in qicut_editor::QICUT_TITLE_PRESETS.iter().enumerate() {
+        let label = qicut_wide(&format!("{name} — {description}"));
+        unsafe {
+            AppendMenuW(menu, MF_STRING, index + 1, label.as_ptr());
+        }
+    }
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point) };
+    let selection = unsafe {
+        TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            null(),
+        )
+    };
+    unsafe { DestroyMenu(menu) };
+    let Some((preset, _, _)) = selection
+        .checked_sub(1)
+        .and_then(|index| qicut_editor::QICUT_TITLE_PRESETS.get(index as usize))
+    else {
+        return Ok(());
+    };
+    qicut_add_title_preset_at_playhead(hwnd, *preset)
 }
 
 fn qicut_add_title_preset_at_playhead(
@@ -12559,8 +12598,12 @@ unsafe fn qicut_handle_media_wheel(
         qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP
     };
     if matches!(library_tab, 1..=4) && point.y >= library_card_top {
-        let row_height = qicut_workspace_layout::QICUT_LIBRARY_CARD_HEIGHT
-            + qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
+        let card_height = if library_tab == 3 {
+            qicut_workspace_layout::qicut_title_template_card_height(qicut_media_panel_width())
+        } else {
+            qicut_workspace_layout::QICUT_LIBRARY_CARD_HEIGHT
+        };
+        let row_height = card_height + qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
         let visible_rows = ((list_bottom - library_card_top).max(0) / row_height) as usize;
         if library_tab == 1 {
             let query = qicut_editor::qicut_lock_state()
@@ -12572,7 +12615,8 @@ unsafe fn qicut_handle_media_wheel(
         } else if library_tab == 3 {
             let query = qicut_editor::qicut_lock_state()
                 .map_or_else(String::new, |state| state.library_catalog_search.clone());
-            let matching_count = qicut_editor::qicut_library_title_presets(&query).len();
+            let matching_count = qicut_openfilm::qicut_openfilm_search_title_templates(&query)
+                .map_or(0, |templates| templates.len());
             qicut_editor::qicut_scroll_title_library(-steps, visible_rows, matching_count);
         } else {
             let query = qicut_editor::qicut_lock_state()

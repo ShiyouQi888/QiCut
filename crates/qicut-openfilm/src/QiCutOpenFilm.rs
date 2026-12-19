@@ -20,7 +20,15 @@ mod qicut_openfilm_page_box;
 mod qicut_openfilm_particles;
 #[path = "QiCutOpenFilmStaggeredText.rs"]
 mod qicut_openfilm_staggered_text;
+#[path = "QiCutOpenFilmTitleLibrary.rs"]
+mod qicut_openfilm_title_library;
 use qicut_openfilm_page_box::{qicut_page_containing_dimensions, qicut_page_resolve_box};
+pub use qicut_openfilm_title_library::{
+    QiCutOpenFilmTitleField, QiCutOpenFilmTitleImport, QiCutOpenFilmTitleTemplate,
+    qicut_openfilm_discard_title_template_files, qicut_openfilm_import_title_template,
+    qicut_openfilm_search_title_templates, qicut_openfilm_title_template_catalog,
+    qicut_openfilm_title_template_info, qicut_openfilm_title_template_poster,
+};
 #[path = "QiCutOpenFilmCssVariables.rs"]
 mod qicut_openfilm_css_variables;
 #[path = "QiCutOpenFilmExport.rs"]
@@ -1775,6 +1783,7 @@ impl QiCutOpenFilmImporter {
                         .or(custom_qicut_text.map(String::as_str))
                         .unwrap_or(&node.text),
                 ),
+                (page_width, page_height),
                 &mut page.diagnostics,
             ) {
                 Ok(visual) => visual,
@@ -4211,6 +4220,7 @@ fn qicut_parse_page_layer_visual(
     viewport_dimensions: (u32, u32),
     text_font_size_px: f64,
     text: Option<&str>,
+    stage_dimensions: (u32, u32),
     diagnostics: &mut Vec<QiCutDiagnostic>,
 ) -> Result<QiCutOpenFilmPageLayerVisual, String> {
     let position = qicut_page_css_value(declarations, "position").ok_or_else(|| {
@@ -4229,6 +4239,7 @@ fn qicut_parse_page_layer_visual(
         viewport_dimensions,
         text_font_size_px,
         text,
+        stage_dimensions,
     )?;
     let transform_reference_dimensions = (width_px, height_px);
     let mut visual = QiCutLayerVisual {
@@ -11388,6 +11399,7 @@ fn qicut_append_static_page_pseudo_layers(
                 viewport_dimensions,
                 text_font_size_px,
                 None,
+                viewport_dimensions,
                 diagnostics,
             ) {
                 Ok(visual) => visual,

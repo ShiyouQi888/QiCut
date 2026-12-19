@@ -8,7 +8,7 @@
 
 - 顶栏：QiCut 标识和菜单、工程名与自动保存状态、分享和导出入口。尚未实现的协作成员不显示伪造头像。
 - 上方主区：左侧素材库（Media / Effects / Transitions / Titles / Audio、搜索和导入、素材缩略图），中间 Program 监视器与播放控制，右侧 Video / Audio / Color / Speed 检查器。
-- Effects 与 Transitions 标签展示可搜索、可滚轮分页的 OpenFilm 原生目录卡片；选中片段后可直接应用效果或双片段转场。Titles 标签展示可搜索的基础文字与六种原生文字动画预设，点击后在播放头建立文字合成并打开文字编辑器。Audio 标签展示可搜索、可滚轮分页的内置 CC0 音效卡片；点击卡片预听，播放条提供暂停、停止和进度，Add 按钮把已选音效放到播放头。
+- Effects 与 Transitions 标签展示可搜索、可滚轮分页的 OpenFilm 原生目录卡片；选中片段后可直接应用效果或双片段转场。Titles 标签展示 76 个带原始海报的 OpenFilm CC0 图形标题模板，点击后静态转换成可编辑原生合成并放到播放头；“New title”保留基础文字与六种原生文字动画预设。Audio 标签展示可搜索、可滚轮分页的内置 CC0 音效卡片；点击卡片预听，播放条提供暂停、停止和进度，Add 按钮把已选音效放到播放头。
 - Speed 检查器除了精细增减外，直接提供 0.5×、1×、2×、4×片段速度预设；当前值高亮显示，点击提交一次可撤销工程编辑。
 - Transitions 素材标签展示 OpenFilm 对应的运动转场卡片；双选相邻剪辑后可直接点选应用，点击仍走同一可撤销命令。
 - 下方主区：剪辑工具、吸附、序列摘要、缩放与多轨时间线。轨道数量和片段布局由工程决定；音频轨显示真实波形，视频片段可显示源缩略图。
@@ -34,7 +34,7 @@
 - 2026-12-18 对照 OpenFilm `BlockWaveform.tsx` 后，音频峰值改为在轨道底部向上绘制，并随片段增益变化；1440 × 900 原生截图 `target\QiCut-Workspace-Waveform-v6.png` 确认音频轨有底部波形。smoke 音频是近似稳定音调，动态形状、语音和音乐素材的视觉验收仍未完成。
 - 2026-12-18 Effects 标签截图 `target\QiCut-Workspace-Effects-v5.png` 显示 66 个可搜索效果目录和类别色板；Transitions 截图 `target\QiCut-Workspace-Transitions-v3.png` 显示 26 个可搜索运动预设与双剪辑提示。两页共用左侧搜索框及卡片布局，页眉 More… 保留完整命令菜单。五轨验收工程无可渲染片段，因此节目监视器为空；滚轮分页、搜索结果和实际效果/转场应用仍待桌面交互验收。
 - 2026-12-18 Audio 标签截图 `target\QiCut-Workspace-Audio-v2.png` 显示 20 个内置 CC0 音效卡片、英文/中文名称、集合、时长、搜索框及 More… 菜单入口。点击卡片预听内置音效；预听条显示播放进度并复用全局暂停/停止控件；Add 按钮复用现有音效导入与播放头放置工程事务。截图未展示活动预听条；预听、搜索、分页、插入和撤销尚未进行桌面交互验收。
-- 2026-12-18 Titles 标签截图 `target\QiCut-Workspace-Titles-v1.png` 显示基础文字预设和 Fade/Rise/Pop/Blur/Typewriter/Drop 六种文字拆分动画预设。卡片点击新增原生文字合成、设置可编辑动画并打开文字编辑器；搜索和窄窗口滚动已接入，尚未进行桌面交互验收。当前目录以文本动画预设为主，OpenFilm 的完整图形化标题模板目录仍未完成。
+- 2026-12-19 标题目录的原生交互 smoke 验收通过：在临时空工程中切换 Titles 并点选首个 “Leader line callout” 卡片后，项目从两条轨道变为三条，生成 Overlay 片段与含 3 个原生图层的合成；时间线、卡片目录和 Program 预览同时显示。预览帧由同一原生 FFmpeg 管线成功渲染。截图 `target\QiCut-Workspace-Title-Apply-Final.png`；CLI 预览 PNG 为 1920 × 1080。此结果只验证一个模板的插入与首帧渲染，转换报告仍有 61 条说明，其他 75 个模板、细节还原、动画时序及撤销仍需逐项验收。MCP `title.template.catalog/preview/apply` 复用相同目录与转换器；`New title` 保留 Basic/Fade/Rise/Pop/Blur/Typewriter/Drop 快速入口。
 - 截图使用 QiCut-Capture-Desktop.ps1。脚本只检查空白图像，不能自动判断按钮功能或布局是否正确。
 
 ## 尚未通过的项目

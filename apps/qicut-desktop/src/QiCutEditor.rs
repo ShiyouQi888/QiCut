@@ -1216,20 +1216,6 @@ pub(super) const QICUT_TITLE_PRESETS: [(Option<QiCutTextPreset>, &str, &str); 7]
     (Some(QiCutTextPreset::Drop), "Drop", "Word drop · 0.50 s"),
 ];
 
-pub(super) fn qicut_library_title_presets(
-    query: &str,
-) -> Vec<(Option<QiCutTextPreset>, &'static str, &'static str)> {
-    let query = query.trim().to_lowercase();
-    QICUT_TITLE_PRESETS
-        .into_iter()
-        .filter(|(_, name, description)| {
-            query.is_empty()
-                || name.to_lowercase().contains(query.as_str())
-                || description.to_lowercase().contains(query.as_str())
-        })
-        .collect()
-}
-
 pub(super) fn qicut_scroll_effect_library(steps: i32, visible_rows: usize, matching_count: usize) {
     if steps == 0 {
         return;
@@ -28737,6 +28723,182 @@ pub(super) fn qicut_spawn_community_page_apply(
         qicut_finish_operation(hwnd_token as HWND, result);
     });
     Ok(())
+}
+
+pub(super) fn qicut_spawn_openfilm_title_apply(
+    hwnd: HWND,
+    template_id: String,
+) -> Result<(), String> {
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The active sequence no longer exists".to_owned())?;
+    let (track_id, create_overlay_track) = sequence
+        .tracks
+        .iter()
+        .find(|track| track.kind == QiCutTrackKind::Overlay && !track.locked)
+        .map(|track| (track.id.clone(), false))
+        .unwrap_or_else(|| {
+            (
+                format!("qicut_openfilm_title_track_{:x}", qicut_timestamp()),
+                true,
+            )
+        });
+    let template_name = qicut_openfilm::qicut_openfilm_title_template_info(&template_id)?
+        .map(|template| template.name.clone())
+        .ok_or_else(|| format!("Unknown QiCut title template: {template_id}"))?;
+    let expected_revision = project.revision;
+    let playhead_us = qicut_current_playhead_us();
+    qicut_mark_busy(&format!("Converting OpenFilm title: {template_name}…"))?;
+    let stamp = qicut_timestamp();
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_apply_openfilm_title(
+            &store,
+            QiCutOpenFilmTitleApplyRequest {
+                expected_revision,
+                sequence_id,
+                track_id,
+                create_overlay_track,
+                template_id,
+                start_us: playhead_us,
+                stamp,
+            },
+        );
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
+struct QiCutOpenFilmTitleApplyRequest {
+    expected_revision: u64,
+    sequence_id: String,
+    track_id: String,
+    create_overlay_track: bool,
+    template_id: String,
+    start_us: u64,
+    stamp: u128,
+}
+
+fn qicut_apply_openfilm_title(
+    store: &QiCutProjectStore,
+    request: QiCutOpenFilmTitleApplyRequest,
+) -> Result<QiCutUiOperationResult, String> {
+    let QiCutOpenFilmTitleApplyRequest {
+        expected_revision,
+        sequence_id,
+        track_id,
+        create_overlay_track,
+        template_id,
+        start_us,
+        stamp,
+    } = request;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    if project.revision != expected_revision {
+        return Err(format!(
+            "Project changed while the OpenFilm title was being converted (expected revision {expected_revision}, current revision {})",
+            project.revision
+        ));
+    }
+    let track = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .and_then(|sequence| sequence.tracks.iter().find(|track| track.id == track_id));
+    if create_overlay_track {
+        if track.is_some() {
+            return Err("A track with the new title overlay ID already exists".to_owned());
+        }
+    } else {
+        let track =
+            track.ok_or_else(|| "The selected overlay track no longer exists".to_owned())?;
+        if track.kind != QiCutTrackKind::Overlay || track.locked {
+            return Err("The selected overlay track is locked or no longer available".to_owned());
+        }
+    }
+    let template = qicut_openfilm::qicut_openfilm_title_template_info(&template_id)?
+        .ok_or_else(|| format!("Unknown QiCut title template: {template_id}"))?;
+    let template_name = template.name.clone();
+    let composition_id = format!("qicut_openfilm_title_composition_{stamp:x}");
+    let clip_id = format!("qicut_openfilm_title_clip_{stamp:x}");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let project_root = store
+        .manifest_path()
+        .parent()
+        .ok_or_else(|| "QiCut project manifest has no parent directory".to_owned())?
+        .to_path_buf();
+    let imported = runtime
+        .block_on(qicut_openfilm::qicut_openfilm_import_title_template(
+            &template_id,
+            &composition_id,
+            &BTreeMap::new(),
+            &project_root,
+        ))
+        .map_err(|error| error.to_string())?;
+    let imported_layer_count = imported.imported_layer_count;
+    let skipped_element_count = imported.skipped_element_count;
+    let diagnostics_count = imported.diagnostics.len();
+    let font_files = imported.created_font_files.clone();
+    if start_us
+        .checked_add(imported.composition.duration_us)
+        .is_none()
+    {
+        qicut_openfilm::qicut_openfilm_discard_title_template_files(&font_files);
+        return Err("OpenFilm title clip end time exceeds the timeline range".to_owned());
+    }
+    let mutation = store.apply(
+        &format!("desktop_openfilm_title_{stamp:x}"),
+        expected_revision,
+        QiCutEditCommand::ImportTitleTemplateClip {
+            sequence_id: sequence_id.to_owned(),
+            track_id: track_id.to_owned(),
+            create_overlay_track,
+            composition: imported.composition,
+            fonts: imported.fonts,
+            clip_id: clip_id.clone(),
+            start_us,
+        },
+    );
+    if let Err(error) = mutation {
+        qicut_openfilm::qicut_openfilm_discard_title_template_files(&font_files);
+        return Err(error.to_string());
+    }
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    let conversion_detail = if skipped_element_count == 0 && diagnostics_count == 0 {
+        String::new()
+    } else {
+        format!(
+            " · {skipped_element_count} unsupported elements, {diagnostics_count} conversion notes"
+        )
+    };
+    let (preview, preview_detail) = match qicut_render_preview_frame(
+        store,
+        &project,
+        &sequence_id,
+        start_us,
+        "exports/qicut-desktop-preview.png",
+    ) {
+        Ok((mut preview, _)) => {
+            preview.program_source = Some((project.revision, sequence_id.to_owned()));
+            (Some(preview), String::new())
+        }
+        Err(error) => (None, format!(" · Preview unavailable: {error}")),
+    };
+    Ok(QiCutUiOperationResult {
+        status: format!(
+            "Added {template_name} at the playhead ({imported_layer_count} editable layers, one undo step){conversion_detail}{preview_detail}"
+        ),
+        project: Some(project),
+        selected_track_id: Some(track_id.to_owned()),
+        selected_clip_id: Some(clip_id),
+        playhead_us: Some(start_us),
+        preview,
+    })
 }
 
 fn qicut_apply_community_page(

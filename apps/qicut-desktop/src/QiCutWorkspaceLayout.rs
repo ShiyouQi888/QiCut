@@ -113,6 +113,30 @@ pub(super) fn qicut_library_card_bounds_at(right: i32, slot: usize, top: i32) ->
     }
 }
 
+pub(super) fn qicut_title_template_card_height(right: i32) -> i32 {
+    let width = (right - 24).max(0);
+    let column_width =
+        ((width - QICUT_LIBRARY_CARD_GAP) / QICUT_LIBRARY_CARD_COLUMNS as i32).max(1);
+    (column_width * 9 / 16 + 46).clamp(126, 252)
+}
+
+pub(super) fn qicut_title_template_card_bounds(right: i32, slot: usize) -> RECT {
+    let width = (right - 24).max(0);
+    let gap = QICUT_LIBRARY_CARD_GAP;
+    let column_width = ((width - gap) / QICUT_LIBRARY_CARD_COLUMNS as i32).max(1);
+    let height = qicut_title_template_card_height(right);
+    let column = slot % QICUT_LIBRARY_CARD_COLUMNS;
+    let row = slot / QICUT_LIBRARY_CARD_COLUMNS;
+    let left = 12 + column as i32 * (column_width + gap);
+    let top = QICUT_LIBRARY_CARD_TOP + row as i32 * (height + gap);
+    RECT {
+        left,
+        top,
+        right: (left + column_width).min(right - 12),
+        bottom: top + height,
+    }
+}
+
 pub(super) fn qicut_inspector_tab_bounds(left: i32, right: i32, index: usize) -> RECT {
     let count = QICUT_INSPECTOR_TABS.len() as i32;
     let width = (right - left - 24).max(0);
