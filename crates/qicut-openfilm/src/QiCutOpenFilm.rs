@@ -22,7 +22,9 @@ mod qicut_openfilm_particles;
 mod qicut_openfilm_staggered_text;
 #[path = "QiCutOpenFilmTitleLibrary.rs"]
 mod qicut_openfilm_title_library;
-use qicut_openfilm_page_box::{qicut_page_containing_dimensions, qicut_page_resolve_box};
+use qicut_openfilm_page_box::{
+    qicut_page_containing_dimensions, qicut_page_resolve_box, qicut_page_resolve_flex_item_box,
+};
 pub use qicut_openfilm_title_library::{
     QiCutOpenFilmTitleField, QiCutOpenFilmTitleImport, QiCutOpenFilmTitleTemplate,
     qicut_openfilm_discard_title_template_files, qicut_openfilm_import_title_template,
@@ -1794,6 +1796,19 @@ impl QiCutOpenFilmImporter {
                 (page_width, page_height),
             )
             .unwrap_or(32.0);
+            let page_layer_text = has_text.then_some(
+                node.replacement_text
+                    .as_deref()
+                    .or(custom_qicut_text.map(String::as_str))
+                    .unwrap_or(&node.text),
+            );
+            let flex_item_box = qicut_page_resolve_flex_item_box(
+                node_index,
+                &page.nodes,
+                &css_node_styles,
+                (page_width, page_height),
+                page_layer_text,
+            );
             let QiCutOpenFilmPageLayerVisual {
                 visual: mut layer_visual,
                 mut clip_visual,
@@ -1802,20 +1817,18 @@ impl QiCutOpenFilmImporter {
             } = match qicut_parse_page_layer_visual(
                 element,
                 declarations,
-                qicut_page_containing_dimensions(
-                    node_index,
-                    &page.nodes,
-                    &css_node_styles,
-                    (page_width, page_height),
-                ),
-                text_font_size_px,
-                has_text.then_some(
-                    node.replacement_text
-                        .as_deref()
-                        .or(custom_qicut_text.map(String::as_str))
-                        .unwrap_or(&node.text),
-                ),
-                (page_width, page_height),
+                QiCutOpenFilmPageLayerLayout {
+                    viewport_dimensions: qicut_page_containing_dimensions(
+                        node_index,
+                        &page.nodes,
+                        &css_node_styles,
+                        (page_width, page_height),
+                    ),
+                    text_font_size_px,
+                    text: page_layer_text,
+                    flex_item_box,
+                    stage_dimensions: (page_width, page_height),
+                },
                 &mut page.diagnostics,
             ) {
                 Ok(visual) => visual,
@@ -4274,33 +4287,50 @@ pub fn qicut_openfilm_text_style_glow(
         .collect()
 }
 
+struct QiCutOpenFilmPageLayerLayout<'a> {
+    viewport_dimensions: (u32, u32),
+    text_font_size_px: f64,
+    text: Option<&'a str>,
+    flex_item_box: Option<(f64, f64, u32, u32)>,
+    stage_dimensions: (u32, u32),
+}
+
 fn qicut_parse_page_layer_visual(
     element: &QiCutOpenFilmElement,
     declarations: &[(String, String)],
-    viewport_dimensions: (u32, u32),
-    text_font_size_px: f64,
-    text: Option<&str>,
-    stage_dimensions: (u32, u32),
+    layout: QiCutOpenFilmPageLayerLayout<'_>,
     diagnostics: &mut Vec<QiCutDiagnostic>,
 ) -> Result<QiCutOpenFilmPageLayerVisual, String> {
-    let position = qicut_page_css_value(declarations, "position").ok_or_else(|| {
-        "page nodes need position:absolute or position:fixed for static layout conversion"
-            .to_owned()
-    })?;
-    if !matches!(position.to_ascii_lowercase().as_str(), "absolute" | "fixed") {
-        return Err(
-            "page nodes need position:absolute or position:fixed for static layout conversion"
-                .to_owned(),
-        );
-    }
-    let (x_px, y_px, mut width_px, mut height_px) = qicut_page_resolve_box(
-        element,
-        declarations,
+    let QiCutOpenFilmPageLayerLayout {
         viewport_dimensions,
         text_font_size_px,
         text,
+        flex_item_box,
         stage_dimensions,
-    )?;
+    } = layout;
+    let position = qicut_page_css_value(declarations, "position");
+    let (x_px, y_px, mut width_px, mut height_px) = if let Some(flex_item_box) = flex_item_box
+        && position.is_none_or(|value| {
+            matches!(value.to_ascii_lowercase().as_str(), "static" | "relative")
+        }) {
+        flex_item_box
+    } else if position
+        .is_some_and(|value| matches!(value.to_ascii_lowercase().as_str(), "absolute" | "fixed"))
+    {
+        qicut_page_resolve_box(
+            element,
+            declarations,
+            viewport_dimensions,
+            text_font_size_px,
+            text,
+            stage_dimensions,
+        )?
+    } else {
+        return Err(
+            "page nodes need absolute/fixed positioning or a supported fixed-canvas flex layout"
+                .to_owned(),
+        );
+    };
     let transform_reference_dimensions = (width_px, height_px);
     let mut visual = QiCutLayerVisual {
         x_px,
@@ -11857,10 +11887,13 @@ fn qicut_append_static_page_pseudo_layers(
             } = match qicut_parse_page_layer_visual(
                 &node.element,
                 &declarations,
-                viewport_dimensions,
-                text_font_size_px,
-                None,
-                viewport_dimensions,
+                QiCutOpenFilmPageLayerLayout {
+                    viewport_dimensions,
+                    text_font_size_px,
+                    text: None,
+                    flex_item_box: None,
+                    stage_dimensions: viewport_dimensions,
+                },
                 diagnostics,
             ) {
                 Ok(visual) => visual,
