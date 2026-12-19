@@ -2395,8 +2395,10 @@ impl QiCutOpenFilmImporter {
                     .or(custom_qicut_text.map(String::as_str))
                     .unwrap_or(node.text.as_str());
                 let mut text_value = if qicut_page_css_value(declarations, "white-space")
-                    .is_some_and(|value| value.eq_ignore_ascii_case("pre-wrap"))
-                {
+                    .is_some_and(|value| {
+                        value.trim().eq_ignore_ascii_case("pre")
+                            || value.trim().eq_ignore_ascii_case("pre-wrap")
+                    }) {
                     page_text.replace("\r\n", "\n").replace('\r', "\n")
                 } else {
                     page_text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -4927,7 +4929,10 @@ fn qicut_parse_page_layer_visual(
             "z-index" => {
                 !value.eq_ignore_ascii_case("auto") && qicut_parse_page_z_index(value).is_none()
             }
-            "white-space" => !value.eq_ignore_ascii_case("pre-wrap"),
+            "white-space" => {
+                !value.trim().eq_ignore_ascii_case("pre")
+                    && !value.trim().eq_ignore_ascii_case("pre-wrap")
+            }
             "box-sizing" => !matches!(
                 value.trim().to_ascii_lowercase().as_str(),
                 "content-box" | "border-box"
