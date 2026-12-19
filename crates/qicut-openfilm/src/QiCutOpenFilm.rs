@@ -190,6 +190,7 @@ const QICUT_OPENFILM_MAX_CSS_KEYFRAME_VARIABLE_SCOPES: usize = 64;
 const QICUT_OPENFILM_MAX_SELECTOR_MATCH_STEPS: usize = 16_000_000;
 const QICUT_OPENFILM_MAX_OVERRIDES_BYTES: usize = 1024 * 1024;
 const QICUT_OPENFILM_MAX_PAGE_LAYERS: usize = 4_096;
+const QICUT_OPENFILM_MAX_BACKGROUND_GRADIENT_LAYERS: usize = 16;
 const QICUT_OPENFILM_MAX_PAGE_NODES: usize = 10_000;
 const QICUT_OPENFILM_MAX_SCRIPT_METADATA_BYTES: usize = 1024 * 1024;
 const QICUT_OPENFILM_MAX_ANIMATION_ITERATIONS: usize = 256;
@@ -5078,6 +5079,15 @@ fn qicut_page_background_size_is_supported(value: &str) -> bool {
             .is_none_or(|height| qicut_page_parse_background_size_component(height).is_some())
 }
 
+fn qicut_page_background_size_list_is_supported(value: &str) -> bool {
+    let values = qicut_css_split_top_level(value, ',');
+    !values.is_empty()
+        && values.len() <= QICUT_OPENFILM_MAX_BACKGROUND_GRADIENT_LAYERS
+        && values
+            .iter()
+            .all(|layer| qicut_page_background_size_is_supported(layer.trim()))
+}
+
 fn qicut_page_parse_background_position(value: &str) -> Option<(f64, f64)> {
     let tokens = qicut_page_css_space_tokens(value);
     match tokens.as_slice() {
@@ -5124,6 +5134,15 @@ fn qicut_page_parse_background_position(value: &str) -> Option<(f64, f64)> {
         }
         _ => None,
     }
+}
+
+fn qicut_page_background_position_list_is_supported(value: &str) -> bool {
+    let values = qicut_css_split_top_level(value, ',');
+    !values.is_empty()
+        && values.len() <= QICUT_OPENFILM_MAX_BACKGROUND_GRADIENT_LAYERS
+        && values
+            .iter()
+            .all(|layer| qicut_page_parse_background_position(layer.trim()).is_some())
 }
 
 fn qicut_page_parse_background_horizontal_component(value: &str) -> Option<f64> {
@@ -5812,10 +5831,20 @@ fn qicut_parse_page_layer_visual(
             "overflow" | "font" => true,
             "background-image" => {
                 value.eq_ignore_ascii_case("none")
-                    || qicut_parse_page_text_gradient(value).is_some()
+                    || qicut_page_background_paints_for_box(
+                        declarations,
+                        text.is_some(),
+                        (
+                            visual.width_px.unwrap_or(viewport_dimensions.0).max(1),
+                            visual.height_px.unwrap_or(viewport_dimensions.1).max(1),
+                        ),
+                        viewport_dimensions,
+                    )
+                    .1
+                    .is_some()
             }
-            "background-size" => !qicut_page_background_size_is_supported(value),
-            "background-position" => qicut_page_parse_background_position(value).is_none(),
+            "background-size" => !qicut_page_background_size_list_is_supported(value),
+            "background-position" => !qicut_page_background_position_list_is_supported(value),
             "box-shadow" => box_shadow_error.is_some(),
             "right"
             | "bottom"
@@ -5915,7 +5944,7 @@ fn qicut_page_background_paints(
     declarations: &[(String, String)],
     has_text: bool,
 ) -> (Vec<QiCutOpenFilmPageBackgroundPaint>, Option<String>) {
-    qicut_page_background_paints_with_geometry(declarations, has_text, None)
+    qicut_page_background_paints_with_geometry(declarations, has_text, None, None)
 }
 
 fn qicut_page_background_paints_for_box(
@@ -5926,33 +5955,51 @@ fn qicut_page_background_paints_for_box(
 ) -> (Vec<QiCutOpenFilmPageBackgroundPaint>, Option<String>) {
     let geometry =
         qicut_page_gradient_parse_geometry(declarations, box_dimensions_px, viewport_dimensions);
-    qicut_page_background_paints_with_geometry(declarations, has_text, geometry)
+    qicut_page_background_paints_with_geometry(
+        declarations,
+        has_text,
+        geometry,
+        Some((box_dimensions_px, viewport_dimensions)),
+    )
 }
 
 fn qicut_page_background_paints_with_geometry(
     declarations: &[(String, String)],
     has_text: bool,
     geometry: Option<QiCutOpenFilmGradientParseGeometry>,
+    resolved_dimensions: Option<((u32, u32), (u32, u32))>,
 ) -> (Vec<QiCutOpenFilmPageBackgroundPaint>, Option<String>) {
-    let clips_gradient_to_text = has_text
-        && qicut_page_text_gradient_is_supported_with_geometry(declarations, geometry)
+    let clips_background_to_text = has_text
         && ["background-clip", "-webkit-background-clip"]
             .into_iter()
             .any(|property| {
                 qicut_page_css_value(declarations, property)
                     .is_some_and(|value| value.trim().eq_ignore_ascii_case("text"))
             });
-    if clips_gradient_to_text {
-        return (Vec::new(), None);
+    if clips_background_to_text {
+        let clips_gradient_to_text =
+            qicut_page_text_gradient_is_supported_with_geometry(declarations, geometry);
+        return if clips_gradient_to_text {
+            (Vec::new(), None)
+        } else {
+            (
+                Vec::new(),
+                Some(
+                    "background-clip:text only converts one supported static gradient fill"
+                        .to_owned(),
+                ),
+            )
+        };
     }
 
     let mut paints = Vec::new();
     let mut unsupported = None;
+    let mut background_color_fill = None;
     let background_color = qicut_page_css_value(declarations, "background-color")
         .filter(|value| !value.eq_ignore_ascii_case("transparent"));
     if let Some(color) = background_color {
         if let Some(fill) = qicut_page_color_to_native(color) {
-            paints.push(QiCutOpenFilmPageBackgroundPaint::Solid(fill));
+            background_color_fill = Some(fill);
         } else {
             unsupported = Some(
                 "background-color is not a supported CSS named, hexadecimal, rgb(), rgba(), hsl(), or hsla() color"
@@ -5965,38 +6012,90 @@ fn qicut_page_background_paints_with_geometry(
         .filter(|value| !value.eq_ignore_ascii_case("none"));
     let background = qicut_page_css_value(declarations, "background")
         .filter(|value| !value.eq_ignore_ascii_case("none"));
-    if let Some(image) = background_image {
-        if let Ok(gradient) =
-            qicut_page_parse_background_gradient_with_geometry(image, declarations, false, geometry)
-        {
-            paints.push(QiCutOpenFilmPageBackgroundPaint::Gradient(gradient));
-        } else {
-            unsupported = Some(
-                "background-image supports one bounded linear/repeating-linear gradient, centered circle/ellipse radial/repeating-radial gradient, or conic/repeating-conic gradient; linear stops accept percentages or bounded CSS lengths within the resolved gradient line, circle radial stops accept lengths within the farthest-corner radius, ellipse radial stops use percentages, and conic stops use percentages or angles; unsupported units, out-of-range lengths, pixel/calc conic centers, and images are not converted"
-                    .to_owned(),
-            );
-        }
+    let (image_list, is_background_shorthand) = if let Some(image) = background_image {
+        (Some(qicut_css_split_top_level(image, ',')), false)
     } else if let Some(background) = background {
-        if let Ok(gradient) = qicut_page_parse_background_gradient_with_geometry(
-            background,
-            declarations,
-            true,
-            geometry,
-        ) {
-            paints.push(QiCutOpenFilmPageBackgroundPaint::Gradient(gradient));
-        } else if let Some(fill) = qicut_page_color_to_native(background) {
-            paints.clear();
-            if !fill.eq_ignore_ascii_case("transparent") {
-                paints.push(QiCutOpenFilmPageBackgroundPaint::Solid(fill));
+        (Some(qicut_css_split_top_level(background, ',')), true)
+    } else {
+        (None, false)
+    };
+    if let Some(image_list) = image_list {
+        if image_list.len() > QICUT_OPENFILM_MAX_BACKGROUND_GRADIENT_LAYERS {
+            unsupported = Some(format!(
+                "background images are limited to {QICUT_OPENFILM_MAX_BACKGROUND_GRADIENT_LAYERS} layers"
+            ));
+        }
+        let supported_image_count = image_list
+            .len()
+            .min(QICUT_OPENFILM_MAX_BACKGROUND_GRADIENT_LAYERS);
+        for (index, image) in image_list
+            .iter()
+            .take(supported_image_count)
+            .enumerate()
+            .rev()
+        {
+            let image = image.trim();
+            let layer_declarations = qicut_page_background_layer_declarations(declarations, index);
+            let layer_geometry =
+                resolved_dimensions.map_or(geometry, |(box_dimensions, viewport)| {
+                    qicut_page_gradient_parse_geometry(
+                        &layer_declarations,
+                        box_dimensions,
+                        viewport,
+                    )
+                });
+            match qicut_page_parse_background_gradient_with_geometry(
+                image,
+                &layer_declarations,
+                is_background_shorthand,
+                layer_geometry,
+            ) {
+                Ok(gradient) => paints.push(QiCutOpenFilmPageBackgroundPaint::Gradient(gradient)),
+                Err(_)
+                    if is_background_shorthand
+                        && index + 1 == image_list.len()
+                        && let Some(fill) = qicut_page_color_to_native(image) =>
+                {
+                    if !qicut_page_color_is_transparent(&fill) {
+                        background_color_fill = Some(fill);
+                    }
+                }
+                Err(_) => {
+                    unsupported = Some(format!(
+                        "background image layer {} is not a supported static gradient; supported linear, radial and conic gradients are limited to {QICUT_OPENFILM_MAX_BACKGROUND_GRADIENT_LAYERS} layers, and URL/data images are not converted",
+                        index + 1
+                    ));
+                }
             }
-        } else if !background.eq_ignore_ascii_case("transparent") {
-            unsupported = Some(
-                "background supports a simple CSS color or one bounded linear/repeating-linear gradient, centered circle/ellipse radial/repeating-radial gradient, or conic/repeating-conic gradient; linear stops accept percentages or bounded CSS lengths within the resolved gradient line, circle radial stops accept lengths within the farthest-corner radius, ellipse radial stops use percentages, and conic stops use percentages or angles; unsupported units, out-of-range lengths, and pixel/calc conic centers are not converted"
-                    .to_owned(),
-            );
+        }
+        if image_list.len() > supported_image_count {
+            unsupported = Some(format!(
+                "background image layers beyond the first {QICUT_OPENFILM_MAX_BACKGROUND_GRADIENT_LAYERS} are not converted"
+            ));
         }
     }
+    if let Some(fill) = background_color_fill {
+        paints.insert(0, QiCutOpenFilmPageBackgroundPaint::Solid(fill));
+    }
     (paints, unsupported)
+}
+
+fn qicut_page_background_layer_declarations(
+    declarations: &[(String, String)],
+    layer_index: usize,
+) -> Vec<(String, String)> {
+    declarations
+        .iter()
+        .map(|(property, value)| {
+            if matches!(property.as_str(), "background-size" | "background-position") {
+                let values = qicut_css_split_top_level(value, ',');
+                if let Some(layer_value) = values.get(layer_index % values.len().max(1)) {
+                    return (property.clone(), layer_value.trim().to_owned());
+                }
+            }
+            (property.clone(), value.clone())
+        })
+        .collect()
 }
 
 fn qicut_page_has_background(declarations: &[(String, String)], has_text: bool) -> bool {
@@ -6114,6 +6213,11 @@ fn qicut_page_push_background_layers(
         );
         return;
     }
+    let has_multiple_gradient_layers = paints
+        .iter()
+        .filter(|paint| matches!(paint, QiCutOpenFilmPageBackgroundPaint::Gradient(_)))
+        .count()
+        > 1;
     let background_gradient_animations = animations
         .iter()
         .filter(|track| {
@@ -6125,6 +6229,18 @@ fn qicut_page_push_background_layers(
         })
         .cloned()
         .collect::<Vec<_>>();
+    let background_gradient_animations =
+        if has_multiple_gradient_layers && !background_gradient_animations.is_empty() {
+            qicut_push_diagnostic(
+                diagnostics,
+                "page_background_animation_not_imported",
+                line,
+                "animated background size/position for multiple gradient layers is not converted",
+            );
+            Vec::new()
+        } else {
+            background_gradient_animations
+        };
     let element_animations = animations
         .iter()
         .filter(|track| {
