@@ -74,9 +74,14 @@ pub(super) fn qicut_append_text_gradient_fill(
 }
 
 fn qicut_text_gradient_position(filter: &QiCutTextGradientFilter<'_>) -> String {
-    let width = f64::from(filter.gradient_size.0.max(1));
-    let height = f64::from(filter.gradient_size.1.max(1));
-    let (origin_x, origin_y) = filter.gradient_origin;
+    let box_width = f64::from(filter.gradient_size.0.max(1));
+    let box_height = f64::from(filter.gradient_size.1.max(1));
+    let width = box_width * filter.fill.size_width_percent / 100.0;
+    let height = box_height * filter.fill.size_height_percent / 100.0;
+    let origin_x =
+        filter.gradient_origin.0 + (box_width - width) * filter.fill.position_x_percent / 100.0;
+    let origin_y =
+        filter.gradient_origin.1 + (box_height - height) * filter.fill.position_y_percent / 100.0;
     match filter.fill.kind {
         QiCutTextGradientKind::Linear => {
             let angle = filter.fill.angle_deg.to_radians();

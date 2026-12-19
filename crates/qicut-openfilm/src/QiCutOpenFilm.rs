@@ -4353,12 +4353,17 @@ fn qicut_page_text_gradient_is_supported(declarations: &[(String, String)]) -> b
     clips_text
         && ["background-image", "background"]
             .into_iter()
-            .filter_map(|property| qicut_page_css_value(declarations, property))
-            .find(|value| {
+            .filter_map(|property| {
+                qicut_page_css_value(declarations, property).map(|value| (property, value))
+            })
+            .find(|(_, value)| {
                 let value = value.to_ascii_lowercase();
                 value.contains("linear-gradient(") || value.contains("radial-gradient(")
             })
-            .and_then(qicut_parse_page_text_gradient)
+            .and_then(|(property, value)| {
+                qicut_page_parse_background_gradient(value, declarations, property == "background")
+                    .ok()
+            })
             .is_some()
 }
 
@@ -4408,8 +4413,10 @@ fn qicut_resolve_page_text_fills(
         });
     let gradient_background = ["background-image", "background"]
         .into_iter()
-        .filter_map(|property| qicut_page_css_value(declarations, property))
-        .find(|value| {
+        .filter_map(|property| {
+            qicut_page_css_value(declarations, property).map(|value| (property, value))
+        })
+        .find(|(_, value)| {
             let value = value.to_ascii_lowercase();
             value.contains("linear-gradient(") || value.contains("radial-gradient(")
         });
@@ -4421,9 +4428,16 @@ fn qicut_resolve_page_text_fills(
             );
         }
         let gradient = gradient_background
-            .and_then(qicut_parse_page_text_gradient)
+            .and_then(|(property, value)| {
+                qicut_page_parse_background_gradient(
+                    value,
+                    declarations,
+                    property == "background",
+                )
+                .ok()
+            })
             .ok_or_else(|| {
-                "text fill supports one bounded linear-gradient or centered circle/ellipse radial-gradient with 2–16 ordered alpha-aware color stops and one or two in-range percentage positions per stop".to_owned()
+                "text fill supports one bounded linear-gradient or centered circle/ellipse radial-gradient with 2–16 ordered alpha-aware color stops, in-range stop positions, percentage background size, and percentage or keyword background position".to_owned()
             })?;
         return Ok((None, Some(gradient)));
     }
@@ -4448,17 +4462,48 @@ fn qicut_page_color_has_opaque_alpha(color: &str) -> bool {
 }
 
 fn qicut_parse_page_text_gradient(value: &str) -> Option<QiCutTextGradientFill> {
+    qicut_parse_page_text_gradient_with_background_suffix(value, false)
+}
+
+fn qicut_parse_page_background_shorthand_gradient(value: &str) -> Option<QiCutTextGradientFill> {
+    qicut_parse_page_text_gradient_with_background_suffix(value, true)
+}
+
+fn qicut_parse_page_text_gradient_with_background_suffix(
+    value: &str,
+    allow_background_suffix: bool,
+) -> Option<QiCutTextGradientFill> {
     let body = value.trim();
     let open = body.find('(')?;
-    if !body.ends_with(')') {
-        return None;
-    }
     let kind = match body[..open].trim().to_ascii_lowercase().as_str() {
         "linear-gradient" => QiCutTextGradientKind::Linear,
         "radial-gradient" => QiCutTextGradientKind::Radial,
         _ => return None,
     };
-    let arguments = qicut_split_page_css_commas(&body[open + 1..body.len() - 1]);
+    let bytes = body.as_bytes();
+    let mut depth = 0_u32;
+    let mut close = None;
+    for (index, byte) in bytes.iter().enumerate().skip(open) {
+        match byte {
+            b'(' => depth = depth.saturating_add(1),
+            b')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    close = Some(index);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close = close?;
+    let suffix = body.get(close + 1..)?.trim();
+    if (!allow_background_suffix && !suffix.is_empty())
+        || (allow_background_suffix && !qicut_page_gradient_background_suffix_is_supported(suffix))
+    {
+        return None;
+    }
+    let arguments = qicut_split_page_css_commas(body.get(open + 1..close)?);
     if !(2..=17).contains(&arguments.len()) {
         return None;
     }
@@ -4563,7 +4608,20 @@ fn qicut_parse_page_text_gradient(value: &str) -> Option<QiCutTextGradientFill> 
         kind,
         radial_shape,
         angle_deg: angle_deg.rem_euclid(360.0),
+        size_width_percent: 100.0,
+        size_height_percent: 100.0,
+        position_x_percent: 0.0,
+        position_y_percent: 0.0,
         stops: std::mem::take(&mut stops),
+    })
+}
+
+fn qicut_page_gradient_background_suffix_is_supported(suffix: &str) -> bool {
+    qicut_page_css_space_tokens(suffix).iter().all(|token| {
+        matches!(
+            token.to_ascii_lowercase().as_str(),
+            "no-repeat" | "repeat" | "repeat-x" | "repeat-y" | "scroll" | "fixed" | "local"
+        )
     })
 }
 
@@ -4588,6 +4646,157 @@ fn qicut_parse_page_radial_gradient_prelude(value: &str) -> Option<QiCutTextGrad
 fn qicut_parse_page_gradient_stop_position(value: &str) -> Option<f64> {
     let percentage = value.strip_suffix('%')?.trim().parse::<f64>().ok()?;
     (percentage.is_finite() && (0.0..=100.0).contains(&percentage)).then_some(percentage / 100.0)
+}
+
+fn qicut_page_parse_background_gradient(
+    value: &str,
+    declarations: &[(String, String)],
+    is_background_shorthand: bool,
+) -> Result<QiCutTextGradientFill, String> {
+    let mut gradient = if is_background_shorthand {
+        qicut_parse_page_background_shorthand_gradient(value)
+    } else {
+        qicut_parse_page_text_gradient(value)
+    }
+    .ok_or_else(|| {
+        "background gradient syntax is outside the supported bounded subset".to_owned()
+    })?;
+    qicut_page_apply_gradient_background_geometry(&mut gradient, declarations)?;
+    Ok(gradient)
+}
+
+fn qicut_page_apply_gradient_background_geometry(
+    gradient: &mut QiCutTextGradientFill,
+    declarations: &[(String, String)],
+) -> Result<(), String> {
+    if let Some(size) = qicut_page_css_value(declarations, "background-size") {
+        let tokens = qicut_page_css_space_tokens(size);
+        if !(1..=2).contains(&tokens.len()) {
+            return Err(
+                "background-size supports one or two percentage or auto dimensions".to_owned(),
+            );
+        }
+        let width = qicut_page_parse_background_size_component(tokens[0]).ok_or_else(|| {
+            "background-size width must be auto or a percentage from 0.01% to 10000%".to_owned()
+        })?;
+        let height = match tokens.get(1) {
+            Some(value) => qicut_page_parse_background_size_component(value).ok_or_else(|| {
+                "background-size height must be auto or a percentage from 0.01% to 10000%"
+                    .to_owned()
+            })?,
+            None => 100.0,
+        };
+        gradient.size_width_percent = width;
+        gradient.size_height_percent = height;
+    }
+    if let Some(position) = qicut_page_css_value(declarations, "background-position") {
+        let (x_percent, y_percent) = qicut_page_parse_background_position(position)
+            .ok_or_else(|| "background-position supports one or two percentages, zero values, or standard position keywords".to_owned())?;
+        gradient.position_x_percent = x_percent;
+        gradient.position_y_percent = y_percent;
+    }
+    Ok(())
+}
+
+fn qicut_page_parse_background_size_component(value: &str) -> Option<f64> {
+    if value.eq_ignore_ascii_case("auto") {
+        return Some(100.0);
+    }
+    let percent = value.trim().strip_suffix('%')?.trim().parse::<f64>().ok()?;
+    (percent.is_finite() && (0.01..=10_000.0).contains(&percent)).then_some(percent)
+}
+
+fn qicut_page_background_size_is_supported(value: &str) -> bool {
+    let tokens = qicut_page_css_space_tokens(value);
+    (1..=2).contains(&tokens.len())
+        && qicut_page_parse_background_size_component(tokens[0]).is_some()
+        && tokens
+            .get(1)
+            .is_none_or(|height| qicut_page_parse_background_size_component(height).is_some())
+}
+
+fn qicut_page_parse_background_position(value: &str) -> Option<(f64, f64)> {
+    let tokens = qicut_page_css_space_tokens(value);
+    match tokens.as_slice() {
+        [single] => {
+            if single.eq_ignore_ascii_case("center") {
+                Some((50.0, 50.0))
+            } else if single.eq_ignore_ascii_case("left") {
+                Some((0.0, 50.0))
+            } else if single.eq_ignore_ascii_case("right") {
+                Some((100.0, 50.0))
+            } else if single.eq_ignore_ascii_case("top") {
+                Some((50.0, 0.0))
+            } else if single.eq_ignore_ascii_case("bottom") {
+                Some((50.0, 100.0))
+            } else {
+                Some((
+                    qicut_page_parse_background_position_component(single)?,
+                    50.0,
+                ))
+            }
+        }
+        [first, second] => {
+            if matches!(first.to_ascii_lowercase().as_str(), "top" | "bottom") {
+                let y = qicut_page_parse_background_vertical_keyword(first)?;
+                let x = qicut_page_parse_background_horizontal_component(second)?;
+                Some((x, y))
+            } else if matches!(second.to_ascii_lowercase().as_str(), "top" | "bottom") {
+                let x = qicut_page_parse_background_horizontal_component(first)?;
+                let y = qicut_page_parse_background_vertical_keyword(second)?;
+                Some((x, y))
+            } else if matches!(first.to_ascii_lowercase().as_str(), "left" | "right") {
+                let x = qicut_page_parse_background_horizontal_keyword(first)?;
+                let y = qicut_page_parse_background_vertical_component(second)?;
+                Some((x, y))
+            } else if matches!(second.to_ascii_lowercase().as_str(), "left" | "right") {
+                let x = qicut_page_parse_background_horizontal_keyword(second)?;
+                let y = qicut_page_parse_background_vertical_component(first)?;
+                Some((x, y))
+            } else {
+                let x = qicut_page_parse_background_horizontal_component(first)?;
+                let y = qicut_page_parse_background_vertical_component(second)?;
+                Some((x, y))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn qicut_page_parse_background_horizontal_component(value: &str) -> Option<f64> {
+    qicut_page_parse_background_horizontal_keyword(value)
+        .or_else(|| qicut_page_parse_background_position_component(value))
+}
+
+fn qicut_page_parse_background_vertical_component(value: &str) -> Option<f64> {
+    qicut_page_parse_background_vertical_keyword(value)
+        .or_else(|| qicut_page_parse_background_position_component(value))
+}
+
+fn qicut_page_parse_background_position_component(value: &str) -> Option<f64> {
+    if value == "0" {
+        return Some(0.0);
+    }
+    let percent = value.trim().strip_suffix('%')?.trim().parse::<f64>().ok()?;
+    (percent.is_finite() && (-10_000.0..=10_000.0).contains(&percent)).then_some(percent)
+}
+
+fn qicut_page_parse_background_horizontal_keyword(value: &str) -> Option<f64> {
+    match value.to_ascii_lowercase().as_str() {
+        "left" => Some(0.0),
+        "center" => Some(50.0),
+        "right" => Some(100.0),
+        _ => None,
+    }
+}
+
+fn qicut_page_parse_background_vertical_keyword(value: &str) -> Option<f64> {
+    match value.to_ascii_lowercase().as_str() {
+        "top" => Some(0.0),
+        "center" => Some(50.0),
+        "bottom" => Some(100.0),
+        _ => None,
+    }
 }
 
 fn qicut_split_page_css_commas(value: &str) -> Vec<&str> {
@@ -5234,6 +5443,8 @@ fn qicut_parse_page_layer_visual(
                 value.eq_ignore_ascii_case("none")
                     || qicut_parse_page_text_gradient(value).is_some()
             }
+            "background-size" => !qicut_page_background_size_is_supported(value),
+            "background-position" => qicut_page_parse_background_position(value).is_none(),
             "box-shadow" => box_shadow_error.is_some(),
             "right"
             | "bottom"
@@ -5365,16 +5576,16 @@ fn qicut_page_background_paints(
     let background = qicut_page_css_value(declarations, "background")
         .filter(|value| !value.eq_ignore_ascii_case("none"));
     if let Some(image) = background_image {
-        if let Some(gradient) = qicut_parse_page_text_gradient(image) {
+        if let Ok(gradient) = qicut_page_parse_background_gradient(image, declarations, false) {
             paints.push(QiCutOpenFilmPageBackgroundPaint::Gradient(gradient));
         } else {
             unsupported = Some(
-                "background-image supports one bounded linear-gradient or centered circle/ellipse radial-gradient; images, repeating and conic gradients are not converted"
+                "background-image supports one bounded linear-gradient or centered circle/ellipse radial-gradient with percentage size and percentage/keyword position; images, repeating and conic gradients are not converted"
                     .to_owned(),
             );
         }
     } else if let Some(background) = background {
-        if let Some(gradient) = qicut_parse_page_text_gradient(background) {
+        if let Ok(gradient) = qicut_page_parse_background_gradient(background, declarations, true) {
             paints.push(QiCutOpenFilmPageBackgroundPaint::Gradient(gradient));
         } else if let Some(fill) = qicut_page_color_to_native(background) {
             paints.clear();
@@ -5383,7 +5594,7 @@ fn qicut_page_background_paints(
             }
         } else if !background.eq_ignore_ascii_case("transparent") {
             unsupported = Some(
-                "background supports a simple CSS color or one bounded linear-gradient or centered circle/ellipse radial-gradient"
+                "background supports a simple CSS color or one bounded linear-gradient or centered circle/ellipse radial-gradient with percentage size and percentage/keyword position"
                     .to_owned(),
             );
         }

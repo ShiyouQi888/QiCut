@@ -523,6 +523,21 @@ pub(super) fn qicut_openfilm_static_composition_page(
                         }
                     };
                     styles.push(format!("background-image:{image}"));
+                    if gradient.size_width_percent != 100.0 || gradient.size_height_percent != 100.0
+                    {
+                        styles.push(format!(
+                            "background-size:{}% {}%",
+                            qicut_openfilm_page_number(gradient.size_width_percent),
+                            qicut_openfilm_page_number(gradient.size_height_percent)
+                        ));
+                    }
+                    if gradient.position_x_percent != 0.0 || gradient.position_y_percent != 0.0 {
+                        styles.push(format!(
+                            "background-position:{}% {}%",
+                            qicut_openfilm_page_number(gradient.position_x_percent),
+                            qicut_openfilm_page_number(gradient.position_y_percent)
+                        ));
+                    }
                     styles.push("color:transparent".to_owned());
                     styles.push("-webkit-text-fill-color:transparent".to_owned());
                     styles.push("background-clip:text".to_owned());
@@ -684,6 +699,14 @@ fn qicut_openfilm_page_gradient_fill_is_supported(
 ) -> bool {
     (0.0..=360.0).contains(&gradient.angle_deg)
         && gradient.angle_deg.is_finite()
+        && (0.01..=10_000.0).contains(&gradient.size_width_percent)
+        && gradient.size_width_percent.is_finite()
+        && (0.01..=10_000.0).contains(&gradient.size_height_percent)
+        && gradient.size_height_percent.is_finite()
+        && (-10_000.0..=10_000.0).contains(&gradient.position_x_percent)
+        && gradient.position_x_percent.is_finite()
+        && (-10_000.0..=10_000.0).contains(&gradient.position_y_percent)
+        && gradient.position_y_percent.is_finite()
         && (2..=16).contains(&gradient.stops.len())
         && gradient.stops.iter().all(|stop| {
             stop.offset.is_finite()

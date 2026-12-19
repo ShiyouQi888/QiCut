@@ -2413,6 +2413,14 @@ fn qicut_default_text_gradient_angle() -> f64 {
     180.0
 }
 
+fn qicut_default_text_gradient_size_percent() -> f64 {
+    100.0
+}
+
+fn qicut_default_text_gradient_position_percent() -> f64 {
+    0.0
+}
+
 /// One glyph-fill color stop. Offsets are normalized to `0..=1`; color alpha is preserved.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct QiCutTextGradientStop {
@@ -2435,6 +2443,22 @@ pub struct QiCutTextGradientFill {
     #[serde(default = "qicut_default_text_gradient_angle")]
     #[schemars(range(min = 0.0, max = 360.0))]
     pub angle_deg: f64,
+    /// CSS background image width relative to its painting box.
+    #[serde(default = "qicut_default_text_gradient_size_percent")]
+    #[schemars(range(min = 0.01, max = 10000.0))]
+    pub size_width_percent: f64,
+    /// CSS background image height relative to its painting box.
+    #[serde(default = "qicut_default_text_gradient_size_percent")]
+    #[schemars(range(min = 0.01, max = 10000.0))]
+    pub size_height_percent: f64,
+    /// CSS background-position percentage along the horizontal axis.
+    #[serde(default = "qicut_default_text_gradient_position_percent")]
+    #[schemars(range(min = -10000.0, max = 10000.0))]
+    pub position_x_percent: f64,
+    /// CSS background-position percentage along the vertical axis.
+    #[serde(default = "qicut_default_text_gradient_position_percent")]
+    #[schemars(range(min = -10000.0, max = 10000.0))]
+    pub position_y_percent: f64,
     #[schemars(length(min = 2, max = 16))]
     pub stops: Vec<QiCutTextGradientStop>,
 }
@@ -6095,6 +6119,14 @@ fn qicut_face_retouch_color_is_valid(color: &str) -> bool {
 fn qicut_text_gradient_fill_is_valid(gradient: &QiCutTextGradientFill) -> bool {
     (0.0..=360.0).contains(&gradient.angle_deg)
         && gradient.angle_deg.is_finite()
+        && (0.01..=10_000.0).contains(&gradient.size_width_percent)
+        && gradient.size_width_percent.is_finite()
+        && (0.01..=10_000.0).contains(&gradient.size_height_percent)
+        && gradient.size_height_percent.is_finite()
+        && (-10_000.0..=10_000.0).contains(&gradient.position_x_percent)
+        && gradient.position_x_percent.is_finite()
+        && (-10_000.0..=10_000.0).contains(&gradient.position_y_percent)
+        && gradient.position_y_percent.is_finite()
         && (2..=16).contains(&gradient.stops.len())
         && gradient.stops.iter().all(|stop| {
             stop.offset.is_finite()

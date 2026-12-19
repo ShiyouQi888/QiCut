@@ -1826,7 +1826,20 @@ fn qicut_format_composition_text_gradient(
         qicut_project::QiCutTextGradientKind::Linear => gradient.angle_deg.to_string(),
         qicut_project::QiCutTextGradientKind::Radial => format!("radial {shape}"),
     };
-    format!("{direction} | {stops}")
+    let mut parts = vec![direction, stops];
+    if gradient.size_width_percent != 100.0 || gradient.size_height_percent != 100.0 {
+        parts.push(format!(
+            "size={}% {}%",
+            gradient.size_width_percent, gradient.size_height_percent
+        ));
+    }
+    if gradient.position_x_percent != 0.0 || gradient.position_y_percent != 0.0 {
+        parts.push(format!(
+            "position={}% {}%",
+            gradient.position_x_percent, gradient.position_y_percent
+        ));
+    }
+    parts.join(" | ")
 }
 
 fn qicut_parse_composition_text_gradient(
@@ -1836,7 +1849,11 @@ fn qicut_parse_composition_text_gradient(
     if value.is_empty() {
         return Ok(None);
     }
-    let (angle_text, stops_text) = value.split_once('|').ok_or_else(|| {
+    let mut sections = value.split('|').map(str::trim);
+    let angle_text = sections.next().ok_or_else(|| {
+        "Gradient format is angle | color@offset; color@offset (for example: 90 | #FF6B35@0; #7B61FF@1)".to_owned()
+    })?;
+    let stops_text = sections.next().ok_or_else(|| {
         "Gradient format is angle | color@offset; color@offset (for example: 90 | #FF6B35@0; #7B61FF@1)".to_owned()
     })?;
     let direction = angle_text.trim();
@@ -1901,12 +1918,78 @@ fn qicut_parse_composition_text_gradient(
     if stops.windows(2).any(|pair| pair[0].offset > pair[1].offset) {
         return Err("Gradient stop offsets must be in ascending order".to_owned());
     }
-    Ok(Some(qicut_project::QiCutTextGradientFill {
+    let mut gradient = qicut_project::QiCutTextGradientFill {
         kind,
         radial_shape,
         angle_deg,
+        size_width_percent: 100.0,
+        size_height_percent: 100.0,
+        position_x_percent: 0.0,
+        position_y_percent: 0.0,
         stops,
-    }))
+    };
+    for section in sections {
+        if let Some(size) = section.strip_prefix("size=") {
+            let mut dimensions = size.split_whitespace();
+            let width = dimensions
+                .next()
+                .ok_or_else(|| "Gradient size must use `size=WIDTH% HEIGHT%`".to_owned())?;
+            let height = dimensions
+                .next()
+                .ok_or_else(|| "Gradient size must use `size=WIDTH% HEIGHT%`".to_owned())?;
+            if dimensions.next().is_some() {
+                return Err("Gradient size accepts exactly two percentages".to_owned());
+            }
+            gradient.size_width_percent = qicut_parse_text_gradient_percent(width)?;
+            gradient.size_height_percent = qicut_parse_text_gradient_percent(height)?;
+        } else if let Some(position) = section.strip_prefix("position=") {
+            let mut coordinates = position.split_whitespace();
+            let x = coordinates
+                .next()
+                .ok_or_else(|| "Gradient position must use `position=X% Y%`".to_owned())?;
+            let y = coordinates
+                .next()
+                .ok_or_else(|| "Gradient position must use `position=X% Y%`".to_owned())?;
+            if coordinates.next().is_some() {
+                return Err("Gradient position accepts exactly two percentages".to_owned());
+            }
+            gradient.position_x_percent = qicut_parse_text_gradient_signed_percent(x)?;
+            gradient.position_y_percent = qicut_parse_text_gradient_signed_percent(y)?;
+        } else {
+            return Err(
+                "Gradient options use `size=WIDTH% HEIGHT%` or `position=X% Y%`".to_owned(),
+            );
+        }
+    }
+    Ok(Some(gradient))
+}
+
+fn qicut_parse_text_gradient_percent(value: &str) -> Result<f64, String> {
+    let percent = value
+        .trim()
+        .strip_suffix('%')
+        .ok_or_else(|| "Gradient dimensions must be percentages".to_owned())?
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| "Gradient dimensions must be finite percentages".to_owned())?;
+    if !percent.is_finite() || !(0.01..=10_000.0).contains(&percent) {
+        return Err("Gradient dimensions must be from 0.01% to 10000%".to_owned());
+    }
+    Ok(percent)
+}
+
+fn qicut_parse_text_gradient_signed_percent(value: &str) -> Result<f64, String> {
+    let percent = value
+        .trim()
+        .strip_suffix('%')
+        .ok_or_else(|| "Gradient positions must be percentages".to_owned())?
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| "Gradient positions must be finite percentages".to_owned())?;
+    if !percent.is_finite() || !(-10_000.0..=10_000.0).contains(&percent) {
+        return Err("Gradient positions must be from -10000% to 10000%".to_owned());
+    }
+    Ok(percent)
 }
 
 unsafe fn qicut_show_layer_menu(hwnd: HWND) -> Option<QiCutCompositionLayerAction> {

@@ -19,6 +19,14 @@ pub(super) fn qicut_page_background_gradient_svg(
         return Err("CSS gradient background dimensions must be from 1 to 65536 pixels".to_owned());
     }
     if !(2..=16).contains(&fill.stops.len())
+        || !fill.size_width_percent.is_finite()
+        || !(0.01..=10_000.0).contains(&fill.size_width_percent)
+        || !fill.size_height_percent.is_finite()
+        || !(0.01..=10_000.0).contains(&fill.size_height_percent)
+        || !fill.position_x_percent.is_finite()
+        || !(-10_000.0..=10_000.0).contains(&fill.position_x_percent)
+        || !fill.position_y_percent.is_finite()
+        || !(-10_000.0..=10_000.0).contains(&fill.position_y_percent)
         || fill
             .stops
             .iter()
@@ -36,8 +44,12 @@ pub(super) fn qicut_page_background_gradient_svg(
             if !fill.angle_deg.is_finite() {
                 return Err("CSS linear gradient angle must be finite".to_owned());
             }
-            let width = f64::from(width);
-            let height = f64::from(height);
+            let box_width = f64::from(width);
+            let box_height = f64::from(height);
+            let width = box_width * fill.size_width_percent / 100.0;
+            let height = box_height * fill.size_height_percent / 100.0;
+            let origin_x = (box_width - width) * fill.position_x_percent / 100.0;
+            let origin_y = (box_height - height) * fill.position_y_percent / 100.0;
             let angle = fill.angle_deg.to_radians();
             let direction_x = angle.sin();
             let direction_y = -angle.cos();
@@ -46,15 +58,19 @@ pub(super) fn qicut_page_background_gradient_svg(
             let center_y = height / 2.0;
             format!(
                 "<linearGradient id=\"qicut_background_gradient\" gradientUnits=\"userSpaceOnUse\" x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\">",
-                qicut_page_gradient_number(center_x - direction_x * half_length),
-                qicut_page_gradient_number(center_y - direction_y * half_length),
-                qicut_page_gradient_number(center_x + direction_x * half_length),
-                qicut_page_gradient_number(center_y + direction_y * half_length),
+                qicut_page_gradient_number(origin_x + center_x - direction_x * half_length),
+                qicut_page_gradient_number(origin_y + center_y - direction_y * half_length),
+                qicut_page_gradient_number(origin_x + center_x + direction_x * half_length),
+                qicut_page_gradient_number(origin_y + center_y + direction_y * half_length),
             )
         }
         QiCutTextGradientKind::Radial => {
-            let width = f64::from(width);
-            let height = f64::from(height);
+            let box_width = f64::from(width);
+            let box_height = f64::from(height);
+            let width = box_width * fill.size_width_percent / 100.0;
+            let height = box_height * fill.size_height_percent / 100.0;
+            let origin_x = (box_width - width) * fill.position_x_percent / 100.0;
+            let origin_y = (box_height - height) * fill.position_y_percent / 100.0;
             let center_x = width / 2.0;
             let center_y = height / 2.0;
             let (radius_x, radius_y) = match fill.radial_shape {
@@ -71,8 +87,8 @@ pub(super) fn qicut_page_background_gradient_svg(
                 "<radialGradient id=\"qicut_background_gradient\" gradientUnits=\"userSpaceOnUse\" cx=\"0\" cy=\"0\" r=\"1\" gradientTransform=\"matrix({} 0 0 {} {} {})\">",
                 qicut_page_gradient_number(radius_x),
                 qicut_page_gradient_number(radius_y),
-                qicut_page_gradient_number(center_x),
-                qicut_page_gradient_number(center_y),
+                qicut_page_gradient_number(origin_x + center_x),
+                qicut_page_gradient_number(origin_y + center_y),
             )
         }
     };
