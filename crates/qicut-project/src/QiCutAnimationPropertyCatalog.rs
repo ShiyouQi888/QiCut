@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use super::{
     QiCutAnimatedProperty, QiCutFaceRetouchParameter, QiCutFaceRetouchPigment, QiCutValue,
-    qicut_custom_mask_css_is_valid, qicut_face_retouch_color_is_valid,
+    qicut_css_color_rgba, qicut_custom_mask_css_is_valid, qicut_face_retouch_color_is_valid,
 };
 
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema, PartialEq)]
@@ -46,6 +46,7 @@ pub enum QiCutAnimatedPropertyValueRule {
         nul_allowed: bool,
     },
     HexColor,
+    CssColor,
     CustomMaskCss {
         maximum_keyframes: usize,
         maximum_combined_css_bytes: usize,
@@ -606,6 +607,17 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
             "Linear, Bezier, and Hold use the eased midpoint to switch discrete text values."
         ),
         descriptor!(
+            Property::TextColor,
+            "text_color",
+            QICUT_LAYER_TARGET_ONLY,
+            "color",
+            "css_srgb_color",
+            Rule::CssColor,
+            r##"{"kind":"color","value":"#FFCC00"}"##,
+            "Composition text layer. Accepts CSS named colors or #RGB, #RGBA, #RRGGBB, and #RRGGBBAA values.",
+            "Linear and Bezier interpolate premultiplied sRGB channels and alpha; Hold keeps the prior color."
+        ),
+        descriptor!(
             Property::BackgroundGradientPosition,
             "background_gradient_position",
             QICUT_LAYER_TARGET_ONLY,
@@ -764,6 +776,7 @@ pub fn qicut_animated_property_value_is_valid(
             QiCutValue::Text { value },
         ) => value.len() <= maximum_utf8_bytes && (nul_allowed || !value.contains('\0')),
         (Rule::HexColor, QiCutValue::Color { value }) => qicut_face_retouch_color_is_valid(value),
+        (Rule::CssColor, QiCutValue::Color { value }) => qicut_css_color_rgba(value).is_some(),
         (Rule::CustomMaskCss { .. }, QiCutValue::CustomMaskCss { value }) => {
             value.as_ref().is_none_or(qicut_custom_mask_css_is_valid)
         }

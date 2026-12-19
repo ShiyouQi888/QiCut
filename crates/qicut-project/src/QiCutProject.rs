@@ -8,6 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+#[path = "QiCutCssColor.rs"]
+mod qicut_css_color;
+pub use qicut_css_color::{
+    qicut_css_color_rgba, qicut_css_named_color_hex, qicut_interpolate_css_color,
+};
+
 const QICUT_CUSTOM_MASK_CSS_ANIMATION_KEYFRAME_LIMIT: usize = 32;
 const QICUT_CUSTOM_MASK_CSS_ANIMATION_BYTES_LIMIT: usize = 262_144;
 
@@ -3246,6 +3252,13 @@ impl QiCutAnimationTrack {
                     .clone(),
                 })
             }
+            (QiCutValue::Color { value: left_value }, QiCutValue::Color { value: right_value })
+                if self.property == QiCutAnimatedProperty::TextColor =>
+            {
+                Some(QiCutValue::Color {
+                    value: qicut_interpolate_css_color(left_value, right_value, amount)?,
+                })
+            }
             (
                 QiCutValue::CustomMaskCss { value: left_value },
                 QiCutValue::CustomMaskCss { value: right_value },
@@ -3342,6 +3355,7 @@ pub enum QiCutAnimatedProperty {
     BackgroundGradientSize,
     TextGradientPosition,
     TextGradientSize,
+    TextColor,
     CustomMaskCss,
     FilterBrightness,
     FilterContrast,
@@ -5328,6 +5342,16 @@ impl QiCutProject {
                             "text_animation_on_non_text_layer",
                             &animation_path,
                             "The text property can only be animated on a text layer.",
+                        );
+                    }
+                    if animation.property == QiCutAnimatedProperty::TextColor
+                        && !matches!(&layer.content, QiCutLayerContent::Text { .. })
+                    {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "text_color_animation_on_non_text_layer",
+                            &animation_path,
+                            "The text color property can only be animated on a text layer.",
                         );
                     }
                     if matches!(

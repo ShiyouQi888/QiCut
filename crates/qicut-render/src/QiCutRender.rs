@@ -136,8 +136,8 @@ use qicut_project::{
     QiCutTrack, QiCutTrackKind, QiCutTransform3d, QiCutTransformAnchor, QiCutTransformProjection,
     QiCutValue, QiCutVideoCutoutModel, QiCutWebVttDocument, qicut_builtin_input_transform,
     qicut_builtin_output_transform, qicut_color_adjust_acescct_luts, qicut_convert_ctf_lut_to_cube,
-    qicut_hue_curves_acescct_cube, qicut_openfilm_filter_interpolate, qicut_parse_cube_lut,
-    qicut_rgb_curves_acescct_cube,
+    qicut_css_color_rgba, qicut_hue_curves_acescct_cube, qicut_openfilm_filter_interpolate,
+    qicut_parse_cube_lut, qicut_rgb_curves_acescct_cube,
 };
 pub use qicut_proxy::{QiCutProxyError, QiCutProxyResult};
 use qicut_proxy::{
@@ -7943,6 +7943,14 @@ fn qicut_text_layer_filter(
         .animations
         .iter()
         .find(|animation| animation.property == QiCutAnimatedProperty::Text);
+    let text_color_track = if text_fill_color.is_none() && text_gradient_fill.is_none() {
+        layer
+            .animations
+            .iter()
+            .find(|animation| animation.property == QiCutAnimatedProperty::TextColor)
+    } else {
+        None
+    };
     let gradient_position_x = qicut_text_gradient_animation_expression(
         &layer.animations,
         QiCutAnimatedProperty::TextGradientPosition,
@@ -7972,6 +7980,7 @@ fn qicut_text_layer_filter(
             animation,
             text,
             text_track,
+            color_animation: text_color_track,
             font_family,
             font_file,
             font_size_px: *font_size_px,
@@ -8003,6 +8012,13 @@ fn qicut_text_layer_filter(
         });
     }
     let separate_shadows = !text_shadows.is_empty();
+    let foreground_color_options = qicut_text_color_filter_options(text_color_track, "t")
+        .unwrap_or_else(|| {
+            format!(
+                "fontcolor='{}'",
+                qicut_escape_filter_option(text_fill_color.as_deref().unwrap_or(color))
+            )
+        });
     let mut active_label = (separate_shadows || text_gradient_fill.is_some())
         .then(|| format!("qicut_text_base_{index}"));
     let mut filter = if let Some(label) = &active_label {
@@ -8240,14 +8256,14 @@ fn qicut_text_layer_filter(
                 active_label = Some(foreground_label);
             } else if separate_shadows {
                 filter.push_str(&format!(
-                    ";[{}]drawtext={}:textfile='{}':fontsize={}:borderw={}:bordercolor='{}':fontcolor='{}':x='{}':y={}:fix_bounds=1{}[{foreground_label}]",
+                    ";[{}]drawtext={}:textfile='{}':fontsize={}:borderw={}:bordercolor='{}':{}:x='{}':y={}:fix_bounds=1{}[{foreground_label}]",
                     shadow_base.as_deref().expect("shadow layer has an explicit label"),
                     font_options,
                     qicut_escape_filter_option(file_name),
                     qicut_decimal(*font_size_px),
                     qicut_decimal(text_outline_width_px.unwrap_or(0.0)),
                     qicut_escape_filter_option(text_outline_color.as_deref().unwrap_or(color)),
-                    qicut_escape_filter_option(text_fill_color.as_deref().unwrap_or(color)),
+                    foreground_color_options,
                     qicut_escape_filter_expression(x_expression),
                     y_expression,
                     enable
@@ -8255,7 +8271,7 @@ fn qicut_text_layer_filter(
                 active_label = Some(foreground_label);
             } else {
                 filter.push_str(&format!(
-                    ",drawtext={}:textfile='{}':fontsize={}:borderw={}:bordercolor='{}':fontcolor='{}':x='{}':y={}:fix_bounds=1{}",
+                    ",drawtext={}:textfile='{}':fontsize={}:borderw={}:bordercolor='{}':{}:x='{}':y={}:fix_bounds=1{}",
                     font_options,
                     file_name,
                     qicut_decimal(*font_size_px),
@@ -8263,7 +8279,7 @@ fn qicut_text_layer_filter(
                     qicut_escape_filter_option(
                         text_outline_color.as_deref().unwrap_or(color),
                     ),
-                    qicut_escape_filter_option(text_fill_color.as_deref().unwrap_or(color)),
+                    foreground_color_options,
                     qicut_escape_filter_expression(x_expression),
                     y_expression,
                     enable
@@ -8427,6 +8443,7 @@ struct QiCutTextAnimationRenderContext<'a> {
     animation: &'a QiCutTextAnimation,
     text: &'a str,
     text_track: Option<&'a QiCutAnimationTrack>,
+    color_animation: Option<&'a QiCutAnimationTrack>,
     font_family: &'a str,
     font_file: Option<&'a Path>,
     font_size_px: f64,
@@ -8497,6 +8514,7 @@ fn qicut_text_split_animation_filter(
                 animation: &animation,
                 text: &segment.text,
                 text_track: None,
+                color_animation: context.color_animation,
                 font_family: context.font_family,
                 font_file: context.font_file,
                 font_size_px: context.font_size_px,
@@ -8560,6 +8578,7 @@ fn qicut_text_split_animation_segment_filter(
         animation,
         text,
         text_track: _,
+        color_animation,
         font_family,
         font_file,
         font_size_px,
@@ -8686,11 +8705,13 @@ fn qicut_text_split_animation_segment_filter(
                 &alpha_expression,
             )),
         );
+        let foreground_color_options = qicut_text_color_filter_options(color_animation, "t")
+            .unwrap_or_else(|| format!("fontcolor='{}'", qicut_escape_filter_option(color)));
         let draw_text = format!(
-            "{draw_text_base}:borderw={}:bordercolor='{}':fontcolor='{}'{draw_text_position}",
+            "{draw_text_base}:borderw={}:bordercolor='{}':{}{draw_text_position}",
             qicut_decimal(text_outline_width_px),
             qicut_escape_filter_option(text_outline_color),
-            qicut_escape_filter_option(color),
+            foreground_color_options,
         );
 
         if matches!(
@@ -13039,6 +13060,10 @@ enum QiCutAnimationComponent {
     DropShadowGreen,
     DropShadowBlue,
     DropShadowAlpha,
+    TextColorPremultipliedRed,
+    TextColorPremultipliedGreen,
+    TextColorPremultipliedBlue,
+    TextColorAlpha,
     CornerTopLeftX,
     CornerTopLeftY,
     CornerTopRightX,
@@ -13056,7 +13081,14 @@ fn qicut_animation_expression(
 ) -> Option<String> {
     let value = |value: &QiCutValue| {
         qicut_animation_component_value(value, component).map(|number| {
-            if matches!(component, QiCutAnimationComponent::Scalar) {
+            if matches!(
+                component,
+                QiCutAnimationComponent::Scalar
+                    | QiCutAnimationComponent::TextColorPremultipliedRed
+                    | QiCutAnimationComponent::TextColorPremultipliedGreen
+                    | QiCutAnimationComponent::TextColorPremultipliedBlue
+                    | QiCutAnimationComponent::TextColorAlpha
+            ) {
                 format!("{number:.8}")
             } else {
                 qicut_decimal(number)
@@ -13132,6 +13164,10 @@ fn qicut_animation_component_value(
     value: &QiCutValue,
     component: QiCutAnimationComponent,
 ) -> Option<f64> {
+    let text_color = match value {
+        QiCutValue::Color { value } => qicut_css_color_rgba(value),
+        _ => None,
+    };
     match (component, value) {
         (QiCutAnimationComponent::X, QiCutValue::Vector2 { x, .. }) => Some(*x),
         (QiCutAnimationComponent::Y, QiCutValue::Vector2 { y, .. }) => Some(*y),
@@ -13156,6 +13192,18 @@ fn qicut_animation_component_value(
         }
         (QiCutAnimationComponent::DropShadowAlpha, QiCutValue::DropShadow { alpha, .. }) => {
             Some(*alpha)
+        }
+        (QiCutAnimationComponent::TextColorPremultipliedRed, QiCutValue::Color { .. }) => {
+            text_color.map(|[red, _, _, alpha]| f64::from(red) * f64::from(alpha) / 65_025.0)
+        }
+        (QiCutAnimationComponent::TextColorPremultipliedGreen, QiCutValue::Color { .. }) => {
+            text_color.map(|[_, green, _, alpha]| f64::from(green) * f64::from(alpha) / 65_025.0)
+        }
+        (QiCutAnimationComponent::TextColorPremultipliedBlue, QiCutValue::Color { .. }) => {
+            text_color.map(|[_, _, blue, alpha]| f64::from(blue) * f64::from(alpha) / 65_025.0)
+        }
+        (QiCutAnimationComponent::TextColorAlpha, QiCutValue::Color { .. }) => {
+            text_color.map(|[_, _, _, alpha]| f64::from(alpha) / 255.0)
         }
         (QiCutAnimationComponent::CornerTopLeftX, QiCutValue::CornerRadii { value }) => {
             Some(value.top_left.x_percent)
@@ -13183,6 +13231,42 @@ fn qicut_animation_component_value(
         }
         _ => None,
     }
+}
+
+fn qicut_text_color_filter_options(
+    track: Option<&QiCutAnimationTrack>,
+    time: &str,
+) -> Option<String> {
+    let track = track.filter(|track| !track.keyframes.is_empty())?;
+    let red = qicut_animation_expression(
+        track,
+        time,
+        QiCutAnimationComponent::TextColorPremultipliedRed,
+    )?;
+    let green = qicut_animation_expression(
+        track,
+        time,
+        QiCutAnimationComponent::TextColorPremultipliedGreen,
+    )?;
+    let blue = qicut_animation_expression(
+        track,
+        time,
+        QiCutAnimationComponent::TextColorPremultipliedBlue,
+    )?;
+    let alpha = qicut_animation_expression(track, time, QiCutAnimationComponent::TextColorAlpha)?;
+    let channel = |value: &str| {
+        format!("%{{eif:clip((({value})/max(({alpha}),0.000001))*255+0.5,0,255):x:2}}")
+    };
+    let color = format!(
+        "0x{}{}{}%{{eif:clip(({alpha})*255+0.5,0,255):x:2}}",
+        channel(&red),
+        channel(&green),
+        channel(&blue),
+    );
+    Some(format!(
+        "fontcolor_expr='{}'",
+        qicut_escape_filter_option(&color)
+    ))
 }
 
 fn qicut_bezier_easing_expression(progress: &str, curve: QiCutBezierCurve) -> String {

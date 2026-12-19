@@ -8,8 +8,7 @@ use qicut_project::{
 };
 
 use super::qicut_openfilm_animation_export::{
-    qicut_serialize_openfilm_gradient_geometry_animations,
-    qicut_serialize_openfilm_svg_trim_animation,
+    qicut_serialize_openfilm_css_property_animations, qicut_serialize_openfilm_svg_trim_animation,
 };
 use super::qicut_openfilm_export::{qicut_openfilm_append_custom_mask_css, qicut_openfilm_number};
 use super::qicut_openfilm_svg::{
@@ -56,7 +55,7 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                     | QiCutAnimatedProperty::TextGradientSize
             )
         }) {
-            let animation = qicut_serialize_openfilm_gradient_geometry_animations(
+            let animation = qicut_serialize_openfilm_css_property_animations(
                 &layer.animations,
                 0,
                 composition.duration_us,
@@ -74,7 +73,7 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                 )
             })
         {
-            let animation = qicut_serialize_openfilm_gradient_geometry_animations(
+            let animation = qicut_serialize_openfilm_css_property_animations(
                 &layer.animations,
                 0,
                 composition.duration_us,
@@ -312,7 +311,7 @@ pub(super) fn qicut_openfilm_static_composition_page_estimated_bytes(
                         .cloned()
                         .collect::<Vec<_>>();
                     if !tracks.is_empty() {
-                        let animation = qicut_serialize_openfilm_gradient_geometry_animations(
+                        let animation = qicut_serialize_openfilm_css_property_animations(
                             &tracks,
                             0,
                             composition.duration_us,
@@ -498,7 +497,7 @@ pub(super) fn qicut_openfilm_static_composition_page(
                     .cloned()
                     .collect::<Vec<_>>();
                 if !gradient_tracks.is_empty() {
-                    let animation = qicut_serialize_openfilm_gradient_geometry_animations(
+                    let animation = qicut_serialize_openfilm_css_property_animations(
                         &gradient_tracks,
                         index,
                         composition.duration_us,
@@ -556,7 +555,7 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 white_space,
                 text_transform,
             } => {
-                let gradient_animation_tracks = layer
+                let style_animation_tracks = layer
                     .animations
                     .iter()
                     .filter(|track| {
@@ -564,13 +563,14 @@ pub(super) fn qicut_openfilm_static_composition_page(
                             track.property,
                             QiCutAnimatedProperty::TextGradientPosition
                                 | QiCutAnimatedProperty::TextGradientSize
+                                | QiCutAnimatedProperty::TextColor
                         )
                     })
                     .cloned()
                     .collect::<Vec<_>>();
-                if !gradient_animation_tracks.is_empty() {
-                    let animation = qicut_serialize_openfilm_gradient_geometry_animations(
-                        &gradient_animation_tracks,
+                if !style_animation_tracks.is_empty() {
+                    let animation = qicut_serialize_openfilm_css_property_animations(
+                        &style_animation_tracks,
                         index,
                         composition.duration_us,
                     );

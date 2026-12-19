@@ -399,7 +399,7 @@ pub(super) fn qicut_serialize_openfilm_svg_trim_animation(
 }
 
 /// Serialize editable CSS background size and position keyframes.
-pub(super) fn qicut_serialize_openfilm_gradient_geometry_animations(
+pub(super) fn qicut_serialize_openfilm_css_property_animations(
     tracks: &[QiCutAnimationTrack],
     layer_index: usize,
     duration_us: u64,
@@ -408,7 +408,7 @@ pub(super) fn qicut_serialize_openfilm_gradient_geometry_animations(
         return QiCutOpenFilmAnimationCss::default();
     }
     if duration_us == 0
-        || tracks.len() > 2
+        || tracks.len() > 3
         || tracks.iter().any(|track| {
             !matches!(
                 track.property,
@@ -416,12 +416,13 @@ pub(super) fn qicut_serialize_openfilm_gradient_geometry_animations(
                     | QiCutAnimatedProperty::BackgroundGradientSize
                     | QiCutAnimatedProperty::TextGradientPosition
                     | QiCutAnimatedProperty::TextGradientSize
+                    | QiCutAnimatedProperty::TextColor
             )
         })
     {
         return QiCutOpenFilmAnimationCss {
             diagnostics: vec![format!(
-                "Gradient layer {layer_index} has unsupported animated geometry."
+                "CSS layer {layer_index} has unsupported animated properties."
             )],
             ..QiCutOpenFilmAnimationCss::default()
         };
@@ -431,12 +432,12 @@ pub(super) fn qicut_serialize_openfilm_gradient_geometry_animations(
     let mut animations = Vec::with_capacity(tracks.len());
     let mut diagnostics = Vec::new();
     let mut total_keyframes = 0_usize;
-    let mut seen_properties = Vec::with_capacity(2);
+    let mut seen_properties = Vec::with_capacity(3);
     for track in tracks {
         if seen_properties.contains(&track.property) {
             return QiCutOpenFilmAnimationCss {
                 diagnostics: vec![format!(
-                    "Gradient layer {layer_index} has duplicate {:?} animation tracks.",
+                    "CSS layer {layer_index} has duplicate {:?} animation tracks.",
                     track.property
                 )],
                 ..QiCutOpenFilmAnimationCss::default()
@@ -446,7 +447,7 @@ pub(super) fn qicut_serialize_openfilm_gradient_geometry_animations(
         let Some(points) = qicut_openfilm_animation_window(track, 0, duration_us) else {
             return QiCutOpenFilmAnimationCss {
                 diagnostics: vec![format!(
-                    "Gradient layer {layer_index} {:?} animation exceeds the {QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT}-keyframe export bound or has invalid values.",
+                    "CSS layer {layer_index} {:?} animation exceeds the {QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT}-keyframe export bound or has invalid values.",
                     track.property
                 )],
                 ..QiCutOpenFilmAnimationCss::default()
@@ -458,7 +459,7 @@ pub(super) fn qicut_serialize_openfilm_gradient_geometry_animations(
         {
             return QiCutOpenFilmAnimationCss {
                 diagnostics: vec![format!(
-                    "Gradient layer {layer_index} {:?} animation contains an out-of-range geometry value.",
+                    "CSS layer {layer_index} {:?} animation contains an invalid value.",
                     track.property
                 )],
                 ..QiCutOpenFilmAnimationCss::default()
@@ -468,7 +469,7 @@ pub(super) fn qicut_serialize_openfilm_gradient_geometry_animations(
         if total_keyframes > QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT {
             return QiCutOpenFilmAnimationCss {
                 diagnostics: vec![format!(
-                    "Gradient layer {layer_index} geometry exceeds the {QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT}-keyframe export bound."
+                    "CSS layer {layer_index} animation exceeds the {QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT}-keyframe export bound."
                 )],
                 ..QiCutOpenFilmAnimationCss::default()
             };
@@ -478,7 +479,8 @@ pub(super) fn qicut_serialize_openfilm_gradient_geometry_animations(
             QiCutAnimatedProperty::BackgroundGradientSize => "background_size",
             QiCutAnimatedProperty::TextGradientPosition => "text_gradient_position",
             QiCutAnimatedProperty::TextGradientSize => "text_gradient_size",
-            _ => unreachable!("gradient track property was validated above"),
+            QiCutAnimatedProperty::TextColor => "text_color",
+            _ => unreachable!("CSS track property was validated above"),
         };
         let name = format!("qicut_layer_{layer_index:04}_{property_name}");
         let mut definition = format!("@keyframes {name} {{\n");
@@ -492,7 +494,7 @@ pub(super) fn qicut_serialize_openfilm_gradient_geometry_animations(
             ) else {
                 return QiCutOpenFilmAnimationCss {
                     diagnostics: vec![format!(
-                        "Gradient layer {layer_index} {:?} keyframe value cannot be serialized as CSS.",
+                        "CSS layer {layer_index} {:?} keyframe value cannot be serialized as CSS.",
                         track.property
                     )],
                     ..QiCutOpenFilmAnimationCss::default()
@@ -516,7 +518,7 @@ pub(super) fn qicut_serialize_openfilm_gradient_geometry_animations(
             .any(|point| !point.local_time_us.is_multiple_of(1_000))
         {
             diagnostics.push(format!(
-                "Gradient layer {layer_index} {:?} keyframe times have sub-millisecond precision; OpenFilm imports animation times to milliseconds.",
+                "CSS layer {layer_index} {:?} keyframe times have sub-millisecond precision; OpenFilm imports animation times to milliseconds.",
                 track.property
             ));
         }
@@ -1250,6 +1252,7 @@ fn qicut_openfilm_animation_property_name(property: QiCutAnimatedProperty) -> Op
         | QiCutAnimatedProperty::BackgroundGradientSize
         | QiCutAnimatedProperty::TextGradientPosition
         | QiCutAnimatedProperty::TextGradientSize
+        | QiCutAnimatedProperty::TextColor
         | QiCutAnimatedProperty::Text => return None,
     })
 }
@@ -1548,6 +1551,12 @@ fn qicut_openfilm_animation_declaration(
                 qicut_openfilm_animation_number(x),
                 qicut_openfilm_animation_number(y)
             )
+        }
+        QiCutAnimatedProperty::TextColor => {
+            let QiCutValue::Color { value } = value else {
+                return None;
+            };
+            format!("color: {value};")
         }
         QiCutAnimatedProperty::MaskPosition
         | QiCutAnimatedProperty::MaskSize
