@@ -113,9 +113,9 @@ use windows_sys::Win32::{
         },
         Input::KeyboardAndMouse::{
             EnableWindow, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE,
-            TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
-            VK_HOME, VK_LEFT, VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_RIGHT, VK_SHIFT,
-            VK_SPACE, VK_UP,
+            TRACKMOUSEEVENT, TrackMouseEvent, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
+            VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_RIGHT,
+            VK_SHIFT, VK_SPACE, VK_UP,
         },
         Shell::{
             BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, DragAcceptFiles, HDROP,
@@ -2547,6 +2547,25 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_SYSKEYDOWN if qicut_editor::qicut_color_match_value_entry_active() => 0,
+            WM_SYSKEYDOWN
+                if wparam as u32 == u32::from(b'G')
+                    && GetKeyState(VK_CONTROL as i32) >= 0
+                    && !qicut_editor::qicut_lock_state()
+                        .is_some_and(|state| state.canvas_panel_open) =>
+            {
+                if lparam & (1 << 30) == 0 {
+                    let result = if GetKeyState(VK_SHIFT as i32) < 0 {
+                        qicut_editor::qicut_dissolve_selected_compound_clip()
+                    } else {
+                        qicut_editor::qicut_compound_selected_clips()
+                    };
+                    if let Err(error) = result {
+                        qicut_set_status(error);
+                    }
+                }
+                InvalidateRect(hwnd, null(), 0);
+                0
+            }
             WM_SYSKEYDOWN
                 if wparam as u32 == 0x08
                     && GetKeyState(VK_CONTROL as i32) < 0
@@ -18147,13 +18166,13 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
         }
         return;
     }
-    if canvas_open && key == VK_DELETE as u32 {
+    if canvas_open && (key == VK_DELETE as u32 || key == VK_BACK as u32) {
         if let Err(error) = qicut_editor::qicut_delete_selected_canvas_nodes() {
             qicut_set_status(error);
         }
         return;
     }
-    if !control_down && !shift_down && key == VK_DELETE as u32 {
+    if !control_down && !shift_down && (key == VK_DELETE as u32 || key == VK_BACK as u32) {
         match qicut_editor::qicut_delete_selected_timeline_marker() {
             Ok(true) => return,
             Ok(false) => {}
@@ -18185,10 +18204,12 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
         return;
     }
     let result = match key {
-        value if value == VK_DELETE as u32 && shift_down => {
+        value if (value == VK_DELETE as u32 || value == VK_BACK as u32) && shift_down => {
             qicut_editor::qicut_ripple_delete_selected_clip()
         }
-        value if value == VK_DELETE as u32 => qicut_editor::qicut_delete_selected_clip(),
+        value if value == VK_DELETE as u32 || value == VK_BACK as u32 => {
+            qicut_editor::qicut_delete_selected_clip()
+        }
         value if value == VK_LEFT as u32 => qicut_editor::qicut_nudge_selected_clip(-1.0, 0.0),
         value if value == VK_RIGHT as u32 => qicut_editor::qicut_nudge_selected_clip(1.0, 0.0),
         value if value == VK_UP as u32 => qicut_editor::qicut_nudge_selected_clip(0.0, -1.0),

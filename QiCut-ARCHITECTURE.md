@@ -308,6 +308,8 @@ OpenAI GPT Image uses the fixed protected api.openai.com image route and imports
 
 `QiCutTimelineNavigation.rs` owns playhead stepping and edit-point seeking for the Win32 timeline. With no selected clip, Left/Right step on the sequence's rational frame grid, Shift+Left/Right advance ten frames, Up/Down visit unique clip edges on enabled unlocked tracks, and Home/End seek to the first/last frame. A clip selection preserves the existing visual nudge keys; Alt-slip, Alt+Shift ripple trim, and Canvas-specific shortcuts retain their established precedence. Navigation updates only desktop playhead/preview state, so it does not create a project revision or undo record.
 
+The native timeline follows OpenFilm's compound shortcuts: Alt+G creates an editable compound from the current clip selection and Alt+Shift+G dissolves a selected compound through the same undoable core commands used by the context menu and MCP. Delete and Backspace remove the selected clip while leaving a gap; Shift+Delete and Shift+Backspace ripple-delete it. Canvas node deletion accepts either key without changing timeline behavior.
+
 ## Native clip enable batching
 
 OpenFilm's Shift+E shortcut is implemented in the Win32 timeline and toggles the selected clips together: a mixed or enabled selection is disabled, while an entirely disabled selection is enabled. The context menu uses the same state-aware label and action. Core `QiCutEditCommand::SetClipsEnabled` prevalidates 1–999 unique clip IDs and rejects the whole edit if any target is missing or its track is locked, then commits one undoable revision. MCP `clip.set_enabled_batch` exposes that same command for AI clients; `clip.set_state` remains the single-clip API for enable state and audio gain/pan.
