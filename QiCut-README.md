@@ -237,12 +237,14 @@ QiCut now exposes the direct Seedance 2.0/2.5 model catalog, protected Ark task 
 
 Canvas `canvas.generate_video` requires `cost_approved_by_user: true` before a new billable submission. QiCut returns the resolved provider, model, and duration if approval is missing; polling or recovering an existing OpenRouter/Fal/Volcengine task can use `false`. Standalone Google, OpenRouter, Fal, and Volcengine video submission tools also require cost_approved_by_user: true after explicit user consent. Matching saved Fal/Volcengine operations can resume with false; OpenRouter tasks use the separate status/take tools. Other standalone provider-generation tools still lack this dedicated consent field.
 
-Stock media CLI supports configured Pexels and Pixabay services through the same MCP tools. Examples
+Stock media CLI supports configured Pexels and Pixabay services plus anonymous Openverse image search through the same MCP tools. Examples
 
     qicut get stock-search pexels photo --project . --service-id pexels --query forest
+    qicut get stock-search openverse photo --project . --service-id openverse --query forest
     qicut get stock-take pixabay video --project . --service-id pixabay --id 123 --query forest --asset-id forest_01
+    qicut get stock-take openverse photo --project . --service-id openverse --id 4bc43a04-ef46-4544-a0c1-63c63f56e276 --query forest --asset-id forest_01
 
-For Pixabay, reuse the original query and media type when taking a result. A configured service key is required. Mutations use the current project revision and accept an optional --operation-id.
+For Pixabay, reuse the original query and media type when taking a result. For Openverse, add a keyless service with `qicut service add --name Openverse --url https://api.openverse.org`; Openverse supports images only and requires the original query when taking a result. Pexels and Pixabay still need their configured service credentials. Mutations use the current project revision and accept an optional --operation-id.
 
 CLI generation and transcription reuse the project MCP adapters. Examples
 

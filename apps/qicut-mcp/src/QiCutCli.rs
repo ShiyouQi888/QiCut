@@ -609,7 +609,7 @@ enum QiCutNleCliFormat {
 
 #[derive(Debug, Subcommand)]
 enum QiCutGetCommand {
-    /// Search a configured Pexels or Pixabay service.
+    /// Search a configured Pexels, Pixabay, or anonymous Openverse service.
     StockSearch {
         #[arg(value_enum)]
         provider: QiCutStockProvider,
@@ -627,7 +627,7 @@ enum QiCutGetCommand {
         #[arg(long)]
         media_type: Option<String>,
     },
-    /// Import a selected stock result into the project.
+    /// Import one selected Pexels, Pixabay, or Openverse result into the project.
     StockTake {
         #[arg(value_enum)]
         provider: QiCutStockProvider,
@@ -638,10 +638,11 @@ enum QiCutGetCommand {
         #[arg(long)]
         service_id: String,
         #[arg(long)]
-        id: u64,
+        /// Numeric Pexels/Pixabay ID or Openverse UUID returned by stock-search.
+        id: String,
         #[arg(long)]
         asset_id: String,
-        /// Original search phrase required for Pixabay.
+        /// Original search phrase required for Pixabay and Openverse.
         #[arg(long)]
         query: Option<String>,
         #[arg(long)]
@@ -957,6 +958,7 @@ enum QiCutStockAudioKind {
 enum QiCutStockProvider {
     Pexels,
     Pixabay,
+    Openverse,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -1868,6 +1870,11 @@ async fn qicut_get(command: QiCutGetCommand) -> anyhow::Result<ExitCode> {
                 media_type.is_none() || matches!(provider, QiCutStockProvider::Pixabay),
                 "--media-type is only supported for Pixabay"
             );
+            anyhow::ensure!(
+                !matches!(provider, QiCutStockProvider::Openverse)
+                    || matches!(kind, QiCutStockKind::Photo),
+                "Openverse stock search supports photos only"
+            );
             let (snapshot, mut client, server) = qicut_mcp_local_connect(&project).await?;
             let tool = match (provider, kind) {
                 (QiCutStockProvider::Pexels, QiCutStockKind::Photo) => "media.pexels_photo_search",
@@ -1878,8 +1885,14 @@ async fn qicut_get(command: QiCutGetCommand) -> anyhow::Result<ExitCode> {
                 (QiCutStockProvider::Pixabay, QiCutStockKind::Video) => {
                     "media.pixabay_video_search"
                 }
+                (QiCutStockProvider::Openverse, QiCutStockKind::Photo) => "media.search_remote",
+                (QiCutStockProvider::Openverse, QiCutStockKind::Video) => unreachable!(),
             };
             let mut arguments = json!({"project_id": snapshot.project_id, "service_id": service_id, "query": query, "limit": limit});
+            if matches!(provider, QiCutStockProvider::Openverse) {
+                arguments["provider"] = json!("openverse");
+                arguments["media_type"] = json!("photo");
+            }
             if let Some(value) = media_type {
                 let key = match kind {
                     QiCutStockKind::Photo => "image_type",
@@ -1908,33 +1921,71 @@ async fn qicut_get(command: QiCutGetCommand) -> anyhow::Result<ExitCode> {
                 "--media-type is only supported for Pixabay"
             );
             anyhow::ensure!(
-                !matches!(provider, QiCutStockProvider::Pixabay)
-                    || query
-                        .as_deref()
-                        .is_some_and(|value| !value.trim().is_empty()),
-                "Pixabay requires the original --query"
+                !matches!(
+                    provider,
+                    QiCutStockProvider::Pixabay | QiCutStockProvider::Openverse
+                ) || query
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty()),
+                "Pixabay and Openverse require the original --query"
+            );
+            anyhow::ensure!(
+                !matches!(provider, QiCutStockProvider::Openverse)
+                    || matches!(kind, QiCutStockKind::Photo),
+                "Openverse stock take supports photos only"
             );
             let (snapshot, mut client, server) = qicut_mcp_local_connect(&project).await?;
-            let tool = match (provider, kind) {
-                (QiCutStockProvider::Pexels, QiCutStockKind::Photo) => "media.pexels_photo_take",
-                (QiCutStockProvider::Pexels, QiCutStockKind::Video) => "media.pexels_video_take",
-                (QiCutStockProvider::Pixabay, QiCutStockKind::Photo) => "media.pixabay_photo_take",
-                (QiCutStockProvider::Pixabay, QiCutStockKind::Video) => "media.pixabay_video_take",
-            };
-            let mut arguments = json!({"project_id": snapshot.project_id, "service_id": service_id, "asset_id": asset_id, "expected_revision": snapshot.revision, "operation_id": operation_id.unwrap_or_else(qicut_new_operation_id)});
-            let id_key = match kind {
-                QiCutStockKind::Photo => "photo_id",
-                QiCutStockKind::Video => "video_id",
-            };
-            arguments[id_key] = json!(id);
-            if matches!(provider, QiCutStockProvider::Pixabay) {
-                arguments["query"] = json!(query);
-                let key = match kind {
-                    QiCutStockKind::Photo => "image_type",
-                    QiCutStockKind::Video => "video_type",
+            let operation_id = operation_id.unwrap_or_else(qicut_new_operation_id);
+            let (tool, arguments) = if matches!(provider, QiCutStockProvider::Openverse) {
+                (
+                    "media.take_remote",
+                    json!({
+                        "project_id": snapshot.project_id,
+                        "service_id": service_id,
+                        "provider": "openverse",
+                        "media_type": "photo",
+                        "remote_id": id,
+                        "query": query,
+                        "asset_id": asset_id,
+                        "expected_revision": snapshot.revision,
+                        "operation_id": operation_id
+                    }),
+                )
+            } else {
+                let numeric_id = id.parse::<u64>().map_err(|_| {
+                    anyhow::anyhow!("Pexels and Pixabay IDs must be positive numeric values")
+                })?;
+                let tool = match (provider, kind) {
+                    (QiCutStockProvider::Pexels, QiCutStockKind::Photo) => {
+                        "media.pexels_photo_take"
+                    }
+                    (QiCutStockProvider::Pexels, QiCutStockKind::Video) => {
+                        "media.pexels_video_take"
+                    }
+                    (QiCutStockProvider::Pixabay, QiCutStockKind::Photo) => {
+                        "media.pixabay_photo_take"
+                    }
+                    (QiCutStockProvider::Pixabay, QiCutStockKind::Video) => {
+                        "media.pixabay_video_take"
+                    }
+                    (QiCutStockProvider::Openverse, _) => unreachable!(),
                 };
-                arguments[key] = json!(media_type);
-            }
+                let mut arguments = json!({"project_id": snapshot.project_id, "service_id": service_id, "asset_id": asset_id, "expected_revision": snapshot.revision, "operation_id": operation_id});
+                let id_key = match kind {
+                    QiCutStockKind::Photo => "photo_id",
+                    QiCutStockKind::Video => "video_id",
+                };
+                arguments[id_key] = json!(numeric_id);
+                if matches!(provider, QiCutStockProvider::Pixabay) {
+                    arguments["query"] = json!(query);
+                    let key = match kind {
+                        QiCutStockKind::Photo => "image_type",
+                        QiCutStockKind::Video => "video_type",
+                    };
+                    arguments[key] = json!(media_type);
+                }
+                (tool, arguments)
+            };
             let result = qicut_mcp_local_tool_call(&mut client, tool, arguments).await;
             let output = qicut_mcp_local_close(client, server, result).await?;
             println!("{}", serde_json::to_string_pretty(&output)?);

@@ -1,20 +1,20 @@
 //! Provider-normalized remote media search and download for QiCut.
 //!
-//! This adapter reuses the provider-specific URL, redirect, size, and attribution
-//! checks. It presents one MCP-facing search/take contract without accepting
-//! arbitrary media URLs or provider credentials from tool arguments.
+//! Provider adapters enforce fixed HTTPS origins, bounded responses, safe media
+//! downloads, and attribution without accepting arbitrary media URLs or credentials.
 
 use qicut_services::QiCutServiceStore;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{qicut_pexels_media, qicut_pixabay_media};
+use super::{qicut_openverse_media, qicut_pexels_media, qicut_pixabay_media};
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QiCutRemoteMediaProvider {
     Pexels,
     Pixabay,
+    Openverse,
 }
 
 impl QiCutRemoteMediaProvider {
@@ -22,7 +22,22 @@ impl QiCutRemoteMediaProvider {
         match self {
             Self::Pexels => "Pexels",
             Self::Pixabay => "Pixabay",
+            Self::Openverse => "Openverse",
         }
+    }
+}
+
+/// Number IDs preserve the existing provider JSON contract; Openverse IDs are UUID strings.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum QiCutRemoteMediaId {
+    Number(u64),
+    Text(String),
+}
+
+impl From<u64> for QiCutRemoteMediaId {
+    fn from(value: u64) -> Self {
+        Self::Number(value)
     }
 }
 
@@ -37,19 +52,19 @@ pub enum QiCutRemoteMediaType {
 pub struct QiCutRemoteMediaSearchInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
-    /// Provider API service configured in QiCut with a protected API key.
+    /// Provider API service configured in QiCut. Openverse requires no API key.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: String,
-    /// Pexels or Pixabay; the corresponding HTTPS API origin is enforced by QiCut.
+    /// Provider catalog to search; QiCut enforces its configured fixed HTTPS origin.
     pub provider: QiCutRemoteMediaProvider,
-    /// Search photos or videos.
+    /// Search photos or videos. Openverse currently supports photos.
     pub media_type: QiCutRemoteMediaType,
     /// Search phrase.
     #[schemars(length(min = 1, max = 256))]
     pub query: String,
-    /// Optional provider filter: Pexels videos use landscape/portrait/square; Pixabay photos use photo/illustration/all; Pixabay videos use film/animation/all.
+    /// Optional provider filter: Pexels videos use landscape/portrait/square; Pixabay photos use photo/illustration/all; Pixabay videos use film/animation/all. Openverse does not accept a provider filter.
     pub provider_filter: Option<String>,
-    /// Maximum results, from 1 through 40; defaults to 10.
+    /// Maximum results, from 1 through 40; defaults to 10. Openverse anonymous searches return at most 20.
     #[schemars(range(min = 1, max = 40))]
     pub limit: Option<usize>,
 }
@@ -58,14 +73,14 @@ pub struct QiCutRemoteMediaSearchInput {
 pub struct QiCutRemoteMediaTakeInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
-    /// Provider API service configured in QiCut with a protected API key.
+    /// Provider API service configured in QiCut. Openverse requires no API key.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: String,
     pub provider: QiCutRemoteMediaProvider,
     pub media_type: QiCutRemoteMediaType,
-    /// Positive remote ID returned by media.search_remote.
-    pub remote_id: u64,
-    /// Pixabay requires the same query used by media.search_remote to re-resolve the result. Pexels resolves by ID and may omit this.
+    /// Numeric Pexels/Pixabay ID or Openverse UUID returned by media.search_remote.
+    pub remote_id: QiCutRemoteMediaId,
+    /// Pixabay and Openverse require the exact query used by media.search_remote to re-resolve the result. Pexels resolves by ID and may omit this.
     #[schemars(length(min = 1, max = 256))]
     pub query: Option<String>,
     /// Reuse the exact filter from media.search_remote, especially for Pixabay result re-resolution.
@@ -84,7 +99,7 @@ pub struct QiCutRemoteMediaTakeInput {
 pub struct QiCutRemoteMediaItem {
     pub provider: QiCutRemoteMediaProvider,
     pub media_type: QiCutRemoteMediaType,
-    pub remote_id: u64,
+    pub remote_id: QiCutRemoteMediaId,
     pub page_url: String,
     pub creator: String,
     pub description: Option<String>,
@@ -92,6 +107,14 @@ pub struct QiCutRemoteMediaItem {
     pub height: u32,
     pub duration_seconds: Option<f64>,
     pub thumbnail_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creator_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -109,7 +132,7 @@ pub struct QiCutRemoteMediaDownload {
     pub item: QiCutRemoteMediaItem,
     pub bytes: Vec<u8>,
     pub content_type: String,
-    pub license: &'static str,
+    pub license: String,
 }
 
 pub fn qicut_search_remote_media(
@@ -132,7 +155,7 @@ pub fn qicut_search_remote_media(
                     .map(|photo| QiCutRemoteMediaItem {
                         provider,
                         media_type,
-                        remote_id: photo.photo_id,
+                        remote_id: photo.photo_id.into(),
                         page_url: photo.page_url,
                         creator: photo.photographer,
                         description: photo.alt_text,
@@ -140,6 +163,10 @@ pub fn qicut_search_remote_media(
                         height: photo.height,
                         duration_seconds: None,
                         thumbnail_url: photo.thumbnail_url,
+                        creator_url: None,
+                        license: None,
+                        license_url: None,
+                        attribution: None,
                     })
                     .collect::<Vec<_>>();
             Ok(QiCutRemoteMediaSearch {
@@ -164,7 +191,7 @@ pub fn qicut_search_remote_media(
             .map(|video| QiCutRemoteMediaItem {
                 provider,
                 media_type,
-                remote_id: video.video_id,
+                remote_id: video.video_id.into(),
                 page_url: video.page_url,
                 creator: video.creator,
                 description: None,
@@ -172,6 +199,10 @@ pub fn qicut_search_remote_media(
                 height: video.height,
                 duration_seconds: video.duration_seconds,
                 thumbnail_url: video.thumbnail_url,
+                creator_url: None,
+                license: None,
+                license_url: None,
+                attribution: None,
             })
             .collect::<Vec<_>>();
             Ok(QiCutRemoteMediaSearch {
@@ -198,7 +229,7 @@ pub fn qicut_search_remote_media(
                 .map(|photo| QiCutRemoteMediaItem {
                     provider,
                     media_type,
-                    remote_id: photo.photo_id,
+                    remote_id: photo.photo_id.into(),
                     page_url: photo.page_url,
                     creator: photo.user,
                     description: photo.tags,
@@ -206,6 +237,10 @@ pub fn qicut_search_remote_media(
                     height: photo.height,
                     duration_seconds: None,
                     thumbnail_url: photo.thumbnail_url,
+                    creator_url: None,
+                    license: None,
+                    license_url: None,
+                    attribution: None,
                 })
                 .collect::<Vec<_>>();
             Ok(QiCutRemoteMediaSearch {
@@ -232,7 +267,7 @@ pub fn qicut_search_remote_media(
                 .map(|video| QiCutRemoteMediaItem {
                     provider,
                     media_type,
-                    remote_id: video.video_id,
+                    remote_id: video.video_id.into(),
                     page_url: video.page_url,
                     creator: video.user,
                     description: None,
@@ -240,6 +275,10 @@ pub fn qicut_search_remote_media(
                     height: video.height,
                     duration_seconds: video.duration_seconds.map(|seconds| seconds as f64),
                     thumbnail_url: None,
+                    creator_url: None,
+                    license: None,
+                    license_url: None,
+                    attribution: None,
                 })
                 .collect::<Vec<_>>();
             Ok(QiCutRemoteMediaSearch {
@@ -252,6 +291,26 @@ pub fn qicut_search_remote_media(
                 results,
             })
         }
+        (QiCutRemoteMediaProvider::Openverse, QiCutRemoteMediaType::Photo) => {
+            if provider_filter.is_some() {
+                return Err("Openverse photo search does not accept provider_filter".to_owned());
+            }
+            let results = qicut_openverse_media::qicut_openverse_image_search(
+                services, service_id, query, limit,
+            )?;
+            Ok(QiCutRemoteMediaSearch {
+                provider,
+                media_type,
+                query: query.trim().to_owned(),
+                query_truncated: false,
+                provider_filter: None,
+                count: results.len(),
+                results,
+            })
+        }
+        (QiCutRemoteMediaProvider::Openverse, QiCutRemoteMediaType::Video) => {
+            Err("Openverse remote search currently supports images only".to_owned())
+        }
     }
 }
 
@@ -260,18 +319,19 @@ pub fn qicut_download_remote_media(
     service_id: &str,
     provider: QiCutRemoteMediaProvider,
     media_type: QiCutRemoteMediaType,
-    remote_id: u64,
+    remote_id: &QiCutRemoteMediaId,
     query: Option<&str>,
     provider_filter: Option<&str>,
 ) -> Result<QiCutRemoteMediaDownload, String> {
     match (provider, media_type) {
         (QiCutRemoteMediaProvider::Pexels, QiCutRemoteMediaType::Photo) => {
+            let numeric_id = qicut_remote_numeric_id(remote_id, "Pexels")?;
             let download =
-                qicut_pexels_media::qicut_pexels_photo_download(services, service_id, remote_id)?;
+                qicut_pexels_media::qicut_pexels_photo_download(services, service_id, numeric_id)?;
             let item = QiCutRemoteMediaItem {
                 provider,
                 media_type,
-                remote_id: download.photo.photo_id,
+                remote_id: download.photo.photo_id.into(),
                 page_url: download.photo.page_url,
                 creator: download.photo.photographer,
                 description: download.photo.alt_text,
@@ -279,21 +339,26 @@ pub fn qicut_download_remote_media(
                 height: download.photo.height,
                 duration_seconds: None,
                 thumbnail_url: download.photo.thumbnail_url,
+                creator_url: None,
+                license: None,
+                license_url: None,
+                attribution: None,
             };
             Ok(QiCutRemoteMediaDownload {
                 item,
                 bytes: download.file.bytes,
                 content_type: download.file.content_type,
-                license: "Pexels License",
+                license: "Pexels License".to_owned(),
             })
         }
         (QiCutRemoteMediaProvider::Pexels, QiCutRemoteMediaType::Video) => {
+            let numeric_id = qicut_remote_numeric_id(remote_id, "Pexels")?;
             let download =
-                qicut_pexels_media::qicut_pexels_video_download(services, service_id, remote_id)?;
+                qicut_pexels_media::qicut_pexels_video_download(services, service_id, numeric_id)?;
             let item = QiCutRemoteMediaItem {
                 provider,
                 media_type,
-                remote_id: download.video.video_id,
+                remote_id: download.video.video_id.into(),
                 page_url: download.video.page_url,
                 creator: download.video.creator,
                 description: None,
@@ -301,15 +366,20 @@ pub fn qicut_download_remote_media(
                 height: download.video.height,
                 duration_seconds: download.video.duration_seconds,
                 thumbnail_url: download.video.thumbnail_url,
+                creator_url: None,
+                license: None,
+                license_url: None,
+                attribution: None,
             };
             Ok(QiCutRemoteMediaDownload {
                 item,
                 bytes: download.file.bytes,
                 content_type: download.file.content_type,
-                license: "Pexels License",
+                license: "Pexels License".to_owned(),
             })
         }
         (QiCutRemoteMediaProvider::Pixabay, QiCutRemoteMediaType::Photo) => {
+            let numeric_id = qicut_remote_numeric_id(remote_id, "Pixabay")?;
             let query = query.ok_or_else(|| {
                 "Pixabay take requires the query returned by media.search_remote".to_owned()
             })?;
@@ -318,12 +388,12 @@ pub fn qicut_download_remote_media(
                 service_id,
                 query,
                 provider_filter,
-                remote_id,
+                numeric_id,
             )?;
             let item = QiCutRemoteMediaItem {
                 provider,
                 media_type,
-                remote_id: download.photo.photo_id,
+                remote_id: download.photo.photo_id.into(),
                 page_url: download.photo.page_url,
                 creator: download.photo.user,
                 description: download.photo.tags,
@@ -331,15 +401,20 @@ pub fn qicut_download_remote_media(
                 height: download.photo.height,
                 duration_seconds: None,
                 thumbnail_url: download.photo.thumbnail_url,
+                creator_url: None,
+                license: None,
+                license_url: None,
+                attribution: None,
             };
             Ok(QiCutRemoteMediaDownload {
                 item,
                 bytes: download.file.bytes,
                 content_type: download.file.content_type,
-                license: "Pixabay Content License",
+                license: "Pixabay Content License".to_owned(),
             })
         }
         (QiCutRemoteMediaProvider::Pixabay, QiCutRemoteMediaType::Video) => {
+            let numeric_id = qicut_remote_numeric_id(remote_id, "Pixabay")?;
             let query = query.ok_or_else(|| {
                 "Pixabay take requires the query returned by media.search_remote".to_owned()
             })?;
@@ -348,12 +423,12 @@ pub fn qicut_download_remote_media(
                 service_id,
                 query,
                 provider_filter,
-                remote_id,
+                numeric_id,
             )?;
             let item = QiCutRemoteMediaItem {
                 provider,
                 media_type,
-                remote_id: download.video.video_id,
+                remote_id: download.video.video_id.into(),
                 page_url: download.video.page_url,
                 creator: download.video.user,
                 description: None,
@@ -364,13 +439,50 @@ pub fn qicut_download_remote_media(
                     .duration_seconds
                     .map(|seconds| seconds as f64),
                 thumbnail_url: None,
+                creator_url: None,
+                license: None,
+                license_url: None,
+                attribution: None,
             };
             Ok(QiCutRemoteMediaDownload {
                 item,
                 bytes: download.file.bytes,
                 content_type: download.file.content_type,
-                license: "Pixabay Content License",
+                license: "Pixabay Content License".to_owned(),
             })
         }
+        (QiCutRemoteMediaProvider::Openverse, QiCutRemoteMediaType::Photo) => {
+            let query = query.ok_or_else(|| {
+                "Openverse take requires the query returned by media.search_remote".to_owned()
+            })?;
+            if provider_filter.is_some() {
+                return Err("Openverse take does not accept provider_filter".to_owned());
+            }
+            let download = qicut_openverse_media::qicut_openverse_image_download(
+                services, service_id, remote_id, query,
+            )?;
+            let license = download
+                .item
+                .license
+                .clone()
+                .unwrap_or_else(|| "Openverse image license".to_owned());
+            Ok(QiCutRemoteMediaDownload {
+                item: download.item,
+                bytes: download.bytes,
+                content_type: download.content_type,
+                license,
+            })
+        }
+        (QiCutRemoteMediaProvider::Openverse, QiCutRemoteMediaType::Video) => {
+            Err("Openverse remote take currently supports images only".to_owned())
+        }
+    }
+}
+
+fn qicut_remote_numeric_id(remote_id: &QiCutRemoteMediaId, provider: &str) -> Result<u64, String> {
+    match remote_id {
+        QiCutRemoteMediaId::Number(value) if *value > 0 => Ok(*value),
+        QiCutRemoteMediaId::Number(_) => Err(format!("{provider} remote IDs must be positive")),
+        QiCutRemoteMediaId::Text(_) => Err(format!("{provider} remote IDs must be numeric")),
     }
 }

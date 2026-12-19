@@ -108,6 +108,8 @@ mod qicut_openfilm_runtime;
 mod qicut_openrouter_image;
 #[path = "QiCutOpenRouterVideo.rs"]
 mod qicut_openrouter_video;
+#[path = "QiCutOpenverseMedia.rs"]
+mod qicut_openverse_media;
 #[path = "QiCutPexelsMedia.rs"]
 mod qicut_pexels_media;
 #[path = "QiCutPixabayMedia.rs"]
@@ -7356,13 +7358,14 @@ impl QiCutMcpServer {
             },
             "provider_media_search": {
                 "unified_search_and_take_tools": ["media.search_remote", "media.take_remote"],
-                "supported_providers": ["pexels", "pixabay"],
+                "supported_providers": ["pexels", "pixabay", "openverse"],
                 "take_revalidates_remote_selection": true,
                 "provider_api_keys": "QiCut user settings only; tool arguments cannot supply credentials",
                 "pixabay_photo_search": "Available through a user-configured https://pixabay.com service with a protected API key; results use safe search and selected takes are re-resolved by repeating the search",
                 "pixabay_video_search": "Available through a user-configured https://pixabay.com service with a protected API key; results use safe search and selected takes are re-resolved by repeating the search",
                 "pexels_photo_search": "Available through a user-configured https://api.pexels.com service with a protected API key; selected takes re-resolve metadata from Pexels and download raster images from the fixed HTTPS Pexels CDN origin",
                 "pexels_video_search": "Available through a user-configured https://api.pexels.com service with a protected API key; selected takes re-resolve metadata from Pexels and download MP4 from the fixed HTTPS Pexels CDN origin",
+                "openverse_image_search": "Available anonymously through a configured https://api.openverse.org service; selected takes repeat the exact search, validate the UUID, fetch bytes from the fixed Openverse image proxy, and preserve license and attribution metadata without transmitting saved credentials",
                 "image_download_limit_bytes": 67108864,
                 "video_download_limit_bytes": 209715200,
                 "automatic_retries": false
@@ -24980,7 +24983,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.search_remote",
-        description = "Search the supported Pexels or Pixabay photo/video catalog through a QiCut-configured provider service. Returns normalized result metadata and stable remote IDs. QiCut sends credentials only from protected user settings to the fixed provider API origin; search does not download files or change the project. Use media.take_remote with the same provider, media_type, service_id, and remote_id to revalidate, download, and add one result to the project.",
+        description = "Search Pexels or Pixabay photos/videos, or openly licensed Openverse images, through a QiCut-configured provider service. Returns normalized metadata and stable numeric IDs or UUIDs. Provider credentials are read only from protected QiCut settings; Openverse requests are anonymous and never transmit saved credentials. Search is read-only. Use media.take_remote with the same provider, media_type, service_id, remote_id, and required query where applicable to re-resolve, download from a fixed provider origin, and add one result to the project.",
         annotations(read_only_hint = true)
     )]
     async fn media_search_remote(
@@ -25022,7 +25025,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.take_remote",
-        description = "Revalidate one Pexels or Pixabay result by its provider, media_type, service_id, and remote_id, then download it through the fixed provider/CDN HTTPS origins and copy it into the QiCut project with license and creator attribution. Pixabay also requires the exact query and provider_filter returned by media.search_remote because its API has no single-result endpoint. Supply the current project revision, a unique asset_id, and a unique operation_id."
+        description = "Revalidate one Pexels, Pixabay, or Openverse result by its provider, media_type, service_id, and numeric remote_id or UUID, then download through the fixed provider HTTPS origin and copy it into the QiCut project with license and creator attribution. Pixabay and Openverse require the exact query returned by media.search_remote because selection is re-resolved through search. Supply the current project revision, a unique asset_id, and a unique operation_id."
     )]
     async fn media_take_remote(
         &self,
@@ -25034,7 +25037,7 @@ impl QiCutMcpServer {
         let service_id = input.service_id.clone();
         let provider = input.provider;
         let media_type = input.media_type;
-        let remote_id = input.remote_id;
+        let remote_id = input.remote_id.clone();
         let query = input.query.clone();
         let provider_filter = input.provider_filter.clone();
         let download = match tokio::task::spawn_blocking(move || {
@@ -25045,7 +25048,7 @@ impl QiCutMcpServer {
                 &service_id,
                 provider,
                 media_type,
-                remote_id,
+                &remote_id,
                 query.as_deref(),
                 provider_filter.as_deref(),
             )
@@ -25085,10 +25088,9 @@ impl QiCutMcpServer {
         let provenance = QiCutAssetProvenance {
             source: item.page_url.clone(),
             license: Some(license.to_owned()),
-            attribution: Some(format!(
-                "{media_label} by {} on {provider_name}",
-                item.creator
-            )),
+            attribution: Some(item.attribution.clone().unwrap_or_else(|| {
+                format!("{media_label} by {} on {provider_name}", item.creator)
+            })),
             generation: None,
         };
         let result = qicut_provider_media_import::qicut_import_provider_media(

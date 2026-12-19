@@ -135,6 +135,18 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "notes": "Search is read-only and uses safe search. The provider-neutral media.search_remote/media.take_remote tools are preferred; take repeats the selected search and records the source page, license, and contributor attribution."
         }),
         json!({
+            "id": "openverse",
+            "name": "Openverse",
+            "media_kinds": ["image"],
+            "actions": ["search", "take"],
+            "tools": ["media.search_remote", "media.take_remote"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://api.openverse.org", "credentials_required": false, "matching_services": provider_service("api.openverse.org")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": false,
+            "automatic_retries": false,
+            "notes": "Anonymous image search is limited to 20 results per page. Taking a result repeats the same search, validates its UUID, downloads through the fixed Openverse image proxy without redirects, and records the source page, license URL, and supplied attribution."
+        }),
+        json!({
             "id": "volcengine_seedream_image",
             "name": "Volcengine Seedream image generation",
             "media_kinds": ["image"],

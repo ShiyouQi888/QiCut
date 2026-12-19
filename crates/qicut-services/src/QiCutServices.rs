@@ -953,6 +953,38 @@ impl QiCutServiceStore {
         self.call_bounded_with_origin(id, request, Some(expected_origin), response_limit)
     }
 
+    /// Send an anonymous GET request through a configured service that uses the exact HTTPS origin.
+    /// Saved credentials are neither decrypted nor attached to this request.
+    pub fn call_anonymous_fixed_origin_bounded(
+        &self,
+        id: &str,
+        expected_origin: &str,
+        request: QiCutServiceRequest<'_>,
+        response_limit: u64,
+    ) -> Result<QiCutServiceCallResponse, QiCutServiceError> {
+        if request.method != "GET"
+            || !request.headers.is_empty()
+            || request.content_type.is_some()
+            || request.body.is_some()
+        {
+            return Err(QiCutServiceError::InvalidConfiguration(
+                "anonymous fixed-origin requests are limited to GET without caller headers or a body"
+                    .to_owned(),
+            ));
+        }
+        self.call_bounded_with_origin_stream(
+            id,
+            request,
+            Some(expected_origin),
+            response_limit,
+            QiCutServiceRequestOptions {
+                timeout: QICUT_SERVICE_TIMEOUT,
+                stream: None,
+                credential_mode: QiCutServiceCredentialMode::Anonymous,
+            },
+        )
+    }
+
     fn call_bounded_with_origin(
         &self,
         id: &str,
