@@ -14,6 +14,68 @@ pub(super) enum QiCutOpenFilmClipPath {
     ApproximatedPath(QiCutMask),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct QiCutOpenFilmClipPathRectGeometry {
+    pub center_x_percent: f64,
+    pub center_y_percent: f64,
+    pub width_percent: f64,
+    pub height_percent: f64,
+}
+
+impl QiCutOpenFilmClipPathRectGeometry {
+    pub(super) fn from_crop(crop: QiCutCrop) -> Result<Self, String> {
+        let width_percent = (100.0 - crop.left_percent - crop.right_percent).max(0.0);
+        let height_percent = (100.0 - crop.top_percent - crop.bottom_percent).max(0.0);
+        let geometry = Self {
+            center_x_percent: 50.0 + (crop.left_percent - crop.right_percent) / 2.0,
+            center_y_percent: 50.0 + (crop.top_percent - crop.bottom_percent) / 2.0,
+            width_percent,
+            height_percent,
+        };
+        if !geometry.center_x_percent.is_finite()
+            || !geometry.center_y_percent.is_finite()
+            || !(-500.0..=600.0).contains(&geometry.center_x_percent)
+            || !(-500.0..=600.0).contains(&geometry.center_y_percent)
+            || !geometry.width_percent.is_finite()
+            || !geometry.height_percent.is_finite()
+            || !(0.0..=1000.0).contains(&geometry.width_percent)
+            || !(0.0..=1000.0).contains(&geometry.height_percent)
+        {
+            return Err("inset() exceeds QiCut's bounded rectangular mask geometry".to_owned());
+        }
+        Ok(geometry)
+    }
+
+    pub fn to_mask(self) -> QiCutMask {
+        QiCutMask {
+            shape: QiCutMaskShape::Rect,
+            x_percent: self.center_x_percent,
+            y_percent: self.center_y_percent,
+            width_percent: self.width_percent.max(0.5),
+            height_percent: self.height_percent.max(0.5),
+            ..QiCutMask::default()
+        }
+    }
+}
+
+pub(super) fn qicut_parse_openfilm_rect_clip_path_animation_value(
+    value: &str,
+    box_dimensions: (u32, u32),
+) -> Result<QiCutOpenFilmClipPathRectGeometry, String> {
+    match qicut_parse_openfilm_clip_path(value, box_dimensions)? {
+        QiCutOpenFilmClipPath::None => {
+            QiCutOpenFilmClipPathRectGeometry::from_crop(QiCutCrop::default())
+        }
+        QiCutOpenFilmClipPath::Crop(crop) => QiCutOpenFilmClipPathRectGeometry::from_crop(crop),
+        QiCutOpenFilmClipPath::RoundedCrop(_, _)
+        | QiCutOpenFilmClipPath::Mask(_)
+        | QiCutOpenFilmClipPath::ApproximatedPath(_) => Err(
+            "animated clip-path supports rectangular inset() and none; rounded and non-rectangular shapes need a native mask rewrite"
+                .to_owned(),
+        ),
+    }
+}
+
 #[derive(Clone, Copy)]
 enum QiCutOpenFilmInsetLength {
     Pixels(f64),
