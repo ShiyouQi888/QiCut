@@ -10703,9 +10703,18 @@ fn qicut_parse_css_scale(value: &str) -> Result<(f64, f64), String> {
 fn qicut_parse_css_fixed_canvas_length(
     value: &str,
     stage_dimensions: (u32, u32),
+    percentage_reference_px: u32,
 ) -> Result<f64, String> {
     let trimmed = value.trim();
     let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with('%') || lower.starts_with("calc(") {
+        return qicut_openfilm_page_box::qicut_page_css_length(
+            trimmed,
+            percentage_reference_px,
+            stage_dimensions,
+            16.0,
+        );
+    }
     if ["px", "vw", "vh", "vmin", "vmax"]
         .iter()
         .any(|unit| lower.ends_with(unit))
@@ -14954,19 +14963,35 @@ fn qicut_parse_clip_visual(
     let mut visual = QiCutClipVisual::default();
     for (property, value) in declarations {
         match property.as_str() {
-            "left" => match qicut_parse_css_fixed_canvas_length(value, fallback_dimensions) {
+            "left" => match qicut_parse_css_fixed_canvas_length(
+                value,
+                fallback_dimensions,
+                fallback_dimensions.0,
+            ) {
                 Ok(length) => visual.x_px = length,
                 Err(message) => qicut_css_warning(diagnostics, element, property, &message),
             },
-            "top" => match qicut_parse_css_fixed_canvas_length(value, fallback_dimensions) {
+            "top" => match qicut_parse_css_fixed_canvas_length(
+                value,
+                fallback_dimensions,
+                fallback_dimensions.1,
+            ) {
                 Ok(length) => visual.y_px = length,
                 Err(message) => qicut_css_warning(diagnostics, element, property, &message),
             },
-            "width" => match qicut_parse_css_stage_dimension(value, fallback_dimensions) {
+            "width" => match qicut_parse_css_stage_dimension(
+                value,
+                fallback_dimensions,
+                fallback_dimensions.0,
+            ) {
                 Ok(dimension) => visual.width_px = Some(dimension),
                 Err(message) => qicut_css_warning(diagnostics, element, property, &message),
             },
-            "height" => match qicut_parse_css_stage_dimension(value, fallback_dimensions) {
+            "height" => match qicut_parse_css_stage_dimension(
+                value,
+                fallback_dimensions,
+                fallback_dimensions.1,
+            ) {
                 Ok(dimension) => visual.height_px = Some(dimension),
                 Err(message) => qicut_css_warning(diagnostics, element, property, &message),
             },
@@ -17447,8 +17472,10 @@ fn qicut_parse_css_dimension(value: &str) -> Result<u32, String> {
 fn qicut_parse_css_stage_dimension(
     value: &str,
     stage_dimensions: (u32, u32),
+    percentage_reference_px: u32,
 ) -> Result<u32, String> {
-    let dimension = qicut_parse_css_fixed_canvas_length(value, stage_dimensions)?;
+    let dimension =
+        qicut_parse_css_fixed_canvas_length(value, stage_dimensions, percentage_reference_px)?;
     qicut_css_dimension_from_length(dimension)
 }
 

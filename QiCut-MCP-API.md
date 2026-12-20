@@ -669,7 +669,7 @@ Use `clip.keyframe.set` or `animation.keyframe.set` to upsert one `QiCutKeyframe
 
 ### OpenFilm fixed-canvas media geometry
 
-`project.import_openfilm` resolves static `left`, `top`, `width`, and `height` on `film.html` media elements from CSS `px`, `vw`, `vh`, `vmin`, and `vmax` against the imported sequence canvas. Existing unitless numeric pixel values remain accepted for compatibility. Positions are limited to ±65,536 px and dimensions to 1–16,384 px. Percentages and `calc()` remain diagnostics for these clip-box declarations because this path does not infer arbitrary ancestor containing blocks.
+`project.import_openfilm` resolves static `left`, `top`, `width`, and `height` on `film.html` media elements against the imported sequence canvas. It accepts `px`, `vw`, `vh`, `vmin`, `vmax`, and percentages; horizontal percentages use canvas width and vertical percentages use canvas height. Bounded CSS `calc()` arithmetic resolves the supported pixel, viewport, percentage, `em`/`rem`, and absolute CSS length units, with `em`/`rem` using the fixed 16 px stage font basis. Existing unitless numeric pixel values remain accepted for compatibility. Positions are limited to ±65,536 px and dimensions to 1–16,384 px. This path treats the sequence canvas as the clip containing block and does not infer arbitrary ancestor layout.
 
 ### OpenFilm CSS keyframe import
 
