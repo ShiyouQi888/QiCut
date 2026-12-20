@@ -16,9 +16,11 @@ use super::qicut_openrouter_video::{
     QICUT_OPENROUTER_INLINE_REFERENCE_BUDGET_BYTES, QiCutOpenRouterVideoBodyInput,
     QiCutOpenRouterVideoCanvasRequest, QiCutOpenRouterVideoCanvasTarget, QiCutOpenRouterVideoJob,
     QiCutOpenRouterVideoJobs, QiCutOpenRouterVideoNewJob, qicut_openrouter_apply_status,
-    qicut_openrouter_build_video_body, qicut_openrouter_new_job, qicut_openrouter_prepare_image,
-    qicut_openrouter_prepare_reference_video, qicut_openrouter_submit_video,
-    qicut_openrouter_task_id, qicut_openrouter_validate_video_request,
+    qicut_openrouter_build_video_body, qicut_openrouter_new_job,
+    qicut_openrouter_normalize_reference_video_urls, qicut_openrouter_prepare_image,
+    qicut_openrouter_prepare_reference_video, qicut_openrouter_reference_video_url_sha256s,
+    qicut_openrouter_submit_video, qicut_openrouter_task_id,
+    qicut_openrouter_validate_video_request, qicut_openrouter_video_input_mode,
 };
 use super::qicut_volcengine_video::QiCutVolcengineVideoPlan;
 
@@ -42,7 +44,7 @@ pub(super) struct QiCutCanvasVideoGenerationError {
     pub(super) message: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct QiCutCanvasOpenRouterVideoPlan {
     pub(super) service_id: String,
     pub(super) model: String,
@@ -56,6 +58,8 @@ pub(super) struct QiCutCanvasOpenRouterVideoPlan {
     pub(super) reference_video_asset_id: Option<String>,
     pub(super) additional_reference_video_asset_ids: Vec<String>,
     pub(super) reference_audio_asset_ids: Vec<String>,
+    pub(super) reference_video_urls: Vec<String>,
+    pub(super) reference_video_url_sha256s: Vec<String>,
     pub(super) input_mode: &'static str,
 }
 
@@ -66,6 +70,7 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
     task: &QiCutCanvasGeneration,
     service_override: Option<String>,
     model_override: Option<String>,
+    reference_video_urls: &[String],
 ) -> Result<QiCutCanvasOpenRouterVideoPlan, QiCutCanvasVideoGenerationError> {
     if task.media_kind != QiCutCanvasMediaKind::Video {
         return Err(qicut_error(
@@ -118,6 +123,12 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
                 format!("`{model}` is not in the supported OpenRouter video model catalog"),
             )
         })?;
+    let reference_video_urls =
+        qicut_openrouter_normalize_reference_video_urls(reference_video_urls)
+            .map_err(|message| qicut_error("INVALID_CANVAS_INPUT", message))?;
+    let reference_video_url_sha256s =
+        qicut_openrouter_reference_video_url_sha256s(&reference_video_urls)
+            .map_err(|message| qicut_error("INVALID_CANVAS_INPUT", message))?;
 
     let mut image_asset_ids = Vec::new();
     let mut video_asset_ids = Vec::new();
@@ -186,14 +197,17 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
             }
         }
     }
-    if video_asset_ids.len() > 10 {
+    if video_asset_ids.len() + reference_video_urls.len() > 10 {
         return Err(qicut_error(
             "INVALID_CANVAS_INPUT",
-            "OpenRouter Canvas video accepts at most ten registered reference video clips",
+            "OpenRouter Canvas video accepts at most ten combined registered clips and public video URLs",
         ));
     }
     let requested_mode = options.mode.as_deref();
-    let inferred_mode = if !video_asset_ids.is_empty() || !reference_audio_asset_ids.is_empty() {
+    let inferred_mode = if !video_asset_ids.is_empty()
+        || !reference_video_urls.is_empty()
+        || !reference_audio_asset_ids.is_empty()
+    {
         "omni"
     } else if image_asset_ids.len() == 2 {
         "first_last"
@@ -215,6 +229,7 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
         "text"
             if image_asset_ids.is_empty()
                 && video_asset_ids.is_empty()
+                && reference_video_urls.is_empty()
                 && reference_audio_asset_ids.is_empty() =>
         {
             (None, None, Vec::new(), None, "text_prompt")
@@ -222,6 +237,7 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
         "first"
             if image_asset_ids.len() == 1
                 && video_asset_ids.is_empty()
+                && reference_video_urls.is_empty()
                 && reference_audio_asset_ids.is_empty() =>
         {
             (
@@ -235,6 +251,7 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
         "first_last"
             if image_asset_ids.len() == 2
                 && video_asset_ids.is_empty()
+                && reference_video_urls.is_empty()
                 && reference_audio_asset_ids.is_empty() =>
         {
             (
@@ -248,6 +265,7 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
         "references"
             if !image_asset_ids.is_empty()
                 && video_asset_ids.is_empty()
+                && reference_video_urls.is_empty()
                 && reference_audio_asset_ids.is_empty() =>
         {
             (
@@ -258,18 +276,24 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
                 "reference_images",
             )
         }
-        "omni" if !video_asset_ids.is_empty() || !reference_audio_asset_ids.is_empty() => (
-            None,
-            None,
-            image_asset_ids.clone(),
-            video_asset_ids.first().cloned(),
-            "reference_video",
-        ),
+        "omni"
+            if !video_asset_ids.is_empty()
+                || !reference_video_urls.is_empty()
+                || !reference_audio_asset_ids.is_empty() =>
+        {
+            (
+                None,
+                None,
+                image_asset_ids.clone(),
+                video_asset_ids.first().cloned(),
+                "reference_video",
+            )
+        }
         "text" | "first" | "first_last" | "references" | "omni" => {
             return Err(qicut_error(
                 "INVALID_CANVAS_INPUT_MODE",
                 format!(
-                    "Canvas mode `{mode}` does not match its connected inputs; connect the required images or video, or select a matching mode"
+                    "Canvas mode `{mode}` does not match its connected inputs; connect the required images, video, or public video URLs, or select a matching mode"
                 ),
             ));
         }
@@ -314,7 +338,8 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
         .filter(|ratio| !ratio.is_empty() && *ratio != "adaptive")
         .map(str::to_owned)
         .or_else(|| {
-            (reference_video_asset_id.is_none() || model != "google/gemini-omni-1.2-flash")
+            (reference_video_asset_id.is_none() && reference_video_urls.is_empty()
+                || model != "google/gemini-omni-1.2-flash")
                 .then(|| {
                     model_spec
                         .aspect_ratios
@@ -359,6 +384,7 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
             reference_image_count: reference_image_asset_ids.len(),
             reference_video_count: video_asset_ids.len(),
             reference_audio_count: reference_audio_asset_ids.len(),
+            reference_video_url_count: reference_video_urls.len(),
         },
     )
     .map_err(|message| qicut_error("INVALID_OPENROUTER_VIDEO_REQUEST", message))?;
@@ -375,6 +401,8 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
         reference_video_asset_id,
         additional_reference_video_asset_ids: video_asset_ids.iter().skip(1).cloned().collect(),
         reference_audio_asset_ids,
+        reference_video_urls,
+        reference_video_url_sha256s,
         input_mode,
     })
 }
@@ -393,6 +421,7 @@ pub(super) fn qicut_canvas_openrouter_video_plan_matches(
         current_task,
         Some(original_plan.service_id.clone()),
         Some(original_plan.model.clone()),
+        &original_plan.reference_video_urls,
     )?;
     Ok(current_plan == *original_plan)
 }
@@ -419,6 +448,7 @@ pub(super) async fn qicut_submit_openrouter_canvas_video(
         reference_video_asset_id: plan.reference_video_asset_id.clone(),
         additional_reference_video_asset_ids: plan.additional_reference_video_asset_ids.clone(),
         reference_audio_asset_ids: plan.reference_audio_asset_ids.clone(),
+        reference_video_url_sha256s: plan.reference_video_url_sha256s.clone(),
     };
     jobs.reserve_canvas_submission(&project_id, canvas_target.clone(), request)
         .map_err(|code| {
@@ -452,6 +482,7 @@ pub(super) async fn qicut_submit_openrouter_canvas_video(
                     reference_image_count: plan.reference_image_asset_ids.len(),
                     reference_video_count: usize::from(plan.reference_video_asset_id.is_some()) + plan.additional_reference_video_asset_ids.len(),
                     reference_audio_count: plan.reference_audio_asset_ids.len(),
+                    reference_video_url_count: plan.reference_video_urls.len(),
                 },
             )
             .map_err(|message| (true, "INVALID_OPENROUTER_VIDEO_REQUEST", message))?;
@@ -530,6 +561,7 @@ pub(super) async fn qicut_submit_openrouter_canvas_video(
                 reference_image_data_uris: &reference_image_data_uris,
                 reference_video_data_uris: &reference_video_data_uris,
                 reference_audio_data_uris: &reference_audio_data_uris,
+                reference_video_urls: &plan.reference_video_urls,
             })
             .map_err(|message| (true, "INVALID_OPENROUTER_VIDEO_REQUEST", message))?;
             let services = QiCutServiceStore::for_current_user()
@@ -597,6 +629,7 @@ pub(super) async fn qicut_submit_openrouter_canvas_video(
         reference_video_asset_id: job_plan.reference_video_asset_id,
         additional_reference_video_asset_ids: job_plan.additional_reference_video_asset_ids,
         reference_audio_asset_ids: job_plan.reference_audio_asset_ids,
+        reference_video_url_sha256s: job_plan.reference_video_url_sha256s,
         canvas_target: Some(canvas_target),
     });
     qicut_openrouter_apply_status(&mut job, &response);
@@ -636,9 +669,15 @@ pub(super) fn qicut_canvas_openrouter_video_asset_matches(
         return false;
     }
     let parameters = &generation.parameters;
+    let expected_video_input_mode = qicut_openrouter_video_input_mode(
+        &plan.model,
+        plan.reference_video_asset_id.is_some(),
+        !plan.reference_video_url_sha256s.is_empty(),
+    );
     if parameters.get("service_id") != Some(&plan.service_id)
         || parameters.get("duration_seconds") != Some(&plan.duration_seconds.to_string())
         || parameters.get("resolution") != Some(&plan.resolution)
+        || parameters.get("video_input_mode").map(String::as_str) != expected_video_input_mode
         || plan
             .aspect_ratio
             .as_ref()
@@ -677,6 +716,16 @@ pub(super) fn qicut_canvas_openrouter_video_asset_matches(
         .all(|(index, asset_id)| {
             parameters.get(&format!("reference_audio_asset_id_{}", index + 1)) == Some(asset_id)
         })
+        && parameters.get("reference_video_url_count")
+            == Some(&plan.reference_video_url_sha256s.len().to_string())
+        && (0..super::qicut_openrouter_video::QICUT_OPENROUTER_REFERENCE_VIDEO_URL_LIMIT).all(
+            |index| {
+                parameters
+                    .get(&format!("reference_video_url_sha256_{}", index + 1))
+                    .cloned()
+                    == plan.reference_video_url_sha256s.get(index).cloned()
+            },
+        )
         && plan
             .reference_image_asset_ids
             .iter()
