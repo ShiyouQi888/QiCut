@@ -17348,10 +17348,9 @@ fn qicut_static_page_mask_image_sources(
         .into_iter()
         .map(|image| qicut_parse_static_css_url(image.trim()))
         .collect::<Result<Vec<_>, _>>()?;
-    if sources.iter().all(Option::is_some) {
-        Ok(Some(sources.into_iter().flatten().collect()))
-    } else if sources.iter().any(Option::is_some) {
-        Err("static page CSS mask layers must all be local url() images; mixing URL images and gradients is not supported yet".to_owned())
+    let image_sources = sources.into_iter().flatten().collect::<Vec<_>>();
+    if !image_sources.is_empty() {
+        Ok(Some(image_sources))
     } else {
         Ok(None)
     }
@@ -17412,16 +17411,19 @@ fn qicut_openfilm_static_mask_url_sources(image: &str) -> Result<Option<Vec<Stri
             "timeline clip CSS masks support one to eight local URL image layers".to_owned(),
         );
     }
-    layers
+    let image_sources = layers
         .into_iter()
-        .map(|layer| {
-            qicut_parse_static_css_url(layer.trim())?.ok_or_else(|| {
-                "timeline clip CSS mask image layers must all be local url() images; mixed gradients are not supported yet"
-                    .to_owned()
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Some)
+        .map(|layer| qicut_parse_static_css_url(layer.trim()))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    if image_sources.is_empty() {
+        return Err(
+            "timeline clip CSS mask uses an unsupported nested URL image function".to_owned(),
+        );
+    }
+    Ok(Some(image_sources))
 }
 
 fn qicut_openfilm_filter_animated_url_mask_tracks(

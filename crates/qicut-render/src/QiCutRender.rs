@@ -117,9 +117,11 @@ pub use qicut_color_scopes::{
 };
 use qicut_core::{QiCutCoreError, QiCutProjectStore};
 use qicut_custom_mask_css::{
-    QiCutCustomMaskCssImageAsset, QiCutCustomMaskCssImageRequest,
+    QiCutCustomMaskCssImageAsset, QiCutCustomMaskCssImageLayerRequest,
+    QiCutCustomMaskCssImageRequest, QiCutCustomMaskCssRenderLayer, QiCutMaskComposite,
     qicut_custom_mask_css_animation_filter, qicut_custom_mask_css_filter,
-    qicut_custom_mask_css_image_asset_ids, qicut_render_custom_mask_css_image,
+    qicut_custom_mask_css_image_asset_ids, qicut_custom_mask_css_render_layers,
+    qicut_render_custom_mask_css_image, qicut_render_custom_mask_css_image_layer_file,
 };
 use qicut_hue_curves::qicut_hue_curves_cube;
 use qicut_loudness::{QiCutAudioPlaybackBus, qicut_process_f32le_file};
@@ -1395,6 +1397,16 @@ struct QiCutRenderCustomMaskImageAsset {
     height: u32,
 }
 
+struct QiCutRenderCustomMaskLayer {
+    coverage: QiCutRenderCustomMaskLayerCoverage,
+    composite: QiCutMaskComposite,
+}
+
+enum QiCutRenderCustomMaskLayerCoverage {
+    Image(PathBuf),
+    Gradient(String),
+}
+
 struct QiCutRenderCustomMaskContext<'a> {
     images: &'a HashMap<String, QiCutRenderCustomMaskImageAsset>,
     temp_dir: &'a Path,
@@ -1442,6 +1454,9 @@ enum QiCutVisualFilter {
     Chain(String),
     CustomMaskImage {
         path: PathBuf,
+    },
+    CustomMaskCssLayers {
+        layers: Vec<QiCutRenderCustomMaskLayer>,
     },
     OpenFilmChromaKey {
         color: String,
@@ -5196,7 +5211,7 @@ impl QiCutRenderEngine {
                         &output_label,
                         &graph_id,
                         &sampling_rate,
-                    );
+                    )?;
                     video_filters[sample_index].push(QiCutRenderVideoLayer {
                         clip_index,
                         filter: clip_filter,
@@ -6157,7 +6172,7 @@ impl QiCutRenderEngine {
                 &format!("qicut_layer_ready_{index}"),
                 &format!("layer_{index}"),
                 &rate,
-            ));
+            )?);
             let composite = format!("qicut_comp_{index}");
             qicut_append_blend_composite(
                 &mut filter_graph,
@@ -11596,51 +11611,72 @@ fn qicut_custom_mask_visual_filter(
     assets: &HashMap<String, QiCutRenderCustomMaskImageAsset>,
     temp_dir: Option<&Path>,
 ) -> Result<QiCutVisualFilter, String> {
+    let render_layers = qicut_custom_mask_css_render_layers(mask, width, height, padding)?;
     let Some(asset_ids) = qicut_custom_mask_css_image_asset_ids(mask)? else {
         return qicut_custom_mask_css_filter(mask, width, height, padding)
             .map(QiCutVisualFilter::Chain);
     };
-    let image_assets = asset_ids
-        .iter()
-        .map(|asset_id| {
-            let asset = assets
-                .get(*asset_id)
-                .ok_or_else(|| format!("custom CSS mask image asset {asset_id} is unavailable"))?;
-            let (source_path, source_width, source_height) =
-                if qicut_render_path_is_svg(&asset.path) {
-                    let source_raster_path = temp_dir
-                        .map(|temp_dir| {
-                            temp_dir.join(format!(
-                                "QiCut-mask-source-{:016x}.png",
-                                qicut_cache_digest(asset_id.as_bytes())
-                            ))
-                        })
-                        .ok_or_else(|| {
-                            "custom CSS mask image workspace is unavailable during native rendering"
-                                .to_owned()
-                        })?;
-                    let (source_width, source_height) =
-                        qicut_render_static_svg_file_png(&asset.path, &source_raster_path)?;
-                    (source_raster_path, source_width, source_height)
-                } else {
-                    (asset.path.clone(), asset.width, asset.height)
-                };
-            Ok(QiCutCustomMaskCssImageAsset {
-                source_path,
-                source_width,
-                source_height,
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
     let temp_dir = temp_dir.ok_or_else(|| {
         "custom CSS mask image workspace is unavailable during native rendering".to_owned()
     })?;
     let cache_key = format!("{object_id}:{mask:?}:{asset_ids:?}:{width}x{height}:{padding}");
+    if render_layers
+        .iter()
+        .any(|layer| matches!(layer, QiCutCustomMaskCssRenderLayer::Gradient { .. }))
+    {
+        let mut layers = Vec::with_capacity(render_layers.len());
+        for (layer_index, layer) in render_layers.into_iter().enumerate() {
+            match layer {
+                QiCutCustomMaskCssRenderLayer::Gradient {
+                    coverage,
+                    composite,
+                } => layers.push(QiCutRenderCustomMaskLayer {
+                    coverage: QiCutRenderCustomMaskLayerCoverage::Gradient(coverage),
+                    composite,
+                }),
+                QiCutCustomMaskCssRenderLayer::UrlImage {
+                    asset_id,
+                    composite,
+                } => {
+                    let layer_key = format!("{cache_key}:{layer_index}:{asset_id}");
+                    let path = temp_dir.join(format!(
+                        "QiCut-mask-image-layer-{:016x}.png",
+                        qicut_cache_digest(layer_key.as_bytes())
+                    ));
+                    if !path.is_file() {
+                        let asset =
+                            qicut_render_custom_mask_image_asset(&asset_id, assets, temp_dir)?;
+                        qicut_render_custom_mask_css_image_layer_file(
+                            QiCutCustomMaskCssImageLayerRequest {
+                                mask,
+                                layer_index,
+                                asset: &asset,
+                                width,
+                                height,
+                                padding,
+                                output_path: &path,
+                            },
+                        )?;
+                    }
+                    layers.push(QiCutRenderCustomMaskLayer {
+                        coverage: QiCutRenderCustomMaskLayerCoverage::Image(path),
+                        composite,
+                    });
+                }
+            }
+        }
+        return Ok(QiCutVisualFilter::CustomMaskCssLayers { layers });
+    }
+
     let mask_path = temp_dir.join(format!(
         "QiCut-mask-image-{:016x}.png",
         qicut_cache_digest(cache_key.as_bytes())
     ));
     if !mask_path.is_file() {
+        let image_assets = asset_ids
+            .iter()
+            .map(|asset_id| qicut_render_custom_mask_image_asset(asset_id, assets, temp_dir))
+            .collect::<Result<Vec<_>, _>>()?;
         qicut_render_custom_mask_css_image(QiCutCustomMaskCssImageRequest {
             mask,
             assets: &image_assets,
@@ -11651,6 +11687,32 @@ fn qicut_custom_mask_visual_filter(
         })?;
     }
     Ok(QiCutVisualFilter::CustomMaskImage { path: mask_path })
+}
+
+fn qicut_render_custom_mask_image_asset(
+    asset_id: &str,
+    assets: &HashMap<String, QiCutRenderCustomMaskImageAsset>,
+    temp_dir: &Path,
+) -> Result<QiCutCustomMaskCssImageAsset, String> {
+    let asset = assets
+        .get(asset_id)
+        .ok_or_else(|| format!("custom CSS mask image asset {asset_id} is unavailable"))?;
+    let (source_path, source_width, source_height) = if qicut_render_path_is_svg(&asset.path) {
+        let source_raster_path = temp_dir.join(format!(
+            "QiCut-mask-source-{:016x}.png",
+            qicut_cache_digest(asset_id.as_bytes())
+        ));
+        let (source_width, source_height) =
+            qicut_render_static_svg_file_png(&asset.path, &source_raster_path)?;
+        (source_raster_path, source_width, source_height)
+    } else {
+        (asset.path.clone(), asset.width, asset.height)
+    };
+    Ok(QiCutCustomMaskCssImageAsset {
+        source_path,
+        source_width,
+        source_height,
+    })
 }
 
 fn qicut_visual_geometry(
@@ -12784,7 +12846,7 @@ fn qicut_visual_filter_graph(
     output_label: &str,
     graph_id: &str,
     frame_rate: &str,
-) -> String {
+) -> Result<String, QiCutRenderError> {
     let mut graph = if input_chain.is_empty() {
         format!("{source_label}null")
     } else {
@@ -12818,6 +12880,95 @@ fn qicut_visual_filter_graph(
                 graph.push_str(&format!(
                     ";movie=filename='{}':loop=2147483647,setpts=PTS-STARTPTS,fps={frame_rate},format=gray[{image_alpha}];[{source_alpha}]alphaextract,format=gray[{source_alpha}_gray];[{source_alpha}_gray][{image_alpha}]blend=all_mode=multiply:all_opacity=1,format=gray[{combined_alpha}];[{source}][{combined_alpha}]alphamerge,format=rgba[{output}]",
                     qicut_escape_filter_option(&path.to_string_lossy())
+                ));
+                active_label = Some(output);
+            }
+            QiCutVisualFilter::CustomMaskCssLayers { layers } => {
+                if layers.is_empty() {
+                    continue;
+                }
+                let id = format!("{graph_id}_mask_css_{step_index}");
+                let source = format!("{id}_source");
+                let source_alpha = format!("{id}_source_alpha");
+                let base_alpha_input = format!("{id}_base_alpha_input");
+                let base_alpha = format!("{id}_base_alpha");
+                let combined_alpha = format!("{id}_combined_alpha");
+                let output = format!("{id}_out");
+                if let Some(label) = active_label.take() {
+                    graph.push_str(&format!(
+                        ";[{label}]format=rgba,split=2[{source}][{source_alpha}]"
+                    ));
+                } else {
+                    graph.push_str(&format!(",format=rgba,split=2[{source}][{source_alpha}]"));
+                }
+                let gradient_sources = layers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, layer)| {
+                        matches!(
+                            &layer.coverage,
+                            QiCutRenderCustomMaskLayerCoverage::Gradient(_)
+                        )
+                    })
+                    .map(|(index, _)| format!("{id}_gradient_source_{index}"))
+                    .collect::<Vec<_>>();
+                let mut split_outputs = vec![base_alpha_input.clone()];
+                split_outputs.extend(gradient_sources.iter().cloned());
+                graph.push_str(&format!(
+                    ";[{source_alpha}]split={}{}",
+                    split_outputs.len(),
+                    split_outputs
+                        .iter()
+                        .map(|label| format!("[{label}]"))
+                        .collect::<String>()
+                ));
+                graph.push_str(&format!(
+                    ";[{base_alpha_input}]alphaextract,format=gray[{base_alpha}]"
+                ));
+                let mut gradient_sources = gradient_sources.into_iter();
+                let mut mask_labels = Vec::with_capacity(layers.len());
+                for (layer_index, layer) in layers.iter().enumerate() {
+                    let mask_label = format!("{id}_layer_{layer_index}");
+                    match &layer.coverage {
+                        QiCutRenderCustomMaskLayerCoverage::Image(path) => {
+                            graph.push_str(&format!(
+                                ";movie=filename='{}':loop=2147483647,setpts=PTS-STARTPTS,fps={frame_rate},format=gray[{mask_label}]",
+                                qicut_escape_filter_option(&path.to_string_lossy())
+                            ));
+                        }
+                        QiCutRenderCustomMaskLayerCoverage::Gradient(coverage) => {
+                            let gradient_source = gradient_sources.next().ok_or_else(|| {
+                                QiCutRenderError::Media(
+                                    "custom CSS mask gradient input was not prepared".to_owned(),
+                                )
+                            })?;
+                            let coverage = qicut_escape_filter_option(coverage);
+                            graph.push_str(&format!(
+                                ";[{gradient_source}]format=gray,geq=lum_expr='255*({coverage})'[{mask_label}]"
+                            ));
+                        }
+                    }
+                    mask_labels.push(mask_label);
+                }
+                let mut destination = mask_labels.last().cloned().ok_or_else(|| {
+                    QiCutRenderError::Media("custom CSS mask has no compositing layers".to_owned())
+                })?;
+                for layer_index in (0..layers.len().saturating_sub(1)).rev() {
+                    let source_layer = &mask_labels[layer_index];
+                    let next = format!("{id}_composite_{layer_index}");
+                    let expression = match layers[layer_index].composite {
+                        QiCutMaskComposite::Add => "A+B*(1-A/255)",
+                        QiCutMaskComposite::Intersect => "A*B/255",
+                        QiCutMaskComposite::Subtract => "A*(1-B/255)",
+                        QiCutMaskComposite::Exclude => "A*(1-B/255)+B*(1-A/255)",
+                    };
+                    graph.push_str(&format!(
+                        ";[{source_layer}][{destination}]blend=all_expr='{expression}'[{next}]"
+                    ));
+                    destination = next;
+                }
+                graph.push_str(&format!(
+                    ";[{base_alpha}][{destination}]blend=all_mode=multiply:all_opacity=1,format=gray[{combined_alpha}];[{source}][{combined_alpha}]alphamerge,format=rgba[{output}]"
                 ));
                 active_label = Some(output);
             }
@@ -12959,7 +13110,7 @@ fn qicut_visual_filter_graph(
         graph.push_str(&format!("[{output_label}]"));
     }
     graph.push(';');
-    graph
+    Ok(graph)
 }
 
 fn qicut_runtime_gblur_filter(
