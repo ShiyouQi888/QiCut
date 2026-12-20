@@ -14551,7 +14551,7 @@ fn qicut_parse_css_declarations(text: &str) -> Vec<(String, String)> {
             };
             let raw_value = value.trim();
             let decoded_value =
-                qicut_openfilm_stylesheets::qicut_decode_css_value_identifiers(raw_value)
+                qicut_openfilm_stylesheets::qicut_decode_css_value_escapes(raw_value)
                     .unwrap_or_else(|_| raw_value.to_owned());
             (property, decoded_value)
         })

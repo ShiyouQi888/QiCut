@@ -506,13 +506,15 @@ pub(super) fn qicut_decode_css_escapes(value: &str) -> Result<String, String> {
     Ok(output)
 }
 
-pub(super) fn qicut_decode_css_value_identifiers(value: &str) -> Result<String, String> {
+pub(super) fn qicut_decode_css_value_escapes(value: &str) -> Result<String, String> {
     if !value.contains('\\') {
         return Ok(value.to_owned());
     }
 
     let mut output = String::with_capacity(value.len());
     let mut quote = None;
+    let mut function_stack = Vec::new();
+    let mut url_function_depth = 0_usize;
     let mut cursor = 0;
     while cursor < value.len() {
         let character = value[cursor..]
@@ -540,22 +542,31 @@ pub(super) fn qicut_decode_css_value_identifiers(value: &str) -> Result<String, 
                 output.push(character);
                 cursor += character.len_utf8();
             }
+            '(' => {
+                let is_url_function = qicut_css_value_function_prefix_is_url(&output);
+                function_stack.push(is_url_function);
+                if is_url_function {
+                    url_function_depth += 1;
+                }
+                output.push(character);
+                cursor += character.len_utf8();
+            }
+            ')' => {
+                if function_stack.pop().unwrap_or(false) {
+                    url_function_depth = url_function_depth.saturating_sub(1);
+                }
+                output.push(character);
+                cursor += character.len_utf8();
+            }
             '\\' => {
                 let end = qicut_css_escape_end(value, cursor)?;
-                let decoded = qicut_decode_css_escapes(&value[cursor..end])?;
-                let mut decoded_characters = decoded.chars();
-                let decoded_character = decoded_characters
-                    .next()
-                    .ok_or_else(|| "a CSS escape decoded to an empty value".to_owned())?;
-                if decoded_characters.next().is_some()
-                    || !qicut_css_value_identifier_character(decoded_character)
-                {
-                    return Err(
-                        "escaped CSS punctuation or whitespace in a declaration value is unsupported"
-                            .to_owned(),
-                    );
+                if url_function_depth > 0 {
+                    // The local URL parser resolves escaped URL-path punctuation after it has
+                    // separated the function's path from surrounding CSS tokens.
+                    output.push_str(&value[cursor..end]);
+                } else {
+                    output.push_str(&qicut_decode_css_escapes(&value[cursor..end])?);
                 }
-                output.push(decoded_character);
                 cursor = end;
             }
             _ => {
@@ -565,6 +576,22 @@ pub(super) fn qicut_decode_css_value_identifiers(value: &str) -> Result<String, 
         }
     }
     Ok(output)
+}
+
+fn qicut_css_value_function_prefix_is_url(value: &str) -> bool {
+    let value = value.trim_end();
+    let Some(start) = value.len().checked_sub(3) else {
+        return false;
+    };
+    let (Some(prefix), Some(suffix)) = (value.get(..start), value.get(start..)) else {
+        return false;
+    };
+    if !suffix.eq_ignore_ascii_case("url") {
+        return false;
+    }
+    prefix.chars().next_back().is_none_or(|character| {
+        !character.is_ascii_alphanumeric() && !matches!(character, '-' | '_')
+    })
 }
 
 fn qicut_css_escape_end(value: &str, escape_start: usize) -> Result<usize, String> {
@@ -599,12 +626,6 @@ fn qicut_css_escape_end(value: &str, escape_start: usize) -> Result<usize, Strin
         cursor += escaped.len_utf8();
     }
     Ok(cursor)
-}
-
-fn qicut_css_value_identifier_character(character: char) -> bool {
-    character.is_ascii_alphanumeric()
-        || matches!(character, '-' | '_')
-        || (!character.is_ascii() && !character.is_whitespace())
 }
 
 pub(super) fn qicut_css_at_rule_at(css: &str, start: usize, name: &str) -> bool {
