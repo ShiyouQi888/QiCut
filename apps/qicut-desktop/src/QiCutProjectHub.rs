@@ -9,7 +9,7 @@ const QICUT_PROJECT_HUB_HEADER_HEIGHT: i32 = 46;
 const QICUT_PROJECT_HUB_ACTION_TOP: i32 = 256;
 const QICUT_PROJECT_HUB_ACTION_WIDTH: i32 = 184;
 const QICUT_PROJECT_HUB_ACTION_GAP: i32 = 20;
-const QICUT_PROJECT_HUB_RECENT_TOP: i32 = 404;
+pub(super) const QICUT_PROJECT_HUB_RECENT_TOP: i32 = 404;
 const QICUT_PROJECT_HUB_CARD_HEIGHT: i32 = 76;
 const QICUT_PROJECT_HUB_CARD_GAP: i32 = 12;
 
@@ -58,16 +58,40 @@ pub(super) fn qicut_project_hub_action_bounds(width: i32, create: bool) -> RECT 
 }
 
 pub(super) fn qicut_project_hub_recent_count(width: i32, height: i32, available: usize) -> usize {
-    let columns = if width >= 820 { 2 } else { 1 };
+    let columns = qicut_project_hub_recent_columns(width);
     let row_height = QICUT_PROJECT_HUB_CARD_HEIGHT + QICUT_PROJECT_HUB_CARD_GAP;
     let available_height = (height - QICUT_PROJECT_HUB_RECENT_TOP - 42).max(0);
     let rows = (available_height / row_height).max(0) as usize;
     available.min(rows.saturating_mul(columns))
 }
 
+pub(super) fn qicut_project_hub_recent_columns(width: i32) -> usize {
+    if width >= 820 { 2 } else { 1 }
+}
+
+pub(super) fn qicut_project_hub_recent_scroll_rows(
+    width: i32,
+    height: i32,
+    available: usize,
+    current: usize,
+    delta: isize,
+) -> usize {
+    let columns = qicut_project_hub_recent_columns(width);
+    let visible_count = qicut_project_hub_recent_count(width, height, available);
+    let visible_rows = visible_count.div_ceil(columns);
+    let total_rows = available.div_ceil(columns);
+    let maximum = total_rows.saturating_sub(visible_rows);
+    let requested = if delta < 0 {
+        current.saturating_sub(delta.unsigned_abs())
+    } else {
+        current.saturating_add(delta as usize)
+    };
+    requested.min(maximum)
+}
+
 pub(super) fn qicut_project_hub_recent_bounds(width: i32, index: usize) -> RECT {
     let (content_left, content_right) = qicut_project_hub_content_horizontal_bounds(width);
-    let columns = if width >= 820 { 2 } else { 1 };
+    let columns = qicut_project_hub_recent_columns(width);
     let gap = QICUT_PROJECT_HUB_CARD_GAP;
     let card_width =
         ((content_right - content_left - gap * (columns as i32 - 1)) / columns as i32).max(1);

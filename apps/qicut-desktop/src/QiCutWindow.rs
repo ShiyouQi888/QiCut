@@ -1914,6 +1914,10 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                if qicut_handle_project_hub_wheel(hwnd, message, wparam, lparam) {
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_handle_canvas_wheel(hwnd, message, wparam, lparam) {
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
@@ -6964,8 +6968,8 @@ unsafe fn qicut_handle_project_hub_click(hwnd: HWND, point: LPARAM) -> bool {
     unsafe { GetClientRect(hwnd, &mut client) };
     let x = point as i16 as i32;
     let y = (point >> 16) as i16 as i32;
-    let (has_project, recent_projects) = qicut_editor::qicut_lock_state().map_or_else(
-        || (true, Vec::new()),
+    let (has_project, recent_projects, scroll_rows) = qicut_editor::qicut_lock_state().map_or_else(
+        || (true, Vec::new(), 0),
         |state| {
             (
                 state.project.is_some(),
@@ -6974,6 +6978,7 @@ unsafe fn qicut_handle_project_hub_click(hwnd: HWND, point: LPARAM) -> bool {
                     .iter()
                     .map(|project| project.manifest_path.clone())
                     .collect::<Vec<_>>(),
+                state.hub_recent_scroll_rows,
             )
         },
     );
@@ -6981,18 +6986,82 @@ unsafe fn qicut_handle_project_hub_click(hwnd: HWND, point: LPARAM) -> bool {
         return false;
     }
 
+    let scroll_rows = qicut_project_hub::qicut_project_hub_recent_scroll_rows(
+        client.right,
+        client.bottom,
+        recent_projects.len(),
+        scroll_rows,
+        0,
+    );
     let index = qicut_project_hub::qicut_project_hub_recent_index_at(
         client.right,
         client.bottom,
         recent_projects.len(),
         x,
         y,
-    );
+    )
+    .map(|visible_index| {
+        scroll_rows * qicut_project_hub::qicut_project_hub_recent_columns(client.right)
+            + visible_index
+    });
     if let Some(path) = index.and_then(|index| recent_projects.get(index)).cloned() {
         if let Err(error) = qicut_editor::qicut_open_project(path) {
             qicut_set_status(format!("Could not open recent project: {error}"));
         }
         unsafe { InvalidateRect(hwnd, null(), 0) };
+    }
+    true
+}
+
+unsafe fn qicut_handle_project_hub_wheel(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> bool {
+    if message != WM_MOUSEWHEEL {
+        return false;
+    }
+    let Some((available, current_rows)) = qicut_editor::qicut_lock_state().and_then(|state| {
+        state.project.is_none().then_some((
+            state.hub_recent_projects.len(),
+            state.hub_recent_scroll_rows,
+        ))
+    }) else {
+        return false;
+    };
+    if available == 0 {
+        return false;
+    }
+    let mut point = POINT {
+        x: (lparam as i16) as i32,
+        y: ((lparam >> 16) as i16) as i32,
+    };
+    if unsafe { ScreenToClient(hwnd, &mut point) } == 0 {
+        return false;
+    }
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    if point.x < 0
+        || point.x >= client.right
+        || point.y < qicut_project_hub::QICUT_PROJECT_HUB_RECENT_TOP - 30
+    {
+        return false;
+    }
+    let delta = ((wparam >> 16) as i16) as i32;
+    let steps = qicut_editor::qicut_project_hub_wheel_steps(delta);
+    if steps == 0 {
+        return true;
+    }
+    let rows = qicut_project_hub::qicut_project_hub_recent_scroll_rows(
+        client.right,
+        client.bottom,
+        available,
+        current_rows,
+        -(steps as isize),
+    );
+    if let Some(mut state) = qicut_editor::qicut_lock_state() {
+        state.hub_recent_scroll_rows = rows;
     }
     true
 }

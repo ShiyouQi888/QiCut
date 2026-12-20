@@ -931,6 +931,8 @@ pub(super) struct QiCutDesktopState {
     pub(super) project: Option<QiCutProject>,
     pub(super) manifest_path: Option<PathBuf>,
     pub(super) hub_recent_projects: Vec<QiCutRecentProject>,
+    pub(super) hub_recent_scroll_rows: usize,
+    pub(super) hub_wheel_remainder: i32,
     pub(super) selected_sequence_id: Option<String>,
     pub(super) selected_track_id: Option<String>,
     pub(super) selected_clip_id: Option<String>,
@@ -4217,6 +4219,16 @@ pub(super) fn qicut_media_wheel_steps(delta: i32) -> i32 {
     let accumulated_delta = state.media_wheel_remainder.saturating_add(delta);
     let steps = accumulated_delta / 120;
     state.media_wheel_remainder = accumulated_delta % 120;
+    steps
+}
+
+pub(super) fn qicut_project_hub_wheel_steps(delta: i32) -> i32 {
+    let Some(mut state) = qicut_lock_state() else {
+        return delta / 120;
+    };
+    let accumulated_delta = state.hub_wheel_remainder.saturating_add(delta);
+    let steps = accumulated_delta / 120;
+    state.hub_wheel_remainder = accumulated_delta % 120;
     steps
 }
 

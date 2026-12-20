@@ -543,6 +543,14 @@ unsafe fn qicut_draw_project_hub(
             height,
             state.hub_recent_projects.len(),
         );
+        let columns = super::qicut_project_hub::qicut_project_hub_recent_columns(width);
+        let first_project_index = super::qicut_project_hub::qicut_project_hub_recent_scroll_rows(
+            width,
+            height,
+            state.hub_recent_projects.len(),
+            state.hub_recent_scroll_rows,
+            0,
+        ) * columns;
         if visible_count == 0 {
             let empty = RECT {
                 left: content.left,
@@ -570,6 +578,7 @@ unsafe fn qicut_draw_project_hub(
         for (index, project) in state
             .hub_recent_projects
             .iter()
+            .skip(first_project_index)
             .take(visible_count)
             .enumerate()
         {
@@ -591,6 +600,15 @@ unsafe fn qicut_draw_project_hub(
                     0x005B_646F,
                 );
             }
+        }
+        if state.hub_recent_projects.len() > visible_count {
+            qicut_draw_text(
+                hdc,
+                content.right - 142,
+                height.saturating_sub(26),
+                "Scroll to browse",
+                QICUT_TEXT_MUTED,
+            );
         }
         if state.busy {
             qicut_draw_text(

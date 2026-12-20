@@ -14,7 +14,9 @@ param(
  [ValidateRange(-1,32767)][int]$ClickClientY = -1,
  [ValidatePattern('^\d+,\d+$')][string[]]$AdditionalClickClientPoints = @(),
  [ValidateRange(0,5000)][int]$ClickDelayMilliseconds = 180,
- [ValidateRange(0,20)][int]$InspectorWheelSteps = 0
+ [ValidateRange(0,20)][int]$InspectorWheelSteps = 0,
+ [ValidateRange(-1,32767)][int]$WheelClientX = -1,
+ [ValidateRange(-1,32767)][int]$WheelClientY = -1
 )
 $ErrorActionPreference = 'Stop'
 if (-not [string]::IsNullOrWhiteSpace($Project)) {
@@ -83,7 +85,9 @@ try {
   & $sendClientClick $PreClickClientX $PreClickClientY
  }
  if ($InspectorWheelSteps -gt 0) {
-  $screenPoint = (200 -shl 16) -bor ($Width - 30)
+  $wheelX = if ($WheelClientX -ge 0) { $WheelClientX } else { $Width - 30 }
+  $wheelY = if ($WheelClientY -ge 0) { $WheelClientY } else { 200 }
+  $screenPoint = ($wheelY -shl 16) -bor $wheelX
   $wheel = [IntPtr]((-120 * $InspectorWheelSteps) -shl 16)
   [void][QiCutCapture]::SendMessage($window,0x020A,$wheel,[IntPtr]$screenPoint)
  }
