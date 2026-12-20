@@ -662,6 +662,8 @@ impl QiCutOpenFilmImporter {
                 (scan.width.unwrap_or(1920), scan.height.unwrap_or(1080)),
                 &scan.stylesheet_sources,
             );
+        let url_base_directories =
+            qicut_static_page_url_base_directories(root, &stylesheet_documents);
         scan.diagnostics
             .extend(
                 stylesheet_diagnostics
@@ -1010,6 +1012,27 @@ impl QiCutOpenFilmImporter {
                         None,
                         None,
                     );
+                let mut mask_asset_context = QiCutStaticPageImageAssetContext {
+                    root,
+                    page_dir: root,
+                    url_base_directories: &url_base_directories,
+                    inline_url_base_directory: qicut_static_page_inline_mask_image_declared(
+                        &element,
+                    )
+                    .then_some(root),
+                    media_probe: &self.media_probe,
+                    assets: &mut assets,
+                    asset_indices: &mut asset_indices,
+                    media_infos: &mut media_infos,
+                };
+                qicut_openfilm_import_static_clip_mask_image(
+                    &element,
+                    &mut visual,
+                    &mut mask_asset_context,
+                    &mut used_ids,
+                    &mut scan.diagnostics,
+                )
+                .await;
                 let visual_dimensions = qicut_openfilm_visual_dimensions(
                     &visual,
                     sequence_width,
@@ -1053,7 +1076,11 @@ impl QiCutOpenFilmImporter {
                 if animation_result.orthographic_rotation {
                     visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
                 }
-                let animations = animation_result.tracks;
+                let animations = qicut_openfilm_filter_animated_url_mask_tracks(
+                    animation_result.tracks,
+                    &element,
+                    &mut scan.diagnostics,
+                );
                 let source_clip_id = element.attrs.get("id").map(String::as_str).unwrap_or("");
                 let clip_id = qicut_unique_id(
                     "clip",
@@ -1214,10 +1241,11 @@ impl QiCutOpenFilmImporter {
                 media_infos.insert(asset_key.clone(), media);
                 index
             };
-            let asset = &assets[asset_index];
+            let asset_id = assets[asset_index].id.clone();
             let info = media_infos
                 .get(&asset_key)
-                .expect("media info is stored with each new asset");
+                .expect("media info is stored with each new asset")
+                .clone();
             let (source_in_us, source_out_us) = match qicut_parse_media_range(
                 source,
                 info.duration_us
@@ -1312,6 +1340,25 @@ impl QiCutOpenFilmImporter {
                         info.video_streams.first().and_then(|stream| stream.height),
                     )
                 };
+            let mut mask_asset_context = QiCutStaticPageImageAssetContext {
+                root,
+                page_dir: root,
+                url_base_directories: &url_base_directories,
+                inline_url_base_directory: qicut_static_page_inline_mask_image_declared(&element)
+                    .then_some(root),
+                media_probe: &self.media_probe,
+                assets: &mut assets,
+                asset_indices: &mut asset_indices,
+                media_infos: &mut media_infos,
+            };
+            qicut_openfilm_import_static_clip_mask_image(
+                &element,
+                &mut visual,
+                &mut mask_asset_context,
+                &mut used_ids,
+                &mut scan.diagnostics,
+            )
+            .await;
             let clip_duration_us = u64::try_from(
                 (u128::from(source_out_us - source_in_us) * u128::from(playback_rate.denominator))
                     .div_ceil(u128::from(playback_rate.numerator)),
@@ -1387,7 +1434,11 @@ impl QiCutOpenFilmImporter {
             if animation_result.orthographic_rotation {
                 visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
             }
-            let mut animations = animation_result.tracks;
+            let mut animations = qicut_openfilm_filter_animated_url_mask_tracks(
+                animation_result.tracks,
+                &element,
+                &mut scan.diagnostics,
+            );
             if animations.iter().any(|track| {
                 matches!(
                     track.property,
@@ -1455,9 +1506,7 @@ impl QiCutOpenFilmImporter {
             let clip = QiCutClip {
                 id: clip_id,
                 link_group_id: qicut_openfilm_link_group_id(&element, &mut scan.diagnostics),
-                source: QiCutClipSource::Asset {
-                    asset_id: asset.id.clone(),
-                },
+                source: QiCutClipSource::Asset { asset_id },
                 start_us,
                 source_in_us,
                 source_out_us,
@@ -17242,6 +17291,86 @@ fn qicut_static_page_mask_image_sources(declarations: &[(String, String)]) -> Op
     qicut_css_split_top_level(image, ',')
         .into_iter()
         .map(|image| qicut_parse_static_css_url(image.trim()).ok().flatten())
+        .collect()
+}
+
+async fn qicut_openfilm_import_static_clip_mask_image(
+    element: &QiCutOpenFilmElement,
+    visual: &mut QiCutClipVisual,
+    asset_context: &mut QiCutStaticPageImageAssetContext<'_>,
+    used_ids: &mut BTreeSet<String>,
+    diagnostics: &mut Vec<QiCutDiagnostic>,
+) {
+    let Some(mask) = visual.custom_mask_css.as_mut() else {
+        return;
+    };
+    if !mask.image_asset_ids.is_empty() {
+        return;
+    }
+    let image_source = match qicut_openfilm_static_mask_url_source(&mask.image) {
+        Ok(Some(image_source)) => image_source,
+        Ok(None) => return,
+        Err(message) => {
+            qicut_css_warning(diagnostics, element, "mask-image", &message);
+            return;
+        }
+    };
+    match qicut_static_page_image_asset_id(asset_context, &image_source, used_ids).await {
+        Ok(asset_id) => mask.image_asset_ids.push(asset_id),
+        Err(message) => qicut_css_warning(diagnostics, element, "mask-image", &message),
+    }
+}
+
+fn qicut_openfilm_static_mask_url_source(image: &str) -> Result<Option<String>, String> {
+    if !image.to_ascii_lowercase().contains("url(") {
+        return Ok(None);
+    }
+    let layers = qicut_css_split_top_level(image, ',');
+    if layers.len() != 1 {
+        return Err(
+            "timeline clip CSS masks support one local url() image layer; multiple and mixed URL layers remain unsupported"
+                .to_owned(),
+        );
+    }
+    qicut_parse_static_css_url(layers[0].trim())?.map_or_else(
+        || {
+            Err(
+                "timeline clip CSS masks need a single url() image layer without gradients"
+                    .to_owned(),
+            )
+        },
+        |source| Ok(Some(source)),
+    )
+}
+
+fn qicut_openfilm_filter_animated_url_mask_tracks(
+    animations: Vec<QiCutAnimationTrack>,
+    element: &QiCutOpenFilmElement,
+    diagnostics: &mut Vec<QiCutDiagnostic>,
+) -> Vec<QiCutAnimationTrack> {
+    animations
+        .into_iter()
+        .filter_map(|track| {
+            let has_url_mask = track.property == QiCutAnimatedProperty::CustomMaskCss
+                && track.keyframes.iter().any(|keyframe| {
+                    matches!(
+                        &keyframe.value,
+                        QiCutValue::CustomMaskCss {
+                            value: Some(mask)
+                        } if mask.image.to_ascii_lowercase().contains("url(")
+                    )
+                });
+            if has_url_mask {
+                qicut_css_animation_warning(
+                    element,
+                    diagnostics,
+                    "animated URL-backed CSS mask images need per-keyframe asset registration and were not imported; only static local URL masks are supported",
+                );
+                None
+            } else {
+                Some(track)
+            }
+        })
         .collect()
 }
 
