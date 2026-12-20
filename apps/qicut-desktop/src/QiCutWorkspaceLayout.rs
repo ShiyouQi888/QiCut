@@ -191,9 +191,9 @@ pub(super) fn qicut_transform_field_value_bounds(field: RECT) -> RECT {
 pub(super) fn qicut_program_frame(left: i32, right: i32, top: i32, bottom: i32) -> RECT {
     RECT {
         left: left + 56,
-        top: top + 72,
+        top: top + 64,
         right: (right - 56).max(left + 40),
-        bottom: (bottom - 80).max(top + 100),
+        bottom: (bottom - 96).max(top + 100),
     }
 }
 

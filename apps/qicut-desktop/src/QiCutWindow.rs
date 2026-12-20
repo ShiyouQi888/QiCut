@@ -7449,7 +7449,7 @@ unsafe fn qicut_layout_preview_controls(hwnd: HWND) {
     let controls_y = if preview_fullscreen {
         client.bottom - 60
     } else {
-        timeline_top - 39
+        timeline_top - 52
     };
     let controls_right = if preview_fullscreen {
         client.right

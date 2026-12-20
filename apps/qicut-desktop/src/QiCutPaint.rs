@@ -2827,11 +2827,65 @@ unsafe fn qicut_draw_preview_panel(
     bottom: i32,
 ) {
     unsafe {
+        let header_band = RECT {
+            left,
+            top,
+            right,
+            bottom: (top + 42).min(bottom),
+        };
+        qicut_fill_round_rect(hdc, header_band, QICUT_PANEL_ALT, 12);
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: left + 1,
+                top: top + 22,
+                right: right - 1,
+                bottom: header_band.bottom,
+            },
+            QICUT_PANEL_ALT,
+        );
+        let controls_band = RECT {
+            left,
+            top: (bottom - 64).max(top),
+            right,
+            bottom,
+        };
+        qicut_fill_round_rect(hdc, controls_band, QICUT_PANEL_ALT, 12);
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: left + 1,
+                top: controls_band.top,
+                right: right - 1,
+                bottom: (bottom - 22).max(controls_band.top),
+            },
+            QICUT_PANEL_ALT,
+        );
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: left + 1,
+                top: header_band.bottom,
+                right: right - 1,
+                bottom: header_band.bottom + 1,
+            },
+            QICUT_BORDER,
+        );
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: left + 1,
+                top: controls_band.top,
+                right: right - 1,
+                bottom: controls_band.top + 1,
+            },
+            QICUT_BORDER,
+        );
         let sequence = qicut_selected_sequence(state);
         qicut_draw_text(
             hdc,
             left + 18,
-            top + 20,
+            top + 14,
             sequence
                 .map_or_else(
                     || "Program · Preview".to_owned(),
@@ -2890,7 +2944,7 @@ unsafe fn qicut_draw_preview_panel(
             qicut_draw_text(
                 hdc,
                 right - 155,
-                top + 20,
+                top + 14,
                 &format!(
                     "{}×{} · {:.2} fps",
                     sequence.width,
@@ -2913,7 +2967,7 @@ unsafe fn qicut_draw_preview_panel(
                 .map(|s| (s.frame_rate.numerator, s.frame_rate.denominator))
                 .unwrap_or((24, 1)),
         );
-        qicut_draw_text(hdc, left + 18, bottom - 34, &timecode, QICUT_ACCENT);
+        qicut_draw_text(hdc, left + 18, bottom - 42, &timecode, QICUT_ACCENT);
         if let Some(sequence) = sequence.filter(|_| right - left >= 380) {
             let duration = super::qicut_timeline::qicut_sequence_duration_us(sequence);
             let total = super::qicut_workspace_layout::qicut_timecode(
@@ -2926,7 +2980,7 @@ unsafe fn qicut_draw_preview_panel(
             qicut_draw_text(
                 hdc,
                 left + 112,
-                bottom - 34,
+                bottom - 42,
                 &format!("/ {total}"),
                 QICUT_TEXT_MUTED,
             );
@@ -3067,6 +3121,15 @@ unsafe fn qicut_draw_preview_panel(
         if let Some(bounds) = scope_bounds {
             super::qicut_color_scopes_view::qicut_draw_color_scope_sidecar(hdc, state, bounds);
         }
+        qicut_draw_panel_border(
+            hdc,
+            RECT {
+                left,
+                top,
+                right,
+                bottom,
+            },
+        );
     }
 }
 
