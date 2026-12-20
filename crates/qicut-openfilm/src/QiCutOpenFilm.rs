@@ -9982,8 +9982,10 @@ fn qicut_parse_css_visual_animations(
         if !qicut_is_css_filter_animation(track.property) {
             return true;
         }
-        let referenced = filter_value
-            .is_some_and(|filter| qicut_css_filter_references_property(filter, track.property));
+        let referenced = filter_value.is_none_or(|filter| {
+            filter.trim().eq_ignore_ascii_case("none")
+                || qicut_css_filter_references_property(filter, track.property)
+        });
         if !referenced {
             qicut_css_animation_warning(
                 element,
@@ -10567,8 +10569,23 @@ fn qicut_parse_css_visual_animation_from_declarations(
             qicut_css_animation_active_duration_us(duration_us, iteration_count),
         )
     };
+    let (iteration_count, active_duration_us) =
+        if !paused && phase_offset_us == 0 && !iteration_count_infinite && iteration_count > 0.0 {
+            let available_duration_us = context.clip_duration_us.saturating_sub(delay_us);
+            let clip_iteration_count = available_duration_us as f64 / duration_us as f64;
+            if iteration_count > clip_iteration_count {
+                (clip_iteration_count, Some(available_duration_us))
+            } else {
+                (iteration_count, active_duration_us)
+            }
+        } else {
+            (iteration_count, active_duration_us)
+        };
     let animation_end_us = active_duration_us.and_then(|active| delay_us.checked_add(active));
-    if !paused && animation_end_us.is_none_or(|end| end > context.clip_duration_us) {
+    if !paused
+        && iteration_count > 0.0
+        && animation_end_us.is_none_or(|end| end > context.clip_duration_us)
+    {
         unsupported.get_or_insert_with(|| {
             "animation active time is below QiCut's one-microsecond precision or delay plus iterations exceeds the media clip duration".to_owned()
         });
@@ -11214,7 +11231,10 @@ fn qicut_parse_css_visual_animation_from_declarations(
             qicut_css_animation_warning(
                 element,
                 diagnostics,
-                "CSS animation keyframes collapse or exceed the clip's native time range",
+                &format!(
+                    "CSS {:?} animation keyframes collapse or exceed the clip's native time range",
+                    css_track.property
+                ),
             );
             continue;
         };
@@ -11769,7 +11789,7 @@ fn qicut_expand_css_zero_iteration_keyframes(
                 None,
                 clip_duration_us,
             )?;
-            if fill_mode == "backwards" {
+            if fill_mode == "backwards" && delay_us <= clip_duration_us {
                 qicut_push_css_animation_keyframe(
                     &mut expanded,
                     delay_us,
@@ -11789,14 +11809,16 @@ fn qicut_expand_css_zero_iteration_keyframes(
                 None,
                 clip_duration_us,
             )?;
-            qicut_push_css_animation_keyframe(
-                &mut expanded,
-                delay_us,
-                start_frame.value.clone(),
-                QiCutEasing::Hold,
-                None,
-                clip_duration_us,
-            )?;
+            if delay_us <= clip_duration_us {
+                qicut_push_css_animation_keyframe(
+                    &mut expanded,
+                    delay_us,
+                    start_frame.value.clone(),
+                    QiCutEasing::Hold,
+                    None,
+                    clip_duration_us,
+                )?;
+            }
         }
         "forwards" => {
             qicut_push_css_animation_keyframe(
@@ -11936,6 +11958,9 @@ fn qicut_expand_css_partial_animation_iteration(
                 next.timing.bezier,
                 clip_duration_us,
             )?;
+            if iteration_progress == next.progress {
+                return Some(());
+            }
             continue;
         }
 
