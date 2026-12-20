@@ -193,7 +193,7 @@ const QICUT_OPENFILM_MAX_CSS_KEYFRAME_VARIABLE_SCOPES: usize = 64;
 const QICUT_OPENFILM_MAX_SELECTOR_MATCH_STEPS: usize = 16_000_000;
 const QICUT_OPENFILM_MAX_OVERRIDES_BYTES: usize = 1024 * 1024;
 const QICUT_OPENFILM_MAX_PAGE_LAYERS: usize = 4_096;
-const QICUT_OPENFILM_MAX_BACKGROUND_GRADIENT_LAYERS: usize = 16;
+const QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS: usize = 16;
 const QICUT_OPENFILM_MAX_PAGE_NODES: usize = 10_000;
 const QICUT_OPENFILM_MAX_SCRIPT_METADATA_BYTES: usize = 1024 * 1024;
 const QICUT_OPENFILM_MAX_ANIMATION_ITERATIONS: usize = 256;
@@ -2010,8 +2010,8 @@ impl QiCutOpenFilmImporter {
                 .next()
                 .is_some();
             let has_background = qicut_page_has_background(declarations, has_text);
-            let background_image_source = qicut_static_page_background_image_source(declarations);
-            let background_style_declarations = background_image_source.as_ref().map_or_else(
+            let background_image_sources = qicut_static_page_background_image_sources(declarations);
+            let background_style_declarations = background_image_sources.as_ref().map_or_else(
                 || declarations.clone(),
                 |_| {
                     declarations
@@ -2377,87 +2377,119 @@ impl QiCutOpenFilmImporter {
                     .collect();
                 pending_page_borders.push((node_index, border, layer_visual.clone(), animations));
             }
-            if let Some(image_source) = background_image_source.as_deref() {
-                match qicut_static_page_background_image_visual(declarations, &layer_visual) {
-                    Ok(background_visual) => {
-                        let mut asset_context = QiCutStaticPageImageAssetContext {
-                            root,
-                            page_dir,
-                            url_base_directories: &url_base_directories,
-                            inline_url_base_directory:
-                                qicut_static_page_inline_background_image_declared(element)
-                                    .then_some(page_dir),
-                            media_probe: &self.media_probe,
-                            assets,
-                            asset_indices,
-                            media_infos,
-                        };
-                        match qicut_static_page_image_asset_id(
-                            &mut asset_context,
-                            image_source,
-                            used_ids,
-                        )
-                        .await
-                        {
-                            Ok(asset_id) => {
-                                let has_geometry_animation = layer_animations.iter().any(|track| {
-                                    matches!(
-                                        track.property,
-                                        QiCutAnimatedProperty::BackgroundGradientPosition
-                                            | QiCutAnimatedProperty::BackgroundGradientSize
-                                    )
-                                });
-                                if has_geometry_animation {
-                                    qicut_css_warning(
-                                        &mut page.diagnostics,
-                                        element,
-                                        "background-image",
-                                        "animated background size/position is not converted for raster URL images",
-                                    );
-                                }
-                                let image_animations = layer_animations
-                                    .iter()
-                                    .filter(|track| {
-                                        !matches!(
-                                            track.property,
-                                            QiCutAnimatedProperty::Text
-                                                | QiCutAnimatedProperty::StrokeTrimPercent
-                                                | QiCutAnimatedProperty::BackgroundGradientPosition
-                                                | QiCutAnimatedProperty::BackgroundGradientSize
-                                        )
-                                    })
-                                    .cloned()
-                                    .collect();
-                                layers.push(QiCutLayer {
-                                    id: qicut_unique_id(
-                                        "layer",
-                                        &format!("page_{node_index}_background_image"),
-                                        used_ids,
-                                    ),
-                                    name: element.attrs.get("id").cloned().unwrap_or_else(|| {
-                                        format!("{} background image", element.tag)
-                                    }),
-                                    content: QiCutLayerContent::Asset { asset_id },
-                                    visual: background_visual,
-                                    animations: image_animations,
-                                    text_animation: None,
-                                });
-                                layer_node_indexes.push((node_index, 1_u8));
-                            }
-                            Err(message) => qicut_css_warning(
-                                &mut page.diagnostics,
-                                element,
-                                "background-image",
-                                &message,
-                            ),
-                        }
-                    }
-                    Err(message) => qicut_css_warning(
+            if let Some(image_sources) = background_image_sources.as_deref() {
+                if image_sources.len() > QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS {
+                    qicut_css_warning(
                         &mut page.diagnostics,
                         element,
                         "background-image",
-                        &message,
-                    ),
+                        &format!(
+                            "local CSS background images are limited to {QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS} layers"
+                        ),
+                    );
+                }
+                let mut asset_context = QiCutStaticPageImageAssetContext {
+                    root,
+                    page_dir,
+                    url_base_directories: &url_base_directories,
+                    inline_url_base_directory: qicut_static_page_inline_background_image_declared(
+                        element,
+                    )
+                    .then_some(page_dir),
+                    media_probe: &self.media_probe,
+                    assets,
+                    asset_indices,
+                    media_infos,
+                };
+                let image_animations = layer_animations
+                    .iter()
+                    .filter(|track| {
+                        !matches!(
+                            track.property,
+                            QiCutAnimatedProperty::Text
+                                | QiCutAnimatedProperty::StrokeTrimPercent
+                                | QiCutAnimatedProperty::BackgroundGradientPosition
+                                | QiCutAnimatedProperty::BackgroundGradientSize
+                        )
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if layer_animations.iter().any(|track| {
+                    matches!(
+                        track.property,
+                        QiCutAnimatedProperty::BackgroundGradientPosition
+                            | QiCutAnimatedProperty::BackgroundGradientSize
+                    )
+                }) {
+                    qicut_css_warning(
+                        &mut page.diagnostics,
+                        element,
+                        "background-image",
+                        "animated background size/position is not converted for raster URL images",
+                    );
+                }
+                for (image_index, image_source) in image_sources
+                    .iter()
+                    .take(QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS)
+                    .enumerate()
+                    .rev()
+                {
+                    let layer_declarations =
+                        qicut_page_background_layer_declarations(declarations, image_index);
+                    let background_visual = match qicut_static_page_background_image_visual(
+                        &layer_declarations,
+                        &layer_visual,
+                    ) {
+                        Ok(visual) => visual,
+                        Err(message) => {
+                            qicut_css_warning(
+                                &mut page.diagnostics,
+                                element,
+                                "background-image",
+                                &format!("background layer {}: {message}", image_index + 1),
+                            );
+                            continue;
+                        }
+                    };
+                    match qicut_static_page_image_asset_id(
+                        &mut asset_context,
+                        image_source,
+                        used_ids,
+                    )
+                    .await
+                    {
+                        Ok(asset_id) => {
+                            let id = qicut_unique_id(
+                                "layer",
+                                &format!("page_{node_index}_background_image_{image_index}"),
+                                used_ids,
+                            );
+                            let layer_name = element
+                                .attrs
+                                .get("id")
+                                .cloned()
+                                .unwrap_or_else(|| format!("{} background image", element.tag));
+                            layers.push(QiCutLayer {
+                                id,
+                                name: if image_sources.len() == 1 {
+                                    layer_name
+                                } else {
+                                    format!("{layer_name} {}", image_index + 1)
+                                },
+                                content: QiCutLayerContent::Asset { asset_id },
+                                visual: background_visual,
+                                animations: image_animations.clone(),
+                                text_animation: None,
+                            });
+                            layer_node_indexes.push((node_index, 1_u8));
+                        }
+                        Err(message) => qicut_css_warning(
+                            &mut page.diagnostics,
+                            element,
+                            "background-image",
+                            &format!("background layer {}: {message}", image_index + 1),
+                        ),
+                    }
                 }
             }
             if is_svg {
@@ -5465,7 +5497,7 @@ fn qicut_page_background_size_is_supported(value: &str) -> bool {
 fn qicut_page_background_size_list_is_supported(value: &str) -> bool {
     let values = qicut_css_split_top_level(value, ',');
     !values.is_empty()
-        && values.len() <= QICUT_OPENFILM_MAX_BACKGROUND_GRADIENT_LAYERS
+        && values.len() <= QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS
         && values
             .iter()
             .all(|layer| qicut_page_background_size_is_supported(layer.trim()))
@@ -5522,7 +5554,7 @@ fn qicut_page_parse_background_position(value: &str) -> Option<(f64, f64)> {
 fn qicut_page_background_position_list_is_supported(value: &str) -> bool {
     let values = qicut_css_split_top_level(value, ',');
     !values.is_empty()
-        && values.len() <= QICUT_OPENFILM_MAX_BACKGROUND_GRADIENT_LAYERS
+        && values.len() <= QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS
         && values
             .iter()
             .all(|layer| qicut_page_parse_background_position(layer.trim()).is_some())
@@ -6407,14 +6439,14 @@ fn qicut_page_background_paints_with_geometry(
         (None, false)
     };
     if let Some(image_list) = image_list {
-        if image_list.len() > QICUT_OPENFILM_MAX_BACKGROUND_GRADIENT_LAYERS {
+        if image_list.len() > QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS {
             unsupported = Some(format!(
-                "background images are limited to {QICUT_OPENFILM_MAX_BACKGROUND_GRADIENT_LAYERS} layers"
+                "background images are limited to {QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS} layers"
             ));
         }
         let supported_image_count = image_list
             .len()
-            .min(QICUT_OPENFILM_MAX_BACKGROUND_GRADIENT_LAYERS);
+            .min(QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS);
         for (index, image) in image_list
             .iter()
             .take(supported_image_count)
@@ -6449,7 +6481,7 @@ fn qicut_page_background_paints_with_geometry(
                 }
                 Err(_) => {
                     unsupported = Some(format!(
-                        "background image layer {} is not a supported static gradient; supported linear, radial and conic gradients are limited to {QICUT_OPENFILM_MAX_BACKGROUND_GRADIENT_LAYERS} layers, and URL/data images are not converted",
+                        "background image layer {} is not a supported static gradient; supported linear, radial and conic gradients are limited to {QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS} layers, and URL/data images are not converted",
                         index + 1
                     ));
                 }
@@ -6457,7 +6489,7 @@ fn qicut_page_background_paints_with_geometry(
         }
         if image_list.len() > supported_image_count {
             unsupported = Some(format!(
-                "background image layers beyond the first {QICUT_OPENFILM_MAX_BACKGROUND_GRADIENT_LAYERS} are not converted"
+                "background image layers beyond the first {QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS} are not converted"
             ));
         }
     }
@@ -6474,7 +6506,10 @@ fn qicut_page_background_layer_declarations(
     declarations
         .iter()
         .map(|(property, value)| {
-            if matches!(property.as_str(), "background-size" | "background-position") {
+            if matches!(
+                property.as_str(),
+                "background-repeat" | "background-size" | "background-position"
+            ) {
                 let values = qicut_css_split_top_level(value, ',');
                 if let Some(layer_value) = values.get(layer_index % values.len().max(1)) {
                     return (property.clone(), layer_value.trim().to_owned());
@@ -14994,23 +15029,13 @@ async fn qicut_append_static_page_pseudo_layers(
                 QiCutStaticPageGeneratedContent::Image(source) => Some(source.as_str()),
                 QiCutStaticPageGeneratedContent::Text(_) => None,
             };
-            let background_image_source = qicut_page_css_value(&declarations, "background-image")
-                .and_then(|value| {
-                    (qicut_css_split_top_level(value, ',').len() == 1)
-                        .then(|| qicut_parse_static_css_url(value).ok().flatten())
-                        .flatten()
-                });
-            let background_style_declarations = if background_image_source.is_some() {
+            let background_image_sources =
+                qicut_static_page_background_image_sources(&declarations);
+            let background_style_declarations = if background_image_sources.is_some() {
                 declarations
                     .iter()
                     .filter(|(property, _)| property != "background-image")
-                    .map(|(property, value)| {
-                        if property == "background-size" {
-                            (property.clone(), "100% 100%".to_owned())
-                        } else {
-                            (property.clone(), value.clone())
-                        }
-                    })
+                    .cloned()
                     .collect::<Vec<_>>()
             } else {
                 declarations.clone()
@@ -15036,8 +15061,25 @@ async fn qicut_append_static_page_pseudo_layers(
                     .map(|value| qicut_css_split_top_level(value, ',').len().min(8))
                     .unwrap_or_default()
             };
+            if background_image_sources
+                .as_ref()
+                .is_some_and(|sources| sources.len() > QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS)
+            {
+                qicut_css_warning(
+                    diagnostics,
+                    &node.element,
+                    "background-image",
+                    &format!(
+                        "local CSS background images are limited to {QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS} layers"
+                    ),
+                );
+            }
             let required_layers = estimated_background_paints.len()
-                + usize::from(background_image_source.is_some())
+                + background_image_sources.as_ref().map_or(0, |sources| {
+                    sources
+                        .len()
+                        .min(QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS)
+                })
                 + usize::from(has_text)
                 + usize::from(content_image_source.is_some())
                 + usize::from(has_border)
@@ -15399,55 +15441,92 @@ async fn qicut_append_static_page_pseudo_layers(
                     &background_paints,
                 );
             }
-            if let Some(image_source) = background_image_source {
-                match qicut_static_page_background_image_visual(&declarations, &visual) {
-                    Ok(background_visual) => {
-                        match qicut_static_page_image_asset_id(
-                            &mut asset_context,
-                            &image_source,
-                            used_ids,
+            if let Some(image_sources) = background_image_sources.as_deref() {
+                if animations.iter().any(|track| {
+                    matches!(
+                        track.property,
+                        QiCutAnimatedProperty::BackgroundGradientPosition
+                            | QiCutAnimatedProperty::BackgroundGradientSize
+                    )
+                }) {
+                    qicut_css_warning(
+                        diagnostics,
+                        &node.element,
+                        "background-image",
+                        "animated background size/position is not converted for raster URL images",
+                    );
+                }
+                let image_animations = animations
+                    .iter()
+                    .filter(|track| {
+                        !matches!(
+                            track.property,
+                            QiCutAnimatedProperty::BackgroundGradientPosition
+                                | QiCutAnimatedProperty::BackgroundGradientSize
                         )
-                        .await
-                        {
-                            Ok(asset_id) => {
-                                let image_animations = animations
-                                    .iter()
-                                    .filter(|track| {
-                                        !matches!(
-                                            track.property,
-                                            QiCutAnimatedProperty::BackgroundGradientPosition
-                                                | QiCutAnimatedProperty::BackgroundGradientSize
-                                        )
-                                    })
-                                    .cloned()
-                                    .collect();
-                                layers.push(QiCutLayer {
-                                    id: qicut_unique_id(
-                                        "layer",
-                                        &format!("page_{node_index}_{label}_background_image"),
-                                        used_ids,
-                                    ),
-                                    name: format!(
-                                        "{} ::{label} background image",
-                                        node.element.tag
-                                    ),
-                                    content: QiCutLayerContent::Asset { asset_id },
-                                    visual: background_visual,
-                                    animations: image_animations,
-                                    text_animation: None,
-                                });
-                                layer_node_indexes.push((node_index, paint_slot));
-                            }
-                            Err(message) => qicut_css_warning(
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                for (image_index, image_source) in image_sources
+                    .iter()
+                    .take(QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS)
+                    .enumerate()
+                    .rev()
+                {
+                    let layer_declarations =
+                        qicut_page_background_layer_declarations(&declarations, image_index);
+                    let background_visual = match qicut_static_page_background_image_visual(
+                        &layer_declarations,
+                        &visual,
+                    ) {
+                        Ok(visual) => visual,
+                        Err(message) => {
+                            qicut_css_warning(
                                 diagnostics,
                                 &node.element,
                                 "background-image",
-                                &message,
-                            ),
+                                &format!("background layer {}: {message}", image_index + 1),
+                            );
+                            continue;
                         }
-                    }
-                    Err(message) => {
-                        qicut_css_warning(diagnostics, &node.element, "background-image", &message)
+                    };
+                    match qicut_static_page_image_asset_id(
+                        &mut asset_context,
+                        image_source,
+                        used_ids,
+                    )
+                    .await
+                    {
+                        Ok(asset_id) => {
+                            let id = qicut_unique_id(
+                                "layer",
+                                &format!(
+                                    "page_{node_index}_{label}_background_image_{image_index}"
+                                ),
+                                used_ids,
+                            );
+                            let layer_name =
+                                format!("{} ::{label} background image", node.element.tag);
+                            layers.push(QiCutLayer {
+                                id,
+                                name: if image_sources.len() == 1 {
+                                    layer_name
+                                } else {
+                                    format!("{layer_name} {}", image_index + 1)
+                                },
+                                content: QiCutLayerContent::Asset { asset_id },
+                                visual: background_visual,
+                                animations: image_animations.clone(),
+                                text_animation: None,
+                            });
+                            layer_node_indexes.push((node_index, paint_slot));
+                        }
+                        Err(message) => qicut_css_warning(
+                            diagnostics,
+                            &node.element,
+                            "background-image",
+                            &format!("background layer {}: {message}", image_index + 1),
+                        ),
                     }
                 }
             }
@@ -15773,15 +15852,17 @@ fn qicut_parse_static_css_url(value: &str) -> Result<Option<String>, String> {
     Ok(Some(source))
 }
 
-fn qicut_static_page_background_image_source(declarations: &[(String, String)]) -> Option<String> {
+fn qicut_static_page_background_image_sources(
+    declarations: &[(String, String)],
+) -> Option<Vec<String>> {
     let image = qicut_page_css_value(declarations, "background-image")?.trim();
     if image.is_empty() || image.eq_ignore_ascii_case("none") {
         return None;
     }
-    if qicut_css_split_top_level(image, ',').len() != 1 {
-        return None;
-    }
-    qicut_parse_static_css_url(image).ok().flatten()
+    qicut_css_split_top_level(image, ',')
+        .into_iter()
+        .map(|image| qicut_parse_static_css_url(image.trim()).ok().flatten())
+        .collect()
 }
 
 fn qicut_static_page_inline_background_image_declared(element: &QiCutOpenFilmElement) -> bool {
@@ -15804,7 +15885,12 @@ fn qicut_static_page_background_image_visual(
         );
     }
     let repeat = qicut_page_css_value(declarations, "background-repeat").unwrap_or("repeat");
-    if !repeat.trim().eq_ignore_ascii_case("no-repeat") {
+    let repeat_tokens = qicut_page_css_space_tokens(repeat);
+    if !(repeat_tokens.len() == 1 || repeat_tokens.len() == 2)
+        || repeat_tokens
+            .iter()
+            .any(|token| !token.eq_ignore_ascii_case("no-repeat"))
+    {
         return Err("local CSS background images require background-repeat: no-repeat".to_owned());
     }
     let size = qicut_page_css_value(declarations, "background-size").ok_or_else(|| {
