@@ -85,7 +85,7 @@ OpenFilm's `--fx-ax` and `--fx-ay` are separate keyframe channels and may use di
 
 ## CSS solid background color animation
 
-Composition shape layers use the typed `shape_color` color track. Static OpenFilm page `background-color` keyframes map only to an existing solid background rectangle, retain CSS named/hex/rgb()/rgba()/hsl()/hsla() values, and interpolate premultiplied sRGB color and alpha through the shared preview/export renderer. The desktop property editor and MCP catalog/animation commands use the same layer-only track; transparent-only bases and gradient/URL background layers remain unsupported.
+Composition shape layers use the typed `shape_color` color track. OpenFilm page `background-color` keyframes map to a solid background rectangle, including when the static color is transparent or the element has supported gradient backgrounds; the importer creates a transparent base rectangle so animated alpha and color preserve the CSS background paint order. Colors retain CSS named/hex/rgb()/rgba()/hsl()/hsla() values and interpolate premultiplied sRGB color and alpha through the shared preview/export renderer. The desktop property editor and MCP catalog/animation commands use the same layer-only track. Local URL image backgrounds remain unsupported for animated `background-color` because their separate native layers cannot preserve CSS paint order.
 
 ## Shared project color-grade layers
 
