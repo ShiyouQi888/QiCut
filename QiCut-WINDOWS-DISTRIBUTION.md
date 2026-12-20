@@ -27,7 +27,7 @@ FFmpeg and FFprobe are external runtime dependencies. To include a Windows build
   -FfmpegLicenseFile 'D:\licensed-ffmpeg\LICENSE.txt'
 ```
 
-QiCut copies those two executables and DLL dependencies from that directory into `media-tools\`; the launcher sets `QICUT_FFMPEG` and `QICUT_FFPROBE` to those files. The packager does not infer or change the FFmpeg build's LGPL/GPL terms, so only distribute binaries with their matching license and notices. Native microphone voice-over capture requires the configured Windows FFmpeg build to include the DirectShow `dshow` input device; QiCut reports when it is unavailable. H.265 exports require an FFmpeg build with `libx265`; VP9 WebM exports require `libvpx-vp9` (and `libopus` for audio); ProRes 422 HQ/4444 exports require `prores_ks`. These optional encoders are not bundled separately and are available only when present in the configured FFmpeg build.
+QiCut copies those two executables and DLL dependencies from that directory into `media-tools\`; the launcher sets `QICUT_FFMPEG` and `QICUT_FFPROBE` to those files. The packager does not infer or change the FFmpeg build's LGPL/GPL terms, so only distribute binaries with their matching license and notices. Native microphone voice-over capture requires the configured Windows FFmpeg build to include the DirectShow `dshow` input device plus the standard `astats` and `ametadata` filters for live peak measurement; QiCut reports when capture cannot start. H.265 exports require an FFmpeg build with `libx265`; VP9 WebM exports require `libvpx-vp9` (and `libopus` for audio); ProRes 422 HQ/4444 exports require `prores_ks`. These optional encoders are not bundled separately and are available only when present in the configured FFmpeg build.
 
 ## Install and remove
 

@@ -67,6 +67,7 @@ pub(super) const QICUT_LIBRARY_CARD_HEIGHT: i32 = 66;
 pub(super) const QICUT_LIBRARY_CARD_GAP: i32 = 8;
 pub(super) const QICUT_LIBRARY_CARD_COLUMNS: usize = 2;
 pub(super) const QICUT_LIBRARY_CARD_PREVIEW_TOP: i32 = 230;
+pub(super) const QICUT_AUDIO_LIBRARY_CARD_RECORDING_TOP: i32 = 214;
 pub(super) const QICUT_MEDIA_BOTTOM_RESERVE: i32 = 36;
 pub(super) const QICUT_TRANSFORM_COLOR_SLIDER_TOP: i32 = 326;
 pub(super) const QICUT_TRANSFORM_COLOR_SLIDER_ROW_HEIGHT: i32 = 31;
@@ -89,8 +90,10 @@ pub(super) fn qicut_library_card_bounds(right: i32, slot: usize) -> RECT {
     qicut_library_card_bounds_at(right, slot, QICUT_LIBRARY_CARD_TOP)
 }
 
-pub(super) fn qicut_audio_library_card_top(preview_active: bool) -> i32 {
-    if preview_active {
+pub(super) fn qicut_audio_library_card_top(preview_active: bool, recording_active: bool) -> i32 {
+    if recording_active {
+        QICUT_AUDIO_LIBRARY_CARD_RECORDING_TOP
+    } else if preview_active {
         QICUT_LIBRARY_CARD_PREVIEW_TOP
     } else {
         QICUT_LIBRARY_CARD_TOP

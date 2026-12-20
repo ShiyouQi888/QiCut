@@ -2537,6 +2537,46 @@ unsafe fn qicut_draw_audio_library(
                 "Discard",
                 QICUT_PANEL_ALT,
             );
+            let peak_db = recording.recording.input_peak_level_db();
+            qicut_draw_text(hdc, 16, 182, "Input peak", QICUT_TEXT_MUTED);
+            qicut_draw_text(
+                hdc,
+                panel_width - 88,
+                182,
+                &format!("{peak_db:.0} dBFS"),
+                if peak_db >= -3.0 {
+                    0x0000_00FF
+                } else {
+                    QICUT_TEXT
+                },
+            );
+            let meter = RECT {
+                left: 16,
+                top: 190,
+                right: panel_width - 16,
+                bottom: 198,
+            };
+            qicut_fill_rect(hdc, meter, QICUT_CANVAS);
+            let meter_width = (meter.right - meter.left).max(0);
+            let meter_fraction = ((peak_db + 60.0) / 60.0).clamp(0.0, 1.0);
+            let active_width = (meter_width as f32 * meter_fraction).round() as i32;
+            let meter_color = if peak_db >= -3.0 {
+                0x0000_00FF
+            } else if peak_db >= -12.0 {
+                0x0000_BFFF
+            } else {
+                QICUT_ACCENT
+            };
+            if active_width > 0 {
+                qicut_fill_rect(
+                    hdc,
+                    RECT {
+                        right: meter.left + active_width,
+                        ..meter
+                    },
+                    meter_color,
+                );
+            }
         } else {
             let heading = if state.audio_recording_starting {
                 "Opening microphone…".to_owned()
@@ -2682,7 +2722,10 @@ unsafe fn qicut_draw_audio_library(
             }
         }
 
-        let card_top = super::qicut_workspace_layout::qicut_audio_library_card_top(preview_visible);
+        let card_top = super::qicut_workspace_layout::qicut_audio_library_card_top(
+            preview_visible,
+            state.audio_recording.is_some(),
+        );
         let content_bottom = bottom - super::qicut_workspace_layout::QICUT_MEDIA_BOTTOM_RESERVE;
         let row_height = super::qicut_workspace_layout::QICUT_LIBRARY_CARD_HEIGHT
             + super::qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;

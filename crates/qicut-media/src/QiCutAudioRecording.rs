@@ -1,11 +1,15 @@
 //! Native Windows microphone capture for editable QiCut voice-over recordings.
 
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     env, fs,
-    io::{self, Write},
+    io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Stdio},
+    process::{Child, ChildStderr, ChildStdin, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -21,6 +25,8 @@ const QICUT_AUDIO_DEVICE_SCAN_TIMEOUT: Duration = Duration::from_secs(12);
 const QICUT_AUDIO_RECORDING_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const QICUT_AUDIO_DEVICE_LIMIT: usize = 64;
 const QICUT_AUDIO_DEVICE_NAME_LIMIT: usize = 512;
+const QICUT_AUDIO_DIAGNOSTIC_LIMIT: usize = 16 * 1024;
+const QICUT_AUDIO_METER_FLOOR_DB: f32 = -90.0;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct QiCutAudioInputDevice {
@@ -157,7 +163,9 @@ pub struct QiCutAudioRecording {
     stdin: Option<ChildStdin>,
     temporary_directory: Option<TempDir>,
     output_path: PathBuf,
-    log_path: PathBuf,
+    peak_level_db: Arc<AtomicU32>,
+    diagnostics: Arc<Mutex<VecDeque<u8>>>,
+    stderr_reader: Option<thread::JoinHandle<()>>,
 }
 
 impl QiCutAudioRecording {
@@ -185,6 +193,7 @@ impl QiCutAudioRecording {
                 let _ = child.kill();
                 let _ = child.wait();
                 self.child.take();
+                self.qicut_join_stderr_reader();
                 return Err(stdin_error.map_or(
                     QiCutAudioRecordingError::FinalizeTimeout,
                     QiCutAudioRecordingError::Finalize,
@@ -193,6 +202,7 @@ impl QiCutAudioRecording {
             thread::sleep(Duration::from_millis(40));
         };
         self.child.take();
+        self.qicut_join_stderr_reader();
         if !status.success() {
             return Err(self.qicut_device_unavailable_error());
         }
@@ -220,10 +230,28 @@ impl QiCutAudioRecording {
         self.temporary_directory.take();
     }
 
+    /// Most recent input peak in dBFS, clamped to the visible -90..0 dBFS meter.
+    pub fn input_peak_level_db(&self) -> f32 {
+        f32::from_bits(self.peak_level_db.load(Ordering::Relaxed))
+    }
+
     fn qicut_device_unavailable_error(&self) -> QiCutAudioRecordingError {
-        let diagnostic = fs::read_to_string(&self.log_path).unwrap_or_default();
+        let diagnostic = self
+            .diagnostics
+            .lock()
+            .map(|diagnostic| {
+                String::from_utf8_lossy(&diagnostic.iter().copied().collect::<Vec<_>>())
+                    .into_owned()
+            })
+            .unwrap_or_default();
         let diagnostic = qicut_bounded_audio_diagnostic(diagnostic.trim());
         QiCutAudioRecordingError::DeviceUnavailable(diagnostic)
+    }
+
+    fn qicut_join_stderr_reader(&mut self) {
+        if let Some(reader) = self.stderr_reader.take() {
+            let _ = reader.join();
+        }
     }
 
     fn qicut_stop_child(&mut self) {
@@ -232,6 +260,7 @@ impl QiCutAudioRecording {
             let _ = child.kill();
             let _ = child.wait();
         }
+        self.qicut_join_stderr_reader();
     }
 }
 
@@ -288,8 +317,6 @@ pub fn qicut_audio_recording_start(
         .tempdir()
         .map_err(QiCutAudioRecordingError::TemporaryDirectory)?;
     let output_path = temporary_directory.path().join("QiCut-Voice-Over.wav");
-    let log_path = temporary_directory.path().join("QiCut-Voice-Over.log");
-    let log = fs::File::create(&log_path).map_err(QiCutAudioRecordingError::Start)?;
     let executable = env::var_os("QICUT_FFMPEG")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("ffmpeg"));
@@ -309,6 +336,10 @@ pub fn qicut_audio_recording_start(
         ])
         .arg(format!("audio={escaped_device_name}"))
         .args([
+            "-af",
+            "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Peak_level,ametadata=mode=print:key=lavfi.astats.Overall.Peak_level:file='pipe\\:2':direct=1",
+        ])
+        .args([
             "-vn",
             "-ac",
             "1",
@@ -323,7 +354,7 @@ pub fn qicut_audio_recording_start(
         .arg(&output_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::from(log));
+        .stderr(Stdio::piped());
     let mut child = command.spawn().map_err(QiCutAudioRecordingError::Start)?;
     let Some(stdin) = child.stdin.take() else {
         let _ = child.kill();
@@ -333,10 +364,42 @@ pub fn qicut_audio_recording_start(
             "FFmpeg did not provide its stop-control pipe",
         )));
     };
+    let Some(stderr) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        drop(temporary_directory);
+        return Err(QiCutAudioRecordingError::Start(io::Error::other(
+            "FFmpeg did not provide its input-level stream",
+        )));
+    };
+    let peak_level_db = Arc::new(AtomicU32::new(QICUT_AUDIO_METER_FLOOR_DB.to_bits()));
+    let diagnostics = Arc::new(Mutex::new(VecDeque::new()));
+    let reader_peak_level_db = Arc::clone(&peak_level_db);
+    let reader_diagnostics = Arc::clone(&diagnostics);
+    let stderr_reader = match thread::Builder::new()
+        .name("qicut-audio-input-meter".to_owned())
+        .spawn(move || {
+            qicut_read_audio_recording_stderr(stderr, reader_peak_level_db, reader_diagnostics)
+        }) {
+        Ok(reader) => reader,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            drop(temporary_directory);
+            return Err(QiCutAudioRecordingError::Start(error));
+        }
+    };
     thread::sleep(Duration::from_millis(200));
     match child.try_wait() {
         Ok(Some(status)) => {
-            let diagnostic = fs::read_to_string(&log_path).unwrap_or_default();
+            let _ = stderr_reader.join();
+            let diagnostic = diagnostics
+                .lock()
+                .map(|diagnostic| {
+                    String::from_utf8_lossy(&diagnostic.iter().copied().collect::<Vec<_>>())
+                        .into_owned()
+                })
+                .unwrap_or_default();
             drop(temporary_directory);
             if !status.success() {
                 return Err(QiCutAudioRecordingError::DeviceUnavailable(
@@ -348,6 +411,7 @@ pub fn qicut_audio_recording_start(
         Err(error) => {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = stderr_reader.join();
             drop(temporary_directory);
             return Err(QiCutAudioRecordingError::Start(error));
         }
@@ -358,6 +422,56 @@ pub fn qicut_audio_recording_start(
         stdin: Some(stdin),
         temporary_directory: Some(temporary_directory),
         output_path,
-        log_path,
+        peak_level_db,
+        diagnostics,
+        stderr_reader: Some(stderr_reader),
+    })
+}
+
+fn qicut_read_audio_recording_stderr(
+    stderr: ChildStderr,
+    peak_level_db: Arc<AtomicU32>,
+    diagnostics: Arc<Mutex<VecDeque<u8>>>,
+) {
+    let mut reader = BufReader::new(stderr);
+    let mut line = Vec::with_capacity(256);
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let text = String::from_utf8_lossy(&line);
+        let text = text.trim();
+        if let Some(level_db) = qicut_parse_audio_peak_level(text) {
+            peak_level_db.store(level_db.to_bits(), Ordering::Relaxed);
+        } else if !text.is_empty()
+            && !text.starts_with("frame:")
+            && !text.starts_with("lavfi.astats.")
+            && let Ok(mut diagnostics) = diagnostics.lock()
+        {
+            let bytes = text.as_bytes();
+            let retained = &bytes[bytes.len().saturating_sub(QICUT_AUDIO_DIAGNOSTIC_LIMIT)..];
+            diagnostics.extend(retained.iter().copied());
+            diagnostics.push_back(b'\n');
+            while diagnostics.len() > QICUT_AUDIO_DIAGNOSTIC_LIMIT {
+                diagnostics.pop_front();
+            }
+        }
+    }
+}
+
+fn qicut_parse_audio_peak_level(text: &str) -> Option<f32> {
+    let (key, value) = text.split_once('=')?;
+    if key.trim() != "lavfi.astats.Overall.Peak_level" {
+        return None;
+    }
+    let value = value.trim().parse::<f32>().ok()?;
+    Some(if value.is_finite() {
+        value.clamp(QICUT_AUDIO_METER_FLOOR_DB, 0.0)
+    } else if value.is_sign_positive() {
+        0.0
+    } else {
+        QICUT_AUDIO_METER_FLOOR_DB
     })
 }
