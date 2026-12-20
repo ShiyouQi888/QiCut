@@ -4836,16 +4836,19 @@ fn qicut_resolve_css_gradient_animation_property(
     property: QiCutAnimatedProperty,
     declarations: &[(String, String)],
 ) -> Option<QiCutAnimatedProperty> {
-    let single_image_background = qicut_static_page_background_image_sources(declarations)
-        .is_some_and(|sources| sources.len() == 1);
+    let image_background = qicut_static_page_background_image_sources(declarations)
+        .is_some_and(|sources| !sources.is_empty());
     let text_gradient = qicut_page_text_gradient_is_supported(declarations);
     let standalone_gradient =
         !text_gradient && qicut_page_standalone_gradient_geometry_is_supported(declarations);
     Some(match property {
-        QiCutAnimatedProperty::BackgroundGradientPosition if single_image_background => {
+        QiCutAnimatedProperty::BackgroundGradientPosition
+            if image_background
+                && qicut_page_background_image_position_animation_is_supported(declarations) =>
+        {
             QiCutAnimatedProperty::BackgroundImagePosition
         }
-        QiCutAnimatedProperty::BackgroundGradientSize if single_image_background => {
+        QiCutAnimatedProperty::BackgroundGradientSize if image_background => {
             if !qicut_page_background_image_size_animation_is_supported(declarations) {
                 return None;
             }
@@ -4870,14 +4873,50 @@ fn qicut_resolve_css_gradient_animation_property(
 fn qicut_page_background_image_size_animation_is_supported(
     declarations: &[(String, String)],
 ) -> bool {
-    let layer_declarations = qicut_page_background_layer_declarations(declarations, 0);
-    let Some(size) = qicut_page_css_value(&layer_declarations, "background-size") else {
+    let Some(image_sources) = qicut_static_page_background_image_sources(declarations) else {
         return false;
     };
-    let tokens = qicut_page_css_space_tokens(size);
-    tokens.len() == 2
-        && tokens[0].trim().eq_ignore_ascii_case("100%")
-        && tokens[1].trim().eq_ignore_ascii_case("100%")
+    !image_sources.is_empty()
+        && image_sources.len() <= QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS
+        && (0..image_sources.len()).all(|layer_index| {
+            let layer_declarations =
+                qicut_page_background_layer_declarations(declarations, layer_index);
+            let Some(size) = qicut_page_css_value(&layer_declarations, "background-size") else {
+                return false;
+            };
+            let tokens = qicut_page_css_space_tokens(size);
+            tokens.len() == 2
+                && tokens[0].trim().eq_ignore_ascii_case("100%")
+                && tokens[1].trim().eq_ignore_ascii_case("100%")
+        })
+}
+
+fn qicut_page_background_image_position_animation_is_supported(
+    declarations: &[(String, String)],
+) -> bool {
+    let Some(image_sources) = qicut_static_page_background_image_sources(declarations) else {
+        return false;
+    };
+    if image_sources.is_empty() || image_sources.len() > QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS
+    {
+        return false;
+    }
+
+    let mut positions = (0..image_sources.len()).map(|layer_index| {
+        let layer_declarations =
+            qicut_page_background_layer_declarations(declarations, layer_index);
+        qicut_page_css_value(&layer_declarations, "background-position")
+            .map(qicut_page_parse_background_position)
+            .unwrap_or(Some((0.0, 0.0)))
+    });
+    let Some(Some((first_x, first_y))) = positions.next() else {
+        return false;
+    };
+    positions.all(|position| {
+        position.is_some_and(|(x, y)| {
+            (x - first_x).abs() <= f64::EPSILON && (y - first_y).abs() <= f64::EPSILON
+        })
+    })
 }
 
 fn qicut_resolve_page_text_fills(
@@ -11388,7 +11427,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 qicut_css_animation_warning(
                     element,
                     diagnostics,
-                    "animated background geometry requires a supported standalone gradient background or a supported background-clip:text gradient",
+                    "animated background geometry requires a supported standalone or text gradient, or local URL image layers with shared base geometry and one supported keyframe vector",
                 );
                 continue;
             };
