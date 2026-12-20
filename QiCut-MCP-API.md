@@ -187,7 +187,12 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | image.generate | Generate a raster image or edit registered image references through an OpenAI-compatible service, then import and retain prompt/provider/model/options provenance. |
 | project.inspect | Read project identity, revision, sequences, registered media assets, 3D LUTs, shared color-grade layer definitions, summary, and any automatic legacy-schema migration report. |
 | project.create | Atomically create a blank QiCut project in the configured project's `projects/` directory and return the new manifest path for a separately scoped MCP session. |
-| asset.list | Read project assets in stable order with bounded pagination, relative paths, metadata, dimensions, cached stream counts, and provenance source; absolute linked paths are omitted. |
+| asset.list | Read project assets in stable order with bounded pagination, logical media-folder IDs, relative paths, metadata, dimensions, cached stream counts, and provenance source; absolute linked paths are omitted. |
+| media.folder.list | Read hierarchical project media-bin folders and direct/recursive asset counts with bounded pagination. |
+| media.folder.create | Create a project media-bin folder through an undoable, revision-checked edit. |
+| media.folder.rename | Rename a media-bin folder without changing its ID or assigned assets. |
+| media.folder.delete | Delete an empty media-bin folder through an undoable edit. |
+| media.folder.move_assets | Assign 1–256 registered assets to a folder or back to the project root in one undoable edit. |
 | asset.inspect | Read one asset and its full last-successful FFprobe snapshot; use `media.probe` for a fresh source read. |
 | font.list | Discover installed system font families, localized aliases, script groups and verified glyph samples before choosing a family for native composition text or captions. |
 | font.project_list | List font faces registered in the open project. |
@@ -1218,7 +1223,11 @@ To take an image, pass the exact query and UUID string returned by search to `me
 
 ### Asset stream metadata
 
-`asset.list` accepts `project_id`, optional `offset` (0–100000, default 0), and optional `limit` (1–128, default 64). It returns the project revision, total count, next offset, and a stable page of assets. Each item includes its ID, project-relative path, kind, duration, user metadata, dimensions, optional audio/video stream counts, and provenance source. Authorized absolute link paths are never returned.
+`asset.list` accepts `project_id`, optional `offset` (0–100000, default 0), and optional `limit` (1–128, default 64). It returns the project revision, total count, next offset, and a stable page of assets. Each item includes its ID, project-relative path, kind, duration, optional `folder_id`, user metadata, dimensions, optional audio/video stream counts, and provenance source. A missing or null `folder_id` means the project-bin root. Authorized absolute link paths are never returned.
+
+`media.folder.list` accepts `project_id`, optional `offset` (0–4096, default 0), and optional `limit` (1–128, default 64). It returns a stable page of folders with `folder_id`, `name`, optional `parent_id`, a visible slash-separated `path`, the direct `asset_count`, and the recursive `recursive_asset_count`. `next_offset` is null when the final page has been read. The project allows 4096 folders and 64 nesting levels. Folder edits organize project-bin membership only: they do not move media files, alter asset IDs, or change timeline references.
+
+`media.folder.create` accepts `project_id`, `expected_revision`, `operation_id`, `folder_id`, `name`, and optional `parent_id`. IDs are stable project IDs, names are 1–80 printable characters without path separators, and sibling names are unique ignoring case. Parent folders must already exist. `media.folder.rename` accepts the same revision and operation fields plus `folder_id` and a new `name`; `media.folder.delete` removes only an empty folder with no child folders. `media.folder.move_assets` accepts 1–256 unique registered `asset_ids` and a nullable `folder_id` (null returns the assets to the project-bin root). Every edit uses the shared project revision and undo history; invalid, missing, duplicate, or stale targets reject the whole edit.
 
 `font.list` accepts an optional case-insensitive `query`, exact `locale` (`latin`, `zh-CN`, `ja-JP`, or `ko-KR`), `offset` (0–100000, default 0), and `limit` (1–128, default 64). It lists installed system font faces from the same `fontdb` used by QiCut text measurement, grouped by family with localized aliases, numeric weights, and `normal`/`italic`/`oblique` styles. The locale comes from localized OpenType family names when available, otherwise verified representative CJK cmap coverage; `sample` is returned only when its codepoint exists in the face's character map. The `query` matches either the canonical family name or a localized alias. Project-managed fonts remain available through `font.project_list`.
 

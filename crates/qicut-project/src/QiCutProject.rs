@@ -238,6 +238,8 @@ pub const QICUT_TIMELINE_MARKER_LIMIT: usize = 1_000;
 pub const QICUT_TIMELINE_MARKER_NAME_LIMIT: usize = 80;
 pub const QICUT_COLOR_GRADE_LAYER_REFERENCE_LIMIT: usize = 64;
 pub const QICUT_SHARED_COLOR_GRADE_EFFECT_LIMIT: usize = 64;
+pub const QICUT_MEDIA_FOLDER_LIMIT: usize = 4_096;
+pub const QICUT_MEDIA_FOLDER_DEPTH_LIMIT: usize = 64;
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct QiCutProject {
@@ -247,6 +249,9 @@ pub struct QiCutProject {
     pub name: String,
     pub revision: u64,
     pub assets: Vec<QiCutAsset>,
+    /// User-organized, hierarchical folders in the project media bin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media_folders: Vec<QiCutMediaFolder>,
     /// Font faces imported into the project and available to composition text and captions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fonts: Vec<QiCutProjectFont>,
@@ -286,6 +291,9 @@ pub struct QiCutAsset {
     pub relative_path: String,
     pub kind: QiCutAssetKind,
     pub duration_us: Option<u64>,
+    /// Logical project-bin folder; file paths and timeline asset IDs stay stable when organized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
     /// User-facing library name, notes, and tags. Older manifests omit this field.
     #[serde(default)]
     pub metadata: QiCutAssetMetadata,
@@ -302,6 +310,43 @@ pub struct QiCutAsset {
     /// Linked or user-modified media may change later; callers must re-probe before relying on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_probe: Option<QiCutAssetMediaProbe>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct QiCutMediaFolder {
+    /// Stable project-unique identity used by assets and MCP calls.
+    pub id: String,
+    /// One visible path segment; hierarchy is represented by `parent_id`.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+}
+
+impl QiCutMediaFolder {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.trim().is_empty() || self.id.len() > 128 || self.id.chars().any(char::is_control)
+        {
+            return Err("media folder IDs must contain 1-128 printable characters".to_owned());
+        }
+        if self.name.trim().is_empty()
+            || self.name.chars().count() > 80
+            || self.name.chars().any(|character| {
+                character.is_control() || character == '/' || character == char::from(92)
+            })
+        {
+            return Err(
+                "media folder names must contain 1-80 printable characters and no path separators"
+                    .to_owned(),
+            );
+        }
+        if self.parent_id.as_ref().is_some_and(|id| {
+            id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control)
+        }) {
+            return Err("media folder parent IDs must be bounded printable identifiers".to_owned());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -4123,6 +4168,7 @@ impl QiCutProject {
             name: name.into(),
             revision: 0,
             assets: Vec::new(),
+            media_folders: Vec::new(),
             fonts: Vec::new(),
             luts: Vec::new(),
             color_grade_layers: Vec::new(),
@@ -4224,6 +4270,87 @@ impl QiCutProject {
             );
         }
 
+        if self.media_folders.len() > QICUT_MEDIA_FOLDER_LIMIT {
+            push_diagnostic(
+                &mut diagnostics,
+                "media_folder_limit_exceeded",
+                "media_folders",
+                "A project may contain at most 4096 media-bin folders.",
+            );
+        }
+        for (index, folder) in self.media_folders.iter().enumerate() {
+            let path = format!("media_folders[{index}]");
+            claim_id(
+                &folder.id,
+                &format!("{path}.id"),
+                &mut ids,
+                &mut diagnostics,
+            );
+            if folder.validate().is_err() {
+                push_diagnostic(
+                    &mut diagnostics,
+                    "invalid_media_folder",
+                    &path,
+                    "Media folders require a printable ID, a visible name of at most 80 characters, and no path separators.",
+                );
+            }
+            if folder.parent_id.as_ref().is_some_and(|parent_id| {
+                parent_id == &folder.id
+                    || !self
+                        .media_folders
+                        .iter()
+                        .any(|candidate| candidate.id == *parent_id)
+            }) {
+                push_diagnostic(
+                    &mut diagnostics,
+                    "invalid_media_folder_parent",
+                    &format!("{path}.parent_id"),
+                    "A media folder parent must reference a different folder in the same project.",
+                );
+            }
+            let normalized_name = folder.name.trim().to_lowercase();
+            if self.media_folders[..index].iter().any(|existing| {
+                existing.parent_id == folder.parent_id
+                    && existing.name.trim().to_lowercase() == normalized_name
+            }) {
+                push_diagnostic(
+                    &mut diagnostics,
+                    "duplicate_media_folder_name",
+                    &format!("{path}.name"),
+                    "Sibling media folders must have unique names, ignoring case.",
+                );
+            }
+            let mut ancestors = BTreeSet::new();
+            let mut next_parent = folder.parent_id.as_deref();
+            let mut depth = 1_usize;
+            while let Some(parent_id) = next_parent {
+                if !ancestors.insert(parent_id) || parent_id == folder.id {
+                    push_diagnostic(
+                        &mut diagnostics,
+                        "media_folder_parent_cycle",
+                        &format!("{path}.parent_id"),
+                        "Media folder parent links must not contain a cycle.",
+                    );
+                    break;
+                }
+                depth = depth.saturating_add(1);
+                if depth > QICUT_MEDIA_FOLDER_DEPTH_LIMIT {
+                    push_diagnostic(
+                        &mut diagnostics,
+                        "media_folder_depth_exceeded",
+                        &format!("{path}.parent_id"),
+                        "Media folder nesting may not exceed 64 levels.",
+                    );
+                    break;
+                }
+                next_parent = self
+                    .media_folders
+                    .iter()
+                    .find(|candidate| candidate.id == parent_id)
+                    .and_then(|candidate| candidate.parent_id.as_deref());
+            }
+        }
+
         for (index, asset) in self.assets.iter().enumerate() {
             let path = format!("assets[{index}]");
             claim_id(&asset.id, &format!("{path}.id"), &mut ids, &mut diagnostics);
@@ -4233,6 +4360,19 @@ impl QiCutProject {
                     "invalid_asset_metadata",
                     &format!("{path}.metadata"),
                     "Asset display names, notes, and tags must satisfy their bounded QiCut metadata limits.",
+                );
+            }
+            if asset.folder_id.as_ref().is_some_and(|folder_id| {
+                !self
+                    .media_folders
+                    .iter()
+                    .any(|folder| folder.id == *folder_id)
+            }) {
+                push_diagnostic(
+                    &mut diagnostics,
+                    "missing_asset_media_folder",
+                    &format!("{path}.folder_id"),
+                    "An asset's media-bin folder must reference a folder in this project.",
                 );
             }
             if asset

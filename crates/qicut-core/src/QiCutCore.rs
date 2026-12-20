@@ -21,8 +21,8 @@ use qicut_project::{
     QiCutColorWheelPatch, QiCutColorWheels, QiCutColorWheelsPatch, QiCutComposition, QiCutCrop,
     QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutLayer,
     QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual, QiCutLut, QiCutLutSourceFormat,
-    QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject, QiCutProjectFont, QiCutRational,
-    QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation,
+    QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutMediaFolder, QiCutProject, QiCutProjectFont,
+    QiCutRational, QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation,
     QiCutTimelineMarker, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
     QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor,
     qicut_apply_canvas_edits, qicut_apply_clip_motion_preset, qicut_canvas_id_is_valid,
@@ -504,6 +504,20 @@ pub enum QiCutEditCommand {
     SetAssetMetadata {
         asset_id: String,
         metadata: QiCutAssetMetadata,
+    },
+    CreateMediaFolder {
+        folder: QiCutMediaFolder,
+    },
+    RenameMediaFolder {
+        folder_id: String,
+        name: String,
+    },
+    DeleteMediaFolder {
+        folder_id: String,
+    },
+    MoveAssetsToMediaFolder {
+        asset_ids: Vec<String>,
+        folder_id: Option<String>,
     },
     SetAssetMediaProbe {
         asset_id: String,
@@ -1965,6 +1979,7 @@ impl QiCutProjectStore {
                     relative_path,
                     kind: entry.kind,
                     duration_us: entry.duration_us,
+                    folder_id: None,
                     metadata: Default::default(),
                     linked_source_path: None,
                     provenance: entry.provenance,
@@ -2249,6 +2264,7 @@ impl QiCutProjectStore {
             relative_path,
             kind: request.kind,
             duration_us: request.duration_us,
+            folder_id: None,
             metadata: Default::default(),
             linked_source_path: None,
             provenance: request.provenance,
@@ -2628,6 +2644,7 @@ impl QiCutProjectStore {
             relative_path: format!("media/linked/{filename}"),
             kind: media.kind,
             duration_us: media.duration_us,
+            folder_id: None,
             metadata: Default::default(),
             linked_source_path: Some(source.to_string_lossy().into_owned()),
             provenance: None,
@@ -2822,6 +2839,7 @@ impl QiCutProjectStore {
             relative_path: relative_path.clone(),
             kind: media.kind,
             duration_us: media.duration_us,
+            folder_id: previous.folder_id.clone(),
             metadata: previous.metadata.clone(),
             linked_source_path: None,
             provenance: previous.provenance.clone(),
@@ -5324,6 +5342,112 @@ fn apply_command(
                 .ok_or_else(|| QiCutCoreError::NotFound(asset_id.clone()))?;
             asset.metadata = metadata;
             Ok(vec![asset_id])
+        }
+        QiCutEditCommand::CreateMediaFolder { mut folder } => {
+            folder.name = folder.name.trim().to_owned();
+            folder
+                .validate()
+                .map_err(QiCutCoreError::InvalidOperation)?;
+            if project.media_folders.len() >= qicut_project::QICUT_MEDIA_FOLDER_LIMIT {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "a project may contain at most {} media folders",
+                    qicut_project::QICUT_MEDIA_FOLDER_LIMIT
+                )));
+            }
+            if project
+                .media_folders
+                .iter()
+                .any(|existing| existing.id == folder.id)
+            {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "media folder ID already exists: {}",
+                    folder.id
+                )));
+            }
+            if let Some(parent_id) = folder.parent_id.as_ref()
+                && !project
+                    .media_folders
+                    .iter()
+                    .any(|existing| existing.id == *parent_id)
+            {
+                return Err(QiCutCoreError::NotFound(parent_id.clone()));
+            }
+            let id = folder.id.clone();
+            project.media_folders.push(folder);
+            Ok(vec![id])
+        }
+        QiCutEditCommand::RenameMediaFolder { folder_id, name } => {
+            let folder = project
+                .media_folders
+                .iter_mut()
+                .find(|folder| folder.id == folder_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(folder_id.clone()))?;
+            let mut candidate = folder.clone();
+            candidate.name = name.trim().to_owned();
+            candidate
+                .validate()
+                .map_err(QiCutCoreError::InvalidOperation)?;
+            folder.name = candidate.name;
+            Ok(vec![folder_id])
+        }
+        QiCutEditCommand::DeleteMediaFolder { folder_id } => {
+            let folder_index = project
+                .media_folders
+                .iter()
+                .position(|folder| folder.id == folder_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(folder_id.clone()))?;
+            if project
+                .media_folders
+                .iter()
+                .any(|folder| folder.parent_id.as_ref() == Some(&folder_id))
+                || project
+                    .assets
+                    .iter()
+                    .any(|asset| asset.folder_id.as_ref() == Some(&folder_id))
+            {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "move the folder's assets and child folders before deleting it".to_owned(),
+                ));
+            }
+            project.media_folders.remove(folder_index);
+            Ok(vec![folder_id])
+        }
+        QiCutEditCommand::MoveAssetsToMediaFolder {
+            asset_ids,
+            folder_id,
+        } => {
+            const MEDIA_FOLDER_MOVE_LIMIT: usize = 256;
+            if asset_ids.is_empty() || asset_ids.len() > MEDIA_FOLDER_MOVE_LIMIT {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "media folder assignment must contain 1-{MEDIA_FOLDER_MOVE_LIMIT} assets"
+                )));
+            }
+            if let Some(folder_id) = folder_id.as_ref()
+                && !project
+                    .media_folders
+                    .iter()
+                    .any(|folder| folder.id == *folder_id)
+            {
+                return Err(QiCutCoreError::NotFound(folder_id.clone()));
+            }
+            let mut unique = HashSet::with_capacity(asset_ids.len());
+            for asset_id in &asset_ids {
+                qicut_validate_project_asset_id(asset_id)?;
+                if !unique.insert(asset_id.as_str()) {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "media folder assignment repeats asset ID: {asset_id}"
+                    )));
+                }
+                if !project.assets.iter().any(|asset| asset.id == *asset_id) {
+                    return Err(QiCutCoreError::NotFound(asset_id.clone()));
+                }
+            }
+            for asset in &mut project.assets {
+                if unique.contains(asset.id.as_str()) {
+                    asset.folder_id.clone_from(&folder_id);
+                }
+            }
+            Ok(asset_ids)
         }
         QiCutEditCommand::SetAssetMediaProbe {
             asset_id,

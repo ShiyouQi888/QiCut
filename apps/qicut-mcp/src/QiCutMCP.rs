@@ -254,10 +254,10 @@ use qicut_project::{
     QiCutColorWheelsPatch, QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect,
     QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual,
     QiCutLut, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskPoint, QiCutMaskShape,
-    QiCutMaskStroke, QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewReply,
-    QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker, QiCutTimelineMovePreset,
-    QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
-    QiCutTransformAnchor, QiCutWebVttDocument, qicut_animated_property_catalog,
+    QiCutMaskStroke, QiCutMediaFolder, QiCutProject, QiCutRational, QiCutReviewAnnotation,
+    QiCutReviewReply, QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker,
+    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
+    QiCutTrackKind, QiCutTransformAnchor, QiCutWebVttDocument, qicut_animated_property_catalog,
     qicut_auto_time_caption_words, qicut_build_canvas_template, qicut_builtin_input_transform,
     qicut_builtin_input_transform_catalog, qicut_builtin_output_transform,
     qicut_builtin_output_transform_catalog, qicut_canvas_material_catalog,
@@ -1370,6 +1370,73 @@ pub struct QiCutAssetListInput {
     /// Maximum number of assets to return; defaults to 64 and is capped at 128.
     #[schemars(range(min = 1, max = 128))]
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutMediaFolderListInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Zero-based offset in stable project folder order; defaults to 0.
+    #[schemars(range(max = 4_096))]
+    #[serde(default)]
+    pub offset: Option<usize>,
+    /// Maximum number of folders to return; defaults to 64 and is capped at 128.
+    #[schemars(range(min = 1, max = 128))]
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutMediaFolderCreateInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub folder_id: String,
+    #[schemars(length(min = 1, max = 80))]
+    pub name: String,
+    /// Optional existing parent folder; omit to create at the project-bin root.
+    #[serde(default)]
+    #[schemars(length(min = 1, max = 128))]
+    pub parent_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutMediaFolderRenameInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub folder_id: String,
+    #[schemars(length(min = 1, max = 80))]
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutMediaFolderDeleteInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub folder_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutMediaFolderMoveAssetsInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    #[schemars(inner(length(min = 1, max = 128)))]
+    pub asset_ids: Vec<String>,
+    /// Folder ID to assign; omit or set null to move assets back to the project-bin root.
+    #[serde(default)]
+    #[schemars(length(min = 1, max = 128))]
+    pub folder_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -7491,6 +7558,11 @@ impl QiCutMcpServer {
                 "engine.capabilities",
                 "project.inspect",
                 "asset.list",
+                "media.folder.list",
+                "media.folder.create",
+                "media.folder.rename",
+                "media.folder.delete",
+                "media.folder.move_assets",
                 "asset.inspect",
                 "font.list",
                 "font.project_list",
@@ -9642,6 +9714,7 @@ impl QiCutMcpServer {
                     "relative_path": asset.relative_path,
                     "kind": asset.kind,
                     "duration_us": asset.duration_us,
+                    "folder_id": asset.folder_id,
                     "metadata": asset.metadata,
                     "media_dimensions": asset.media_dimensions,
                     "provenance_source": asset.provenance.as_ref().map(|provenance| &provenance.source),
@@ -29561,7 +29634,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "asset.list",
-        description = "List registered QiCut media assets in stable project order using bounded pagination. Returns only project-relative paths, library metadata, dimensions, duration, and cached audio/video stream counts; it never exposes authorized absolute link paths. Use asset.inspect for the complete last-probed stream details, or media.probe to inspect the current source file again."
+        description = "List registered QiCut media assets in stable project order using bounded pagination. Returns logical folder IDs, project-relative paths, library metadata, dimensions, duration, and cached audio/video stream counts; it never exposes authorized absolute link paths. Use asset.inspect for the complete last-probed stream details, or media.probe to inspect the current source file again."
     )]
     fn asset_list(
         &self,
@@ -29618,8 +29691,230 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "media.folder.list",
+        description = "List the project's hierarchical media-bin folders with stable IDs, full visible paths, direct asset counts, and recursive asset counts using bounded pagination. Assets stay registered under their stable IDs and their media paths are not changed by folder organization."
+    )]
+    fn media_folder_list(
+        &self,
+        Parameters(input): Parameters<QiCutMediaFolderListInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let offset = input.offset.unwrap_or(0);
+        let limit = input.limit.unwrap_or(64);
+        if offset > 4_096 || !(1..=128).contains(&limit) {
+            return Self::response_error(
+                "INVALID_PAGINATION",
+                "offset must be 0–4096 and limit must be 1–128",
+            );
+        }
+        let folder_by_id = project
+            .media_folders
+            .iter()
+            .map(|folder| (folder.id.as_str(), folder))
+            .collect::<HashMap<_, _>>();
+        let mut recursive_counts = HashMap::<String, usize>::new();
+        let mut direct_counts = HashMap::<String, usize>::new();
+        for asset in &project.assets {
+            let Some(folder_id) = asset.folder_id.as_deref() else {
+                continue;
+            };
+            *direct_counts.entry(folder_id.to_owned()).or_default() += 1;
+            let mut current = Some(folder_id);
+            for _ in 0..qicut_project::QICUT_MEDIA_FOLDER_DEPTH_LIMIT {
+                let Some(id) = current else { break };
+                let Some(folder) = folder_by_id.get(id) else {
+                    break;
+                };
+                *recursive_counts.entry(id.to_owned()).or_default() += 1;
+                current = folder.parent_id.as_deref();
+            }
+        }
+        let total = project.media_folders.len();
+        let folders = project
+            .media_folders
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|folder| {
+                let mut components = vec![folder.name.clone()];
+                let mut current = folder.parent_id.as_deref();
+                for _ in 0..qicut_project::QICUT_MEDIA_FOLDER_DEPTH_LIMIT {
+                    let Some(id) = current else { break };
+                    let Some(parent) = folder_by_id.get(id) else {
+                        break;
+                    };
+                    components.push(parent.name.clone());
+                    current = parent.parent_id.as_deref();
+                }
+                components.reverse();
+                json!({
+                    "folder_id": folder.id,
+                    "name": folder.name,
+                    "parent_id": folder.parent_id,
+                    "path": components.join("/"),
+                    "asset_count": direct_counts.get(&folder.id).copied().unwrap_or(0),
+                    "recursive_asset_count": recursive_counts.get(&folder.id).copied().unwrap_or(0)
+                })
+            })
+            .collect::<Vec<_>>();
+        let next_offset = (offset + folders.len() < total).then_some(offset + folders.len());
+        Self::response_ok(json!({
+            "project_id": project.project_id,
+            "revision": project.revision,
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "next_offset": next_offset,
+            "folders": folders
+        }))
+    }
+
+    #[tool(
+        name = "media.folder.create",
+        description = "Create one revision-checked, undoable project media-bin folder. Parent folders must already exist. Folder names are unique among siblings ignoring case, and the project allows at most 4096 folders."
+    )]
+    async fn media_folder_create(
+        &self,
+        Parameters(input): Parameters<QiCutMediaFolderCreateInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let folder = QiCutMediaFolder {
+            id: input.folder_id,
+            name: input.name,
+            parent_id: input.parent_id,
+        };
+        let folder_id = folder.id.clone();
+        let command = QiCutEditCommand::CreateMediaFolder { folder };
+        let store = self.store.clone();
+        let expected_revision = input.expected_revision;
+        let operation_id = input.operation_id;
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&operation_id, expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(mutation)) => Self::response_ok(json!({
+                "folder_id": folder_id,
+                "mutation": mutation,
+                "undo_available": true
+            })),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "media.folder.rename",
+        description = "Rename one project media-bin folder without changing its stable ID, child folders, or assigned media. Sibling names must remain unique ignoring case. The change is revision-checked and undoable."
+    )]
+    async fn media_folder_rename(
+        &self,
+        Parameters(input): Parameters<QiCutMediaFolderRenameInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let folder_id = input.folder_id;
+        let command = QiCutEditCommand::RenameMediaFolder {
+            folder_id: folder_id.clone(),
+            name: input.name,
+        };
+        let store = self.store.clone();
+        let expected_revision = input.expected_revision;
+        let operation_id = input.operation_id;
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&operation_id, expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(mutation)) => Self::response_ok(json!({
+                "folder_id": folder_id,
+                "mutation": mutation,
+                "undo_available": true
+            })),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "media.folder.delete",
+        description = "Delete one empty project media-bin folder. QiCut refuses to delete a folder that still has assets or child folders; move them first. The revision-checked deletion can be undone."
+    )]
+    async fn media_folder_delete(
+        &self,
+        Parameters(input): Parameters<QiCutMediaFolderDeleteInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let folder_id = input.folder_id;
+        let command = QiCutEditCommand::DeleteMediaFolder {
+            folder_id: folder_id.clone(),
+        };
+        let store = self.store.clone();
+        let expected_revision = input.expected_revision;
+        let operation_id = input.operation_id;
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&operation_id, expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(mutation)) => Self::response_ok(json!({
+                "folder_id": folder_id,
+                "mutation": mutation,
+                "undo_available": true
+            })),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "media.folder.move_assets",
+        description = "Move 1–256 registered assets into a project media-bin folder, or back to the project root by setting folder_id to null. This changes only logical folder membership, not file paths or timeline references, and commits atomically as one revision-checked undoable edit."
+    )]
+    async fn media_folder_move_assets(
+        &self,
+        Parameters(input): Parameters<QiCutMediaFolderMoveAssetsInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let asset_ids = input.asset_ids;
+        let command = QiCutEditCommand::MoveAssetsToMediaFolder {
+            asset_ids: asset_ids.clone(),
+            folder_id: input.folder_id.clone(),
+        };
+        let folder_id = input.folder_id;
+        let store = self.store.clone();
+        let expected_revision = input.expected_revision;
+        let operation_id = input.operation_id;
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&operation_id, expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(mutation)) => Self::response_ok(json!({
+                "asset_ids": asset_ids,
+                "folder_id": folder_id,
+                "moved": asset_ids.len(),
+                "mutation": mutation,
+                "undo_available": true
+            })),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
         name = "asset.inspect",
-        description = "Inspect one registered QiCut media asset, including its last successful FFprobe snapshot: stream indexes, codecs, video dimensions/frame rates/pixel formats, optional source color primaries/transfer/matrix/range/chroma location/bit depth, audio sample rates/channel layouts, file size, bitrate, and container formats. Absolute linked source paths are omitted. The cached snapshot is refreshed on import/relink and may become stale if a linked or managed file changes; use media.probe for a non-mutating fresh read or asset.refresh_probe to persist updated facts."
+        description = "Inspect one registered QiCut media asset, including its logical project-bin folder and last successful FFprobe snapshot: stream indexes, codecs, video dimensions/frame rates/pixel formats, optional source color primaries/transfer/matrix/range/chroma location/bit depth, audio sample rates/channel layouts, file size, bitrate, and container formats. Absolute linked source paths are omitted. The cached snapshot is refreshed on import/relink and may become stale if a linked or managed file changes; use media.probe for a non-mutating fresh read or asset.refresh_probe to persist updated facts."
     )]
     fn asset_inspect(
         &self,
@@ -29647,6 +29942,7 @@ impl QiCutMcpServer {
                 "relative_path": asset.relative_path,
                 "kind": asset.kind,
                 "duration_us": asset.duration_us,
+                "folder_id": asset.folder_id,
                 "metadata": asset.metadata,
                 "media_dimensions": asset.media_dimensions,
                 "provenance": asset.provenance,
@@ -29760,6 +30056,7 @@ impl QiCutMcpServer {
                 relative_path: input.relative_path,
                 kind: input.kind,
                 duration_us: input.duration_us,
+                folder_id: None,
                 metadata: Default::default(),
                 linked_source_path: None,
                 provenance: None,
@@ -35324,6 +35621,7 @@ impl QiCutMcpServer {
                 relative_path,
                 kind: QiCutAssetKind::Video,
                 duration_us: Some(composition.duration_us),
+                folder_id: None,
                 metadata: Default::default(),
                 linked_source_path: None,
                 provenance: None,
@@ -35861,6 +36159,7 @@ impl QiCutMcpServer {
                     relative_path: relative_path.clone(),
                     kind: QiCutAssetKind::Video,
                     duration_us: Some(composition.duration_us),
+                    folder_id: None,
                     metadata: Default::default(),
                     linked_source_path: None,
                     provenance: None,
