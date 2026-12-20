@@ -129,7 +129,7 @@ Inspect the local runtime and a project:
     cargo run -p qicut-mcp --bin qicut -- package-export --project .\QiCut.project.json --package .\QiCut-Project.qicutpkg
     cargo run -p qicut-mcp --bin qicut -- package-import --package .\QiCut-Project.qicutpkg --destination .\ImportedProject
     cargo run -p qicut-mcp --bin qicut -- analyze-audio --project .\QiCut.project.json --sequence-id sequence_main
-    cargo run -p qicut-mcp --bin qicut -- import-openfilm --film .\film.html
+    cargo run -p qicut-mcp --bin qicut -- import-open-film --film .\film.html
     cargo run -p qicut-mcp --bin qicut -- preview --project .\QiCut.project.json --sequence-id sequence_main --time-us 1000000
     cargo run -p qicut-mcp --bin qicut -- look --project .\QiCut.project.json --sequence-id sequence_main --from-us 0 --to-us 12000000 --count 12
     cargo run -p qicut-mcp --bin qicut -- render --project .\QiCut.project.json --sequence-id sequence_main

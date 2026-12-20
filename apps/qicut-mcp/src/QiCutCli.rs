@@ -514,6 +514,7 @@ enum QiCutCliCommand {
         track_id: Option<String>,
     },
     /// Convert the static media timeline in an OpenFilm film.html to a QiCut project.
+    #[command(alias = "import-openfilm")]
     ImportOpenFilm {
         #[arg(long, default_value = "film.html")]
         film: PathBuf,
