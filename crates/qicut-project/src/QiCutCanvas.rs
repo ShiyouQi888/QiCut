@@ -448,6 +448,7 @@ impl QiCutCanvasGenerationOptions {
                         | "first"
                         | "first_last"
                         | "references"
+                        | "video_references"
                         | "voice_reference"
                         | "video_to_video"
                         | "talking_picture"
