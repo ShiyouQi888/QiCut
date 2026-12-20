@@ -29,6 +29,8 @@
 
 - 当前桌面构建使用 `target\QiCut-Workspace-User-Reference-Current-Build.png` 复核了 1440 × 900 原生窗口：三栏宽度、Program 监视器、Video 检查器、项目顶栏及五轨时间线与用户参考布局一致。审阅工程实际提供 3 项素材和 4 秒序列；截图验证工作区布局，不代表目标图中的演示素材、完整剪辑交互或协作能力。
 
+- 2026-12-21 用户再次给出的 2880 × 1800 参考图确认同一桌面布局目标。原生工作区截图 `target\QiCut-Workspace-User-Reference-Responsive-2026-12-21.png` 在 1440 × 900 下已对齐其 Media / Program / Inspector 三栏、居中工程状态、传输控制与底部多轨时间线；保留蓝紫强调色、圆角面板和动态工程内容，不固定参考图中的旅行项目与协作头像。
+
 - 2026-12-21 紧凑窗口复核：1024 × 720 原生截图 `target\QiCut-Workspace-Reference-1024-720-Responsive-2026-12-21.png` 确认素材标签在窄面板中使用 `Trans.`，Transform 的旋转、透明度和调色行不再与 3D projection 控件重叠；`target\QiCut-Workspace-Reference-1024-720-Inspector-Bottom-Responsive-2026-12-21.png` 确认滚轮可到达稳定、锚点参数且不会滚入空白。锚点标题会在窄检查器中缩短以避开 Reset 按钮。3D projection 选项保留在 Transform 标题菜单。标准尺寸回归截图为 `target\QiCut-Workspace-User-Reference-Responsive-2026-12-21.png`。所有截图都使用审阅工程真实的 3 项素材与 4 秒序列，验证布局和滚动，不验证菜单选择的鼠标操作或完整剪辑交互。
 
 - 最新桌面构建的 1440 × 900 原生截图 `target\QiCut-Workspace-User-Reference-2026-12-20-GC-preview.png` 复核了用户参考图的三栏宽度比例、顶部项目菜单、Media/Program/Inspector 面板和底部五轨时间线。截图使用现有审阅工程，显示其真实的 3 项素材和 4 秒序列；它验证界面骨架与缩放比例，不代表参考图中的 12 项素材或五轨均有内容，也未验证版本清理对话框的交互。

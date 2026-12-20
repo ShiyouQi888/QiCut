@@ -362,6 +362,7 @@ struct QiCutCssPropertyKeyframe {
     background_layer_values: Option<Arc<[QiCutValue]>>,
     background_gradient_signatures: Option<Arc<[String]>>,
     translate_percent_axes: u8,
+    translate_percent_offset_px: (f64, f64),
     background_size_contains_auto: bool,
     background_size_auto_layers: Option<Arc<[bool]>>,
     deferred_transform_declarations: Option<Arc<[(String, String)]>>,
@@ -372,6 +373,7 @@ struct QiCutCssPropertyKeyframe {
 struct QiCutCssKeyframeMetadata {
     source_is_stroke_dashoffset: bool,
     translate_percent_axes: u8,
+    translate_percent_offset_px: (f64, f64),
     background_size_contains_auto: bool,
     background_layer_values: Option<Arc<[QiCutValue]>>,
     background_gradient_signatures: Option<Arc<[String]>>,
@@ -9052,6 +9054,12 @@ fn qicut_parse_css_keyframes(
                     } else {
                         0
                     };
+                    let translate_percent_offset_px =
+                        if *property == QiCutAnimatedProperty::Position {
+                            parsed_values.translate_percent_offset_px
+                        } else {
+                            (0.0, 0.0)
+                        };
                     let deferred_transform_declarations = if from_transform_property {
                         parsed_values.deferred_transform_declarations.clone()
                     } else {
@@ -9067,6 +9075,7 @@ fn qicut_parse_css_keyframes(
                         QiCutCssKeyframeMetadata {
                             source_is_stroke_dashoffset,
                             translate_percent_axes,
+                            translate_percent_offset_px,
                             background_size_contains_auto: qicut_page_css_value(
                                 &declarations,
                                 "background-size",
@@ -9221,6 +9230,7 @@ struct QiCutParsedCssKeyframeValues {
     background_size_auto_layers: Option<Arc<[bool]>>,
     invalid: Vec<QiCutAnimatedProperty>,
     translate_percent_axes: u8,
+    translate_percent_offset_px: (f64, f64),
     deferred_transform_declarations: Option<Arc<[(String, String)]>>,
 }
 
@@ -9556,6 +9566,7 @@ fn qicut_parse_css_keyframe_values(
         )
     });
     let mut translate_percent_axes = 0_u8;
+    let mut translate_percent_offset_px = (0.0, 0.0);
     let mut deferred_transform_declarations = None;
     let animated_property = QiCutAnimatedProperty::Anchor;
     let first = keyframe_declarations
@@ -9879,8 +9890,9 @@ fn qicut_parse_css_keyframe_values(
         && let Some(value) = declaration("translate")
     {
         match qicut_parse_css_translate(value, stage_dimensions) {
-            Ok((x, y, percent_axes)) => {
+            Ok((x, y, percent_axes, pixel_offset_px)) => {
                 translate_percent_axes = percent_axes;
+                translate_percent_offset_px = pixel_offset_px;
                 values.push((
                     QiCutAnimatedProperty::Position,
                     true,
@@ -10428,6 +10440,7 @@ fn qicut_parse_css_keyframe_values(
         background_size_auto_layers,
         invalid,
         translate_percent_axes,
+        translate_percent_offset_px,
         deferred_transform_declarations,
     }
 }
@@ -10444,6 +10457,7 @@ fn qicut_css_push_keyframe(
     let QiCutCssKeyframeMetadata {
         source_is_stroke_dashoffset,
         translate_percent_axes,
+        translate_percent_offset_px,
         background_size_contains_auto,
         background_layer_values,
         background_gradient_signatures,
@@ -10486,6 +10500,7 @@ fn qicut_css_push_keyframe(
             frame.progress == progress
                 && frame.value == value
                 && frame.translate_percent_axes == translate_percent_axes
+                && frame.translate_percent_offset_px == translate_percent_offset_px
                 && frame.background_size_contains_auto == background_size_contains_auto
                 && frame.background_layer_values == background_layer_values
                 && frame.background_gradient_signatures == background_gradient_signatures
@@ -10503,6 +10518,7 @@ fn qicut_css_push_keyframe(
             background_layer_values,
             background_gradient_signatures,
             translate_percent_axes,
+            translate_percent_offset_px,
             background_size_contains_auto,
             background_size_auto_layers,
             deferred_transform_declarations,
@@ -10521,6 +10537,7 @@ fn qicut_css_push_keyframe(
                 background_layer_values,
                 background_gradient_signatures,
                 translate_percent_axes,
+                translate_percent_offset_px,
                 background_size_contains_auto,
                 background_size_auto_layers,
                 deferred_transform_declarations,
@@ -10619,20 +10636,34 @@ fn qicut_parse_css_keyframe_corner_radii(
 fn qicut_parse_css_translate(
     value: &str,
     stage_dimensions: (u32, u32),
-) -> Result<(f64, f64, u8), String> {
+) -> Result<(f64, f64, u8, (f64, f64)), String> {
     let value = value.trim();
     if value.eq_ignore_ascii_case("none") {
-        return Ok((0.0, 0.0, 0));
+        return Ok((0.0, 0.0, 0, (0.0, 0.0)));
     }
-    let parts = value.split_ascii_whitespace().collect::<Vec<_>>();
+    let parts = qicut_css_whitespace_tokens(value);
     if !(1..=3).contains(&parts.len()) {
         return Err(
             "translate accepts one or two stage-space lengths and an optional zero depth"
                 .to_owned(),
         );
     }
-    let parse_axis = |part: &str| -> Result<(f64, bool), String> {
-        if let Some(percent) = part.trim().strip_suffix('%') {
+    let parse_axis = |part: &str| -> Result<(f64, bool, f64), String> {
+        if part.trim().to_ascii_lowercase().starts_with("calc(") {
+            let offset =
+                qicut_openfilm_page_box::qicut_page_css_length(part, 0, stage_dimensions, 16.0)?;
+            let one_percent =
+                qicut_openfilm_page_box::qicut_page_css_length(part, 1, stage_dimensions, 16.0)?;
+            let fraction = one_percent - offset;
+            if !fraction.is_finite() || fraction.abs() > 65_536.0 {
+                return Err("translate calc() percentage must stay within ±6553600%".to_owned());
+            }
+            if fraction.abs() > f64::EPSILON {
+                Ok((fraction, true, offset))
+            } else {
+                Ok((offset, false, 0.0))
+            }
+        } else if let Some(percent) = part.trim().strip_suffix('%') {
             let fraction = percent
                 .trim()
                 .parse::<f64>()
@@ -10641,22 +10672,22 @@ fn qicut_parse_css_translate(
             if !fraction.is_finite() || fraction.abs() > 65_536.0 {
                 return Err("translate percentage must stay within ±6553600%".to_owned());
             }
-            Ok((fraction, true))
+            Ok((fraction, true, 0.0))
         } else {
-            qicut_parse_css_stage_length(part, stage_dimensions).map(|length| (length, false))
+            qicut_parse_css_stage_length(part, stage_dimensions).map(|length| (length, false, 0.0))
         }
     };
-    let (x, x_is_percent) = parse_axis(parts[0])?;
-    let (y, y_is_percent) = parts
+    let (x, x_is_percent, x_offset_px) = parse_axis(parts[0])?;
+    let (y, y_is_percent, y_offset_px) = parts
         .get(1)
-        .map_or(Ok((0.0, false)), |part| parse_axis(part))?;
+        .map_or(Ok((0.0, false, 0.0)), |part| parse_axis(part))?;
     if let Some(z) = parts.get(2)
         && qicut_parse_css_stage_length(z, stage_dimensions)?.abs() > f64::EPSILON
     {
         return Err("non-zero 3D translate depth is not represented".to_owned());
     }
     let percent_axes = u8::from(x_is_percent) | (u8::from(y_is_percent) << 1);
-    Ok((x, y, percent_axes))
+    Ok((x, y, percent_axes, (x_offset_px, y_offset_px)))
 }
 
 fn qicut_parse_css_stage_length(value: &str, stage_dimensions: (u32, u32)) -> Result<f64, String> {
@@ -11449,6 +11480,7 @@ fn qicut_css_clip_path_visual_tracks(
             background_layer_values: None,
             background_gradient_signatures: None,
             translate_percent_axes: 0,
+            translate_percent_offset_px: (0.0, 0.0),
             background_size_contains_auto: false,
             background_size_auto_layers: None,
             deferred_transform_declarations: None,
@@ -12577,7 +12609,9 @@ fn qicut_parse_css_visual_animation_from_declarations(
         }
         if css_track.property == QiCutAnimatedProperty::Position {
             for frame in &mut frames {
-                if frame.translate_percent_axes == 0 {
+                if frame.translate_percent_axes == 0
+                    && frame.translate_percent_offset_px == (0.0, 0.0)
+                {
                     continue;
                 }
                 if let QiCutValue::Vector2 { x, y } = &frame.value {
@@ -12585,14 +12619,15 @@ fn qicut_parse_css_visual_animation_from_declarations(
                         x * f64::from(context.transform_reference_dimensions.0)
                     } else {
                         *x
-                    };
+                    } + frame.translate_percent_offset_px.0;
                     let y = if frame.translate_percent_axes & 0b10 != 0 {
                         y * f64::from(context.transform_reference_dimensions.1)
                     } else {
                         *y
-                    };
+                    } + frame.translate_percent_offset_px.1;
                     frame.value = QiCutValue::Vector2 { x, y };
                     frame.translate_percent_axes = 0;
+                    frame.translate_percent_offset_px = (0.0, 0.0);
                 }
             }
         }
@@ -12652,6 +12687,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                     background_layer_values: None,
                     background_gradient_signatures: None,
                     translate_percent_axes: 0,
+                    translate_percent_offset_px: (0.0, 0.0),
                     background_size_contains_auto: false,
                     background_size_auto_layers: None,
                     deferred_transform_declarations: None,
@@ -12666,6 +12702,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 background_layer_values: None,
                 background_gradient_signatures: None,
                 translate_percent_axes: 0,
+                translate_percent_offset_px: (0.0, 0.0),
                 background_size_contains_auto: false,
                 background_size_auto_layers: None,
                 deferred_transform_declarations: None,
