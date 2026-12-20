@@ -20392,7 +20392,8 @@ pub(super) fn qicut_selected_clip_animation_value(
             | QiCutAnimatedProperty::BackgroundGradientSize
             | QiCutAnimatedProperty::BackgroundImagePosition
             | QiCutAnimatedProperty::BackgroundImageSize
-            | QiCutAnimatedProperty::TextColor => None,
+            | QiCutAnimatedProperty::TextColor
+            | QiCutAnimatedProperty::ShapeColor => None,
             QiCutAnimatedProperty::MaskRotationDeg => Some(QiCutValue::Scalar {
                 value: clip.visual.mask.unwrap_or_default().rotation_deg,
             }),
@@ -20566,7 +20567,8 @@ pub(super) fn qicut_selected_clip_static_transform_value(
         | QiCutAnimatedProperty::BackgroundGradientSize
         | QiCutAnimatedProperty::BackgroundImagePosition
         | QiCutAnimatedProperty::BackgroundImageSize
-        | QiCutAnimatedProperty::TextColor => None,
+        | QiCutAnimatedProperty::TextColor
+        | QiCutAnimatedProperty::ShapeColor => None,
         QiCutAnimatedProperty::MaskRotationDeg => {
             Some(format!("{:.3}", clip.visual.mask?.rotation_deg))
         }
@@ -21539,7 +21541,7 @@ fn qicut_parse_clip_keyframe_value(
             .ok_or_else(|| "Keyframe value must contain finite numbers".to_owned())
     };
     match property {
-        QiCutAnimatedProperty::TextColor => {
+        QiCutAnimatedProperty::TextColor | QiCutAnimatedProperty::ShapeColor => {
             let value = value_text.trim();
             if qicut_css_color_rgba(value).is_none() {
                 return Err("Enter a CSS named color or hexadecimal color".to_owned());
@@ -27690,6 +27692,14 @@ fn qicut_composition_layer_animation_baseline(
                 value: color.clone(),
             })
         }
+        QiCutAnimatedProperty::ShapeColor => {
+            let qicut_project::QiCutLayerContent::Shape { fill, .. } = &layer.content else {
+                return None;
+            };
+            Some(QiCutValue::Color {
+                value: fill.clone(),
+            })
+        }
         QiCutAnimatedProperty::MaskPosition => {
             let mask = visual.mask.unwrap_or_default();
             Some(QiCutValue::Vector2 {
@@ -27867,6 +27877,12 @@ fn qicut_composition_layer_static_transform_value(
                 return None;
             };
             Some(color.clone())
+        }
+        QiCutAnimatedProperty::ShapeColor => {
+            let qicut_project::QiCutLayerContent::Shape { fill, .. } = &layer.content else {
+                return None;
+            };
+            Some(fill.clone())
         }
         QiCutAnimatedProperty::MaskPosition => {
             let mask = visual.mask?;
@@ -28079,6 +28095,20 @@ fn qicut_set_selected_composition_layer_static_transform(
         return qicut_apply_command(
             QiCutEditCommand::SetLayerContent { layer_id, content },
             format!("Set composition text color to {value}"),
+        );
+    }
+    if property == QiCutAnimatedProperty::ShapeColor {
+        let QiCutValue::Color { value } = value else {
+            return Err("Shape color requires a CSS color value".to_owned());
+        };
+        let mut content = layer.content.clone();
+        let qicut_project::QiCutLayerContent::Shape { fill, .. } = &mut content else {
+            return Err("Shape color requires a shape composition layer".to_owned());
+        };
+        *fill = value.clone();
+        return qicut_apply_command(
+            QiCutEditCommand::SetLayerContent { layer_id, content },
+            format!("Set composition shape color to {value}"),
         );
     }
     if property == QiCutAnimatedProperty::StrokeTrimPercent {

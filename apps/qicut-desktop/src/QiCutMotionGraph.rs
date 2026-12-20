@@ -515,7 +515,7 @@ fn qicut_motion_graph_property_bounds(
         QiCutAnimatedProperty::MaskSize => Some((0.5, 1_000.0)),
         QiCutAnimatedProperty::TextGradientPosition => Some((-10_000.0, 10_000.0)),
         QiCutAnimatedProperty::TextGradientSize => Some((0.01, 10_000.0)),
-        QiCutAnimatedProperty::TextColor => None,
+        QiCutAnimatedProperty::TextColor | QiCutAnimatedProperty::ShapeColor => None,
         QiCutAnimatedProperty::BackgroundGradientPosition => Some((-10_000.0, 10_000.0)),
         QiCutAnimatedProperty::BackgroundImagePosition => Some((-10_000.0, 10_000.0)),
         QiCutAnimatedProperty::BackgroundImageSize => Some((0.01, 10_000.0)),

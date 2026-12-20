@@ -618,6 +618,17 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
             "Linear and Bezier interpolate premultiplied sRGB channels and alpha; Hold keeps the prior color."
         ),
         descriptor!(
+            Property::ShapeColor,
+            "shape_color",
+            QICUT_LAYER_TARGET_ONLY,
+            "color",
+            "css_srgb_color",
+            Rule::CssColor,
+            r##"{"kind":"color","value":"#FF8800"}"##,
+            "Composition shape layer fill, including a solid CSS background imported as a rectangle.",
+            "Linear and Bezier interpolate premultiplied sRGB channels and alpha; Hold keeps the prior color."
+        ),
+        descriptor!(
             Property::BackgroundGradientPosition,
             "background_gradient_position",
             QICUT_LAYER_TARGET_ONLY,

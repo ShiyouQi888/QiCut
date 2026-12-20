@@ -3323,7 +3323,10 @@ impl QiCutAnimationTrack {
                 })
             }
             (QiCutValue::Color { value: left_value }, QiCutValue::Color { value: right_value })
-                if self.property == QiCutAnimatedProperty::TextColor =>
+                if matches!(
+                    self.property,
+                    QiCutAnimatedProperty::TextColor | QiCutAnimatedProperty::ShapeColor
+                ) =>
             {
                 Some(QiCutValue::Color {
                     value: qicut_interpolate_css_color(left_value, right_value, amount)?,
@@ -3428,6 +3431,7 @@ pub enum QiCutAnimatedProperty {
     TextGradientPosition,
     TextGradientSize,
     TextColor,
+    ShapeColor,
     CustomMaskCss,
     FilterBrightness,
     FilterContrast,
@@ -5533,6 +5537,16 @@ impl QiCutProject {
                             "text_color_animation_on_non_text_layer",
                             &animation_path,
                             "The text color property can only be animated on a text layer.",
+                        );
+                    }
+                    if animation.property == QiCutAnimatedProperty::ShapeColor
+                        && !matches!(&layer.content, QiCutLayerContent::Shape { .. })
+                    {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "shape_color_animation_on_non_shape_layer",
+                            &animation_path,
+                            "The shape color property can only be animated on a shape layer.",
                         );
                     }
                     if matches!(

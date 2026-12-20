@@ -5801,19 +5801,38 @@ impl QiCutRenderEngine {
                         )?,
                     )
                 }
-                QiCutLayerContent::Shape { shape, fill } => (
-                    layer.visual.width_px.unwrap_or(composition.width),
-                    layer.visual.height_px.unwrap_or(composition.height),
-                    qicut_shape_layer_filter(
-                        *shape,
-                        fill,
-                        layer.visual.width_px.unwrap_or(composition.width),
-                        layer.visual.height_px.unwrap_or(composition.height),
-                        &rate,
-                        composition.duration_us,
-                        index,
-                    ),
-                ),
+                QiCutLayerContent::Shape { shape, fill } => {
+                    let width = layer.visual.width_px.unwrap_or(composition.width);
+                    let height = layer.visual.height_px.unwrap_or(composition.height);
+                    let color_track = layer.animations.iter().find(|track| {
+                        track.property == QiCutAnimatedProperty::ShapeColor
+                            && !track.keyframes.is_empty()
+                    });
+                    let source = color_track
+                        .and_then(|track| {
+                            qicut_animated_shape_layer_filter(
+                                *shape,
+                                track,
+                                width,
+                                height,
+                                &rate,
+                                composition.duration_us,
+                                index,
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            qicut_shape_layer_filter(
+                                *shape,
+                                fill,
+                                width,
+                                height,
+                                &rate,
+                                composition.duration_us,
+                                index,
+                            )
+                        });
+                    (width, height, source)
+                }
                 QiCutLayerContent::Particles { field } => {
                     let rendered = Builder::new()
                         .prefix(&format!("QiCut-particles-{index:04}-"))
@@ -9661,6 +9680,60 @@ fn qicut_shape_layer_filter(
     format!("{source}[qicut_layer_source_{index}]")
 }
 
+fn qicut_animated_shape_layer_filter(
+    shape: QiCutShape,
+    track: &QiCutAnimationTrack,
+    width: u32,
+    height: u32,
+    frame_rate: &str,
+    duration_us: u64,
+    index: usize,
+) -> Option<String> {
+    let source = qicut_animated_shape_color_filter(
+        shape,
+        track,
+        width,
+        height,
+        frame_rate,
+        &qicut_seconds(duration_us),
+    )?;
+    Some(format!("{source}[qicut_layer_source_{index}]"))
+}
+
+fn qicut_animated_shape_color_filter(
+    shape: QiCutShape,
+    track: &QiCutAnimationTrack,
+    width: u32,
+    height: u32,
+    frame_rate: &str,
+    duration: &str,
+) -> Option<String> {
+    let red =
+        qicut_animation_expression(track, "T", QiCutAnimationComponent::ColorPremultipliedRed)?;
+    let green =
+        qicut_animation_expression(track, "T", QiCutAnimationComponent::ColorPremultipliedGreen)?;
+    let blue =
+        qicut_animation_expression(track, "T", QiCutAnimationComponent::ColorPremultipliedBlue)?;
+    let alpha = qicut_animation_expression(track, "T", QiCutAnimationComponent::ColorAlpha)?;
+    let mask = match shape {
+        QiCutShape::Rectangle => "1".to_owned(),
+        QiCutShape::Line => "if(between(Y,(H-max(2,H*0.02))/2,(H+max(2,H*0.02))/2),1,0)".to_owned(),
+        QiCutShape::Ellipse => {
+            "if(lt(pow((X-W/2)/max(W/2,1),2)+pow((Y-H/2)/max(H/2,1),2),1),1,0)".to_owned()
+        }
+    };
+    let unpremultiply =
+        |channel: &str| format!("if(gt(({alpha}),0.000001),({channel})/({alpha})*255,0)");
+    let alpha_expression = format!("({alpha})*255*({mask})");
+    Some(format!(
+        "color=c=black@0:s={width}x{height}:r={frame_rate}:d={duration},format=rgba,geq=r='{}':g='{}':b='{}':a='{}'",
+        qicut_escape_filter_expression(&unpremultiply(&red)),
+        qicut_escape_filter_expression(&unpremultiply(&green)),
+        qicut_escape_filter_expression(&unpremultiply(&blue)),
+        qicut_escape_filter_expression(&alpha_expression),
+    ))
+}
+
 fn qicut_layer_dimensions(
     visual: &qicut_project::QiCutLayerVisual,
     composition_width: u32,
@@ -13205,10 +13278,10 @@ enum QiCutAnimationComponent {
     DropShadowGreen,
     DropShadowBlue,
     DropShadowAlpha,
-    TextColorPremultipliedRed,
-    TextColorPremultipliedGreen,
-    TextColorPremultipliedBlue,
-    TextColorAlpha,
+    ColorPremultipliedRed,
+    ColorPremultipliedGreen,
+    ColorPremultipliedBlue,
+    ColorAlpha,
     CornerTopLeftX,
     CornerTopLeftY,
     CornerTopRightX,
@@ -13229,10 +13302,10 @@ fn qicut_animation_expression(
             if matches!(
                 component,
                 QiCutAnimationComponent::Scalar
-                    | QiCutAnimationComponent::TextColorPremultipliedRed
-                    | QiCutAnimationComponent::TextColorPremultipliedGreen
-                    | QiCutAnimationComponent::TextColorPremultipliedBlue
-                    | QiCutAnimationComponent::TextColorAlpha
+                    | QiCutAnimationComponent::ColorPremultipliedRed
+                    | QiCutAnimationComponent::ColorPremultipliedGreen
+                    | QiCutAnimationComponent::ColorPremultipliedBlue
+                    | QiCutAnimationComponent::ColorAlpha
             ) {
                 format!("{number:.8}")
             } else {
@@ -13338,16 +13411,16 @@ fn qicut_animation_component_value(
         (QiCutAnimationComponent::DropShadowAlpha, QiCutValue::DropShadow { alpha, .. }) => {
             Some(*alpha)
         }
-        (QiCutAnimationComponent::TextColorPremultipliedRed, QiCutValue::Color { .. }) => {
+        (QiCutAnimationComponent::ColorPremultipliedRed, QiCutValue::Color { .. }) => {
             text_color.map(|[red, _, _, alpha]| f64::from(red) * f64::from(alpha) / 65_025.0)
         }
-        (QiCutAnimationComponent::TextColorPremultipliedGreen, QiCutValue::Color { .. }) => {
+        (QiCutAnimationComponent::ColorPremultipliedGreen, QiCutValue::Color { .. }) => {
             text_color.map(|[_, green, _, alpha]| f64::from(green) * f64::from(alpha) / 65_025.0)
         }
-        (QiCutAnimationComponent::TextColorPremultipliedBlue, QiCutValue::Color { .. }) => {
+        (QiCutAnimationComponent::ColorPremultipliedBlue, QiCutValue::Color { .. }) => {
             text_color.map(|[_, _, blue, alpha]| f64::from(blue) * f64::from(alpha) / 65_025.0)
         }
-        (QiCutAnimationComponent::TextColorAlpha, QiCutValue::Color { .. }) => {
+        (QiCutAnimationComponent::ColorAlpha, QiCutValue::Color { .. }) => {
             text_color.map(|[_, _, _, alpha]| f64::from(alpha) / 255.0)
         }
         (QiCutAnimationComponent::CornerTopLeftX, QiCutValue::CornerRadii { value }) => {
@@ -13383,22 +13456,16 @@ fn qicut_text_color_filter_options(
     time: &str,
 ) -> Option<String> {
     let track = track.filter(|track| !track.keyframes.is_empty())?;
-    let red = qicut_animation_expression(
-        track,
-        time,
-        QiCutAnimationComponent::TextColorPremultipliedRed,
-    )?;
+    let red =
+        qicut_animation_expression(track, time, QiCutAnimationComponent::ColorPremultipliedRed)?;
     let green = qicut_animation_expression(
         track,
         time,
-        QiCutAnimationComponent::TextColorPremultipliedGreen,
+        QiCutAnimationComponent::ColorPremultipliedGreen,
     )?;
-    let blue = qicut_animation_expression(
-        track,
-        time,
-        QiCutAnimationComponent::TextColorPremultipliedBlue,
-    )?;
-    let alpha = qicut_animation_expression(track, time, QiCutAnimationComponent::TextColorAlpha)?;
+    let blue =
+        qicut_animation_expression(track, time, QiCutAnimationComponent::ColorPremultipliedBlue)?;
+    let alpha = qicut_animation_expression(track, time, QiCutAnimationComponent::ColorAlpha)?;
     let channel = |value: &str| {
         format!("%{{eif:clip((({value})/max(({alpha}),0.000001))*255+0.5,0,255):x:2}}")
     };

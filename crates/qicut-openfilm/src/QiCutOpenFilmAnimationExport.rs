@@ -419,6 +419,7 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations(
                     | QiCutAnimatedProperty::TextGradientPosition
                     | QiCutAnimatedProperty::TextGradientSize
                     | QiCutAnimatedProperty::TextColor
+                    | QiCutAnimatedProperty::ShapeColor
             )
         })
     {
@@ -484,6 +485,7 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations(
             QiCutAnimatedProperty::TextGradientPosition => "text_gradient_position",
             QiCutAnimatedProperty::TextGradientSize => "text_gradient_size",
             QiCutAnimatedProperty::TextColor => "text_color",
+            QiCutAnimatedProperty::ShapeColor => "shape_color",
             _ => unreachable!("CSS track property was validated above"),
         };
         let name = format!("qicut_layer_{layer_index:04}_{property_name}");
@@ -1259,6 +1261,7 @@ fn qicut_openfilm_animation_property_name(property: QiCutAnimatedProperty) -> Op
         | QiCutAnimatedProperty::TextGradientPosition
         | QiCutAnimatedProperty::TextGradientSize
         | QiCutAnimatedProperty::TextColor
+        | QiCutAnimatedProperty::ShapeColor
         | QiCutAnimatedProperty::Text => return None,
     })
 }
@@ -1579,6 +1582,12 @@ fn qicut_openfilm_animation_declaration(
                 return None;
             };
             format!("color: {value};")
+        }
+        QiCutAnimatedProperty::ShapeColor => {
+            let QiCutValue::Color { value } = value else {
+                return None;
+            };
+            format!("background-color: {value};")
         }
         QiCutAnimatedProperty::MaskPosition
         | QiCutAnimatedProperty::MaskSize

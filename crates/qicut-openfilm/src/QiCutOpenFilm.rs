@@ -574,6 +574,7 @@ struct QiCutCssAnimationContext<'a> {
     clip_path_base_geometry: Option<QiCutOpenFilmClipPathRectGeometry>,
     static_transform: Option<QiCutOpenFilmTransform>,
     allow_text_color: bool,
+    allow_background_color: bool,
     text_color_baseline: Option<&'a str>,
     background_layer_index: Option<usize>,
     background_geometry_only: bool,
@@ -584,6 +585,7 @@ struct QiCutCssKeyframeOptions {
     allow_stroke_trim: bool,
     allow_background_gradient_geometry: bool,
     allow_text_color: bool,
+    allow_background_color: bool,
 }
 
 #[derive(Default)]
@@ -1035,6 +1037,7 @@ impl QiCutOpenFilmImporter {
                         clip_path_base_geometry,
                         static_transform,
                         allow_text_color: false,
+                        allow_background_color: false,
                         text_color_baseline: None,
                         background_layer_index: None,
                         background_geometry_only: false,
@@ -1360,6 +1363,7 @@ impl QiCutOpenFilmImporter {
                         clip_path_base_geometry,
                         static_transform,
                         allow_text_color: false,
+                        allow_background_color: false,
                         text_color_baseline: None,
                         background_layer_index: None,
                         background_geometry_only: false,
@@ -1888,6 +1892,7 @@ impl QiCutOpenFilmImporter {
                 allow_stroke_trim: true,
                 allow_background_gradient_geometry: true,
                 allow_text_color: true,
+                allow_background_color: true,
             },
             &mut page.diagnostics,
         );
@@ -1982,6 +1987,7 @@ impl QiCutOpenFilmImporter {
                                 allow_stroke_trim: true,
                                 allow_background_gradient_geometry: true,
                                 allow_text_color: true,
+                                allow_background_color: true,
                             },
                             &mut scoped_diagnostics,
                         );
@@ -2266,6 +2272,8 @@ impl QiCutOpenFilmImporter {
             } else {
                 None
             };
+            let background_animation_paints =
+                qicut_page_background_paints(declarations, has_text).0;
             let animation_context = QiCutCssAnimationContext {
                 keyframes: node_css_keyframes,
                 clip_duration_us: page_duration_us,
@@ -2278,6 +2286,9 @@ impl QiCutOpenFilmImporter {
                 clip_path_base_geometry,
                 static_transform,
                 allow_text_color: has_text && !is_svg && !is_image,
+                allow_background_color: background_animation_paints
+                    .iter()
+                    .any(|paint| matches!(paint, QiCutOpenFilmPageBackgroundPaint::Solid(_))),
                 text_color_baseline: animation_text_color.as_deref(),
                 background_layer_index: qicut_static_page_background_image_sources(declarations)
                     .map(|_| 0),
@@ -2289,8 +2300,6 @@ impl QiCutOpenFilmImporter {
                 animation_context,
                 &mut page.diagnostics,
             );
-            let background_animation_paints =
-                qicut_page_background_paints(declarations, has_text).0;
             let background_gradient_animations = qicut_page_parse_background_gradient_animations(
                 element,
                 declarations,
@@ -2405,7 +2414,10 @@ impl QiCutOpenFilmImporter {
                     .filter(|track| {
                         !matches!(
                             track.property,
-                            QiCutAnimatedProperty::Text | QiCutAnimatedProperty::StrokeTrimPercent
+                            QiCutAnimatedProperty::Text
+                                | QiCutAnimatedProperty::TextColor
+                                | QiCutAnimatedProperty::ShapeColor
+                                | QiCutAnimatedProperty::StrokeTrimPercent
                         )
                     })
                     .cloned()
@@ -2442,6 +2454,8 @@ impl QiCutOpenFilmImporter {
                         !matches!(
                             track.property,
                             QiCutAnimatedProperty::Text
+                                | QiCutAnimatedProperty::TextColor
+                                | QiCutAnimatedProperty::ShapeColor
                                 | QiCutAnimatedProperty::StrokeTrimPercent
                                 | QiCutAnimatedProperty::BackgroundGradientPosition
                                 | QiCutAnimatedProperty::BackgroundGradientSize
@@ -2466,6 +2480,7 @@ impl QiCutOpenFilmImporter {
                                     track.property,
                                     QiCutAnimatedProperty::BackgroundImagePosition
                                         | QiCutAnimatedProperty::BackgroundImageSize
+                                        | QiCutAnimatedProperty::TextColor
                                 )
                             })
                             .cloned()
@@ -2487,6 +2502,7 @@ impl QiCutOpenFilmImporter {
                                 clip_path_base_geometry,
                                 static_transform,
                                 allow_text_color: has_text && !is_svg && !is_image,
+                                allow_background_color: false,
                                 text_color_baseline: animation_text_color.as_deref(),
                                 background_layer_index: Some(image_index),
                                 background_geometry_only: true,
@@ -2653,6 +2669,7 @@ impl QiCutOpenFilmImporter {
                         clip_path_base_geometry: None,
                         static_transform: None,
                         allow_text_color: false,
+                        allow_background_color: false,
                         text_color_baseline: None,
                         background_layer_index: None,
                         background_geometry_only: false,
@@ -2813,7 +2830,10 @@ impl QiCutOpenFilmImporter {
                         background_gradient: None,
                     },
                     visual: layer_visual,
-                    animations: layer_animations,
+                    animations: layer_animations
+                        .into_iter()
+                        .filter(|track| track.property != QiCutAnimatedProperty::ShapeColor)
+                        .collect(),
                     text_animation: None,
                 });
                 layer_node_indexes.push((node_index, 2_u8));
@@ -3213,7 +3233,11 @@ impl QiCutOpenFilmImporter {
                                 text_transform,
                             },
                             visual: text_layer_visual,
-                            animations: layer_animations.clone(),
+                            animations: layer_animations
+                                .iter()
+                                .filter(|track| track.property != QiCutAnimatedProperty::ShapeColor)
+                                .cloned()
+                                .collect(),
                             text_animation: replacement_animation,
                         });
                         layer_node_indexes.push((node_index, 2_u8));
@@ -3254,7 +3278,10 @@ impl QiCutOpenFilmImporter {
                         .unwrap_or_else(|| "Page image".to_owned()),
                     content,
                     visual: layer_visual,
-                    animations: layer_animations,
+                    animations: layer_animations
+                        .into_iter()
+                        .filter(|track| track.property != QiCutAnimatedProperty::ShapeColor)
+                        .collect(),
                     text_animation: None,
                 });
                 layer_node_indexes.push((node_index, 2_u8));
@@ -6937,6 +6964,7 @@ fn qicut_page_push_background_layers(
                     | QiCutAnimatedProperty::BackgroundGradientSize
                     | QiCutAnimatedProperty::BackgroundImagePosition
                     | QiCutAnimatedProperty::BackgroundImageSize
+                    | QiCutAnimatedProperty::TextColor
             )
         })
         .cloned()
@@ -6959,7 +6987,11 @@ fn qicut_page_push_background_layers(
                 let height = visual.height_px.unwrap_or(viewport_dimensions.1).max(1);
                 match qicut_page_background_gradient_svg(fill, width, height) {
                     Ok(svg) => {
-                        let mut layer_animations = element_animations.clone();
+                        let mut layer_animations = element_animations
+                            .iter()
+                            .filter(|track| track.property != QiCutAnimatedProperty::ShapeColor)
+                            .cloned()
+                            .collect::<Vec<_>>();
                         if let Some(gradient_layer_animations) = gradient_animations
                             .iter()
                             .find(|animation| animation.css_layer_index == *css_layer_index)
@@ -7021,7 +7053,11 @@ fn qicut_page_push_background_layers(
                 fill: "#FFFFFF".to_owned(),
             },
             visual: qicut_page_background_visual(visual, Some(&shadow_effects[index])),
-            animations: element_animations.clone(),
+            animations: element_animations
+                .iter()
+                .filter(|track| track.property != QiCutAnimatedProperty::ShapeColor)
+                .cloned()
+                .collect(),
             text_animation: None,
         });
         layer_node_indexes.push((node_index, paint_slot));
@@ -8581,6 +8617,7 @@ fn qicut_parse_css_keyframes(
         allow_stroke_trim,
         allow_background_gradient_geometry,
         allow_text_color,
+        allow_background_color,
     } = options;
     let mut parsed_keyframes = Vec::new();
     for (header, body) in qicut_css_blocks(css) {
@@ -8798,6 +8835,7 @@ fn qicut_parse_css_keyframes(
                 ) && !(allow_stroke_trim
                     && matches!(property.as_str(), "--fx-trim" | "stroke-dashoffset"))
                     && !(allow_text_color && property == "color")
+                    && !(allow_background_color && property == "background-color")
                     && qicut_openfilm_face_retouch_parameter(property).is_none()
                     && qicut_openfilm_face_retouch_pigment(property).is_none()
             }) {
@@ -8828,6 +8866,7 @@ fn qicut_parse_css_keyframes(
                     allow_stroke_trim,
                     allow_background_gradient_geometry,
                     allow_text_color,
+                    allow_background_color,
                 },
                 diagnostics,
             );
@@ -9080,6 +9119,7 @@ struct QiCutCssKeyframeParseOptions<'a> {
     allow_stroke_trim: bool,
     allow_background_gradient_geometry: bool,
     allow_text_color: bool,
+    allow_background_color: bool,
 }
 
 fn qicut_parse_css_background_geometry_keyframe_value(
@@ -9308,6 +9348,7 @@ fn qicut_parse_css_keyframe_values(
         allow_stroke_trim,
         allow_background_gradient_geometry,
         allow_text_color,
+        allow_background_color,
     } = options;
     let declaration = |property: &str| {
         declarations
@@ -9531,6 +9572,31 @@ fn qicut_parse_css_keyframe_values(
                     1,
                     format!(
                         "@keyframes {animation_name} has an unsupported text color value; use a CSS named color, hexadecimal color, or supported color function."
+                    ),
+                );
+            }
+        }
+    }
+    if allow_background_color
+        && keyframe_declarations
+            .iter()
+            .any(|(property, _)| property == "background-color")
+        && let Some(value) = declaration("background-color")
+    {
+        match qicut_page_color_to_native(value) {
+            Some(value) => values.push((
+                QiCutAnimatedProperty::ShapeColor,
+                false,
+                QiCutValue::Color { value },
+            )),
+            None => {
+                invalid.push(QiCutAnimatedProperty::ShapeColor);
+                qicut_push_diagnostic(
+                    diagnostics,
+                    "invalid_css_keyframe_value",
+                    1,
+                    format!(
+                        "@keyframes {animation_name} has an unsupported background-color value; use a CSS named color, hexadecimal, rgb(), rgba(), hsl(), or hsla() color."
                     ),
                 );
             }
@@ -11743,6 +11809,16 @@ fn qicut_parse_css_visual_animation_from_declarations(
             );
             continue;
         }
+        if css_track.property == QiCutAnimatedProperty::ShapeColor
+            && !context.allow_background_color
+        {
+            qicut_css_animation_warning(
+                element,
+                diagnostics,
+                "background-color keyframes are imported only for a static solid background layer",
+            );
+            continue;
+        }
         if matches!(
             css_track.property,
             QiCutAnimatedProperty::BackgroundGradientPosition
@@ -13425,6 +13501,20 @@ fn qicut_css_visual_animation_baseline(
                 qicut_page_css_value(declarations, "color").unwrap_or("black"),
             )
             .unwrap_or_else(|| "#000000".to_owned()),
+        },
+        QiCutAnimatedProperty::ShapeColor => QiCutValue::Color {
+            value: qicut_page_css_value(declarations, "background-color")
+                .and_then(qicut_page_color_to_native)
+                .or_else(|| {
+                    qicut_page_background_paints(declarations, false)
+                        .0
+                        .into_iter()
+                        .find_map(|paint| match paint {
+                            QiCutOpenFilmPageBackgroundPaint::Solid(fill) => Some(fill),
+                            QiCutOpenFilmPageBackgroundPaint::Gradient { .. } => None,
+                        })
+                })
+                .unwrap_or_else(|| "#000000".to_owned()),
         },
         QiCutAnimatedProperty::MaskPosition => {
             let mask = visual.mask.unwrap_or_default();
@@ -15931,6 +16021,9 @@ async fn qicut_append_static_page_pseudo_layers(
                 clip_path_base_geometry: None,
                 static_transform,
                 allow_text_color: has_text,
+                allow_background_color: background_paints
+                    .iter()
+                    .any(|paint| matches!(paint, QiCutOpenFilmPageBackgroundPaint::Solid(_))),
                 text_color_baseline: has_text.then_some(color.as_str()),
                 background_layer_index: qicut_static_page_background_image_sources(&declarations)
                     .map(|_| 0),
@@ -15993,6 +16086,8 @@ async fn qicut_append_static_page_pseudo_layers(
                         !matches!(
                             track.property,
                             QiCutAnimatedProperty::Text
+                                | QiCutAnimatedProperty::TextColor
+                                | QiCutAnimatedProperty::ShapeColor
                                 | QiCutAnimatedProperty::StrokeTrimPercent
                                 | QiCutAnimatedProperty::BackgroundGradientPosition
                                 | QiCutAnimatedProperty::BackgroundGradientSize
@@ -16041,6 +16136,7 @@ async fn qicut_append_static_page_pseudo_layers(
                                 clip_path_base_geometry: None,
                                 static_transform,
                                 allow_text_color: has_text,
+                                allow_background_color: false,
                                 text_color_baseline: has_text.then_some(color.as_str()),
                                 background_layer_index: Some(image_index),
                                 background_geometry_only: true,
@@ -16137,7 +16233,11 @@ async fn qicut_append_static_page_pseudo_layers(
                             name: format!("{} ::{label} image", node.element.tag),
                             content: QiCutLayerContent::Asset { asset_id },
                             visual: visual.clone(),
-                            animations: content_animations.clone(),
+                            animations: content_animations
+                                .iter()
+                                .filter(|track| track.property != QiCutAnimatedProperty::ShapeColor)
+                                .cloned()
+                                .collect(),
                             text_animation: None,
                         });
                         layer_node_indexes.push((node_index, paint_slot));
@@ -16178,7 +16278,11 @@ async fn qicut_append_static_page_pseudo_layers(
                         text_transform,
                     },
                     visual: text_layer_visual,
-                    animations: content_animations.clone(),
+                    animations: content_animations
+                        .iter()
+                        .filter(|track| track.property != QiCutAnimatedProperty::ShapeColor)
+                        .cloned()
+                        .collect(),
                     text_animation: None,
                 });
                 layer_node_indexes.push((node_index, paint_slot));
@@ -16207,6 +16311,8 @@ async fn qicut_append_static_page_pseudo_layers(
                                     !matches!(
                                         track.property,
                                         QiCutAnimatedProperty::Text
+                                            | QiCutAnimatedProperty::TextColor
+                                            | QiCutAnimatedProperty::ShapeColor
                                             | QiCutAnimatedProperty::StrokeTrimPercent
                                     )
                                 })
