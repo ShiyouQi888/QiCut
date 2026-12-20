@@ -527,6 +527,7 @@ fn qicut_update_workspace_width(hwnd: HWND) {
         }
         let width = client.right.max(0);
         qicut_timeline::qicut_resize_timeline_for_window(client.bottom);
+        qicut_editor::qicut_clamp_timeline_track_scroll_for_window();
         let inspector = qicut_editor::qicut_inspector_panel_width(width);
         let preferred = (width
             * qicut_workspace_splitters::qicut_workspace_media_panel_percent_tenths()

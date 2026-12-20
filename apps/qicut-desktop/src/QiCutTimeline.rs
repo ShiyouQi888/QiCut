@@ -21,13 +21,16 @@ const QICUT_TIMELINE_THUMBNAIL_MIN_CLIP_WIDTH_PX: i32 = 36;
 const QICUT_TIMELINE_THUMBNAIL_MAX_SAMPLES: usize = 8;
 const QICUT_TIMELINE_THUMBNAIL_CANDIDATE_LIMIT: usize = 96;
 const QICUT_TIMELINE_PANEL_HEIGHT_DEFAULT_PX: i32 = 340;
+const QICUT_TIMELINE_TRACK_AREA_CHROME_PX: i32 = 79;
 const QICUT_EMPTY_TIMELINE_VIEW_DURATION_US: u64 = 30_000_000;
 static QICUT_TIMELINE_PANEL_HEIGHT_PX: AtomicI32 =
     AtomicI32::new(QICUT_TIMELINE_PANEL_HEIGHT_DEFAULT_PX);
+static QICUT_TIMELINE_CLIENT_HEIGHT_PX: AtomicI32 = AtomicI32::new(900);
 static QICUT_TIMELINE_HEIGHT_CUSTOM: AtomicBool = AtomicBool::new(false);
 
 /// Keep the initial workspace proportions while retaining a user's splitter adjustment.
 pub(super) fn qicut_resize_timeline_for_window(client_height: i32) {
+    QICUT_TIMELINE_CLIENT_HEIGHT_PX.store(client_height.max(0), Ordering::Relaxed);
     if !QICUT_TIMELINE_HEIGHT_CUSTOM.load(Ordering::Relaxed) {
         // Fit the current sequence's first five expanded rows plus the toolbar and ruler.
         // Fall back to five medium rows before a project is loaded, and cap the reservation
@@ -302,7 +305,11 @@ pub(super) struct QiCutTimelineMotionLaneRow {
 }
 
 pub(super) fn qicut_timeline_track_viewport_height_px() -> i32 {
-    qicut_timeline_panel_height_px().saturating_sub(86).max(100)
+    let client_height = QICUT_TIMELINE_CLIENT_HEIGHT_PX.load(Ordering::Relaxed);
+    client_height
+        .saturating_sub(qicut_timeline_top(client_height))
+        .saturating_sub(QICUT_TIMELINE_TRACK_AREA_CHROME_PX)
+        .max(0)
 }
 
 pub(super) fn qicut_visible_track_rows_for_state(
@@ -777,7 +784,20 @@ pub(super) fn qicut_scroll_timeline_tracks(direction: i32) {
         })
     {
         let track_count = sequence.tracks.len();
-        let max_scroll = track_count.saturating_sub(1);
+        if track_count == 0 {
+            state.timeline_track_scroll = 0;
+            state.status = "The selected sequence has no tracks to scroll".to_owned();
+            return;
+        }
+        let visible_rows = qicut_visible_track_rows_for_state(sequence, 0, &state, None);
+        let all_tracks_fit = visible_rows.last().is_some_and(|row| {
+            row.track_index + 1 == track_count && row.visible_height_px == row.height_px
+        });
+        let max_scroll = if all_tracks_fit {
+            0
+        } else {
+            track_count.saturating_sub(1)
+        };
         let next_scroll = if direction < 0 {
             state
                 .timeline_track_scroll

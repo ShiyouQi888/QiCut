@@ -10823,19 +10823,33 @@ fn qicut_start_timeline_skim_worker(hwnd: HWND) {
 }
 
 fn qicut_clamp_timeline_track_scroll(state: &mut QiCutDesktopState) {
-    let track_count = state
-        .project
-        .as_ref()
-        .and_then(|project| {
-            project
-                .sequences
-                .iter()
-                .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
-        })
-        .map_or(0, |sequence| sequence.tracks.len());
-    state.timeline_track_scroll = state
-        .timeline_track_scroll
-        .min(track_count.saturating_sub(1));
+    let Some(sequence) = state.project.as_ref().and_then(|project| {
+        project
+            .sequences
+            .iter()
+            .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+    }) else {
+        state.timeline_track_scroll = 0;
+        return;
+    };
+    let track_count = sequence.tracks.len();
+    let visible_rows =
+        super::qicut_timeline::qicut_visible_track_rows_for_state(sequence, 0, state, None);
+    let all_tracks_fit = visible_rows.last().is_some_and(|row| {
+        row.track_index + 1 == track_count && row.visible_height_px == row.height_px
+    });
+    let max_scroll = if all_tracks_fit {
+        0
+    } else {
+        track_count.saturating_sub(1)
+    };
+    state.timeline_track_scroll = state.timeline_track_scroll.min(max_scroll);
+}
+
+pub(super) fn qicut_clamp_timeline_track_scroll_for_window() {
+    if let Some(mut state) = qicut_lock_state() {
+        qicut_clamp_timeline_track_scroll(&mut state);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -14452,6 +14466,7 @@ pub(super) fn qicut_update_timeline_panel_resize(cursor_y: i32, client_height: i
         .saturating_add(delta)
         .clamp(150, maximum_height_px);
     super::qicut_timeline::qicut_set_timeline_panel_height_px(resize.current_height_px);
+    qicut_clamp_timeline_track_scroll(&mut state);
 }
 
 pub(super) fn qicut_finish_timeline_panel_resize(cursor_y: i32, client_height: i32) {
@@ -14466,6 +14481,7 @@ pub(super) fn qicut_cancel_timeline_panel_resize() {
         && let Some(resize) = state.timeline_panel_resize.take()
     {
         super::qicut_timeline::qicut_set_timeline_panel_height_px(resize.original_height_px);
+        qicut_clamp_timeline_track_scroll(&mut state);
     }
 }
 

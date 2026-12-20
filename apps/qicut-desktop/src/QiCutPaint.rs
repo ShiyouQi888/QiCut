@@ -8612,6 +8612,16 @@ unsafe fn qicut_draw_timeline(
             .timeline_range
             .as_ref()
             .is_some_and(|(range_sequence_id, _)| range_sequence_id == &sequence.id);
+        let height_override = state
+            .timeline_track_resize
+            .as_ref()
+            .map(|drag| (drag.track_id.as_str(), drag.current_height_px));
+        let visible_rows = super::qicut_timeline::qicut_visible_track_rows_for_state(
+            sequence,
+            state.timeline_track_scroll,
+            state,
+            height_override,
+        );
         if right < 1000 {
             qicut_draw_text(
                 hdc,
@@ -8684,10 +8694,22 @@ unsafe fn qicut_draw_timeline(
                 ),
             );
             let sequence_name = sequence.name.chars().take(16).collect::<String>();
+            let track_summary = if visible_rows.len() < sequence.tracks.len() {
+                match (visible_rows.first(), visible_rows.last()) {
+                    (Some(first), Some(last)) => format!(
+                        "tracks {}–{}/{} · wheel",
+                        first.track_index + 1,
+                        last.track_index + 1,
+                        sequence.tracks.len()
+                    ),
+                    _ => format!("0/{} tracks visible · wheel", sequence.tracks.len()),
+                }
+            } else {
+                format!("{} tracks", sequence.tracks.len())
+            };
             let summary = format!(
-                "{}  ·  {} tracks  ·  {summary_duration}",
-                sequence_name,
-                sequence.tracks.len()
+                "{}  ·  {}  ·  {summary_duration}",
+                sequence_name, track_summary
             );
             let summary_width = summary.chars().count() as i32 * 7;
             let summary_left_bound = if has_range { 830 } else { track_left + 60 };
@@ -8763,16 +8785,6 @@ unsafe fn qicut_draw_timeline(
             top,
             view_start_us,
             view_duration_us,
-        );
-        let height_override = state
-            .timeline_track_resize
-            .as_ref()
-            .map(|drag| (drag.track_id.as_str(), drag.current_height_px));
-        let visible_rows = super::qicut_timeline::qicut_visible_track_rows_for_state(
-            sequence,
-            state.timeline_track_scroll,
-            state,
-            height_override,
         );
         let track_badges = super::qicut_timeline::qicut_timeline_track_badges(sequence);
         for row in &visible_rows {
@@ -9332,12 +9344,6 @@ unsafe fn qicut_draw_timeline(
                 },
                 0x00614EFF,
             );
-        }
-        if state.timeline_track_scroll > 0 {
-            qicut_draw_text(hdc, 18, top + 222, "More tracks above…", QICUT_TEXT_MUTED);
-        }
-        if state.timeline_track_scroll + visible_rows.len() < sequence.tracks.len() {
-            qicut_draw_text(hdc, 18, top + 240, "More tracks below…", QICUT_TEXT_MUTED);
         }
     }
 }
