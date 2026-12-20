@@ -10052,17 +10052,25 @@ fn qicut_timeline_clip_label(clip: &QiCutClip, state: &QiCutDesktopState) -> Str
             .as_ref()
             .and_then(|project| project.assets.iter().find(|asset| asset.id == *asset_id))
             .map(|asset| {
-                let path = asset
-                    .linked_source_path
+                asset
+                    .metadata
+                    .display_name
                     .as_deref()
-                    .unwrap_or(&asset.relative_path);
-                Path::new(path)
-                    .file_stem()
-                    .or_else(|| Path::new(path).file_name())
-                    .map_or_else(
-                        || asset_id.clone(),
-                        |name| name.to_string_lossy().into_owned(),
-                    )
+                    .filter(|name| !name.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        let path = asset
+                            .linked_source_path
+                            .as_deref()
+                            .unwrap_or(&asset.relative_path);
+                        Path::new(path)
+                            .file_name()
+                            .or_else(|| Path::new(&asset.relative_path).file_name())
+                            .map_or_else(
+                                || asset_id.clone(),
+                                |name| name.to_string_lossy().into_owned(),
+                            )
+                    })
             })
             .unwrap_or_else(|| asset_id.clone()),
         QiCutClipSource::Composition { composition_id } => state
