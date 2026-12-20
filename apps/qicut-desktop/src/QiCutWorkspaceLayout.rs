@@ -71,6 +71,8 @@ pub(super) const QICUT_AUDIO_LIBRARY_CARD_RECORDING_TOP: i32 = 214;
 pub(super) const QICUT_MEDIA_BOTTOM_RESERVE: i32 = 36;
 pub(super) const QICUT_TRANSFORM_COLOR_SLIDER_TOP: i32 = 326;
 pub(super) const QICUT_TRANSFORM_COLOR_SLIDER_ROW_HEIGHT: i32 = 31;
+pub(super) const QICUT_TRANSFORM_PROJECTION_TOP: i32 = 256;
+pub(super) const QICUT_LAYER_PROJECTION_TOP: i32 = 552;
 pub(super) const QICUT_SPEED_PRESET_TOP: i32 = 216;
 pub(super) const QICUT_SPEED_PRESET_HEIGHT: i32 = 28;
 
@@ -198,6 +200,19 @@ pub(super) fn qicut_transform_field_value_bounds(field: RECT) -> RECT {
         top: field.top + 3,
         right: field.right - 8,
         bottom: field.bottom - 3,
+    }
+}
+
+pub(super) fn qicut_transform_projection_bounds(left: i32, right: i32) -> RECT {
+    qicut_transform_projection_bounds_at(left, right, QICUT_TRANSFORM_PROJECTION_TOP)
+}
+
+pub(super) fn qicut_transform_projection_bounds_at(left: i32, right: i32, top: i32) -> RECT {
+    RECT {
+        left: (right - 132).max(left + 96),
+        top,
+        right: right - 12,
+        bottom: top + 22,
     }
 }
 

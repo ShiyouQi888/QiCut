@@ -69,19 +69,19 @@ use qicut_project::{
     QiCutTextAnimation, QiCutTextDirection, QiCutTextOrder, QiCutTextPreset, QiCutTextSplit,
     QiCutTextTransform, QiCutTimelineMarker, QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor,
     QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
-    QiCutTrackKind, QiCutTransformAnchor, QiCutValue, qicut_animated_property_value_is_valid,
-    qicut_auto_time_caption_words, qicut_build_canvas_template, qicut_builtin_input_transform,
-    qicut_builtin_output_transform, qicut_canvas_material, qicut_canvas_template_catalog,
-    qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
-    qicut_caption_visual_style_from_styles, qicut_clip_motion_preset_catalog,
-    qicut_convert_ctf_lut_to_cube, qicut_css_color_rgba, qicut_export_canvas_template,
-    qicut_import_canvas_template, qicut_parse_subtitle_document, qicut_snap_clip_start_excluding,
-    qicut_snap_clip_start_for_duration, qicut_timeline_marker_position_us,
-    qicut_update_caption_animation_preset, qicut_update_caption_cue_placement,
-    qicut_update_caption_look_for_cue, qicut_update_caption_look_for_cues,
-    qicut_update_caption_look_styles, qicut_update_caption_visual_styles_for_cue,
-    qicut_update_caption_visual_styles_for_cues, qicut_update_caption_visual_styles_for_track,
-    qicut_update_caption_word_effect_styles,
+    QiCutTrackKind, QiCutTransformAnchor, QiCutTransformProjection, QiCutValue,
+    qicut_animated_property_value_is_valid, qicut_auto_time_caption_words,
+    qicut_build_canvas_template, qicut_builtin_input_transform, qicut_builtin_output_transform,
+    qicut_canvas_material, qicut_canvas_template_catalog, qicut_caption_cue_id,
+    qicut_caption_visual_style_for_cue, qicut_caption_visual_style_from_styles,
+    qicut_clip_motion_preset_catalog, qicut_convert_ctf_lut_to_cube, qicut_css_color_rgba,
+    qicut_export_canvas_template, qicut_import_canvas_template, qicut_parse_subtitle_document,
+    qicut_snap_clip_start_excluding, qicut_snap_clip_start_for_duration,
+    qicut_timeline_marker_position_us, qicut_update_caption_animation_preset,
+    qicut_update_caption_cue_placement, qicut_update_caption_look_for_cue,
+    qicut_update_caption_look_for_cues, qicut_update_caption_look_styles,
+    qicut_update_caption_visual_styles_for_cue, qicut_update_caption_visual_styles_for_cues,
+    qicut_update_caption_visual_styles_for_track, qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
     QiCutAudioExportFormat, QiCutAudioExportOptions, QiCutAudioPcmStream,
@@ -19962,6 +19962,40 @@ pub(super) fn qicut_set_selected_transform_slider(
     )
 }
 
+pub(super) fn qicut_selected_clip_transform_projection() -> Option<QiCutTransformProjection> {
+    let (clip, _, _, track_kind) = qicut_selected_clip_context().ok()?;
+    matches!(track_kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
+        .then_some(clip.visual.transform_3d.projection)
+}
+
+pub(super) fn qicut_set_selected_clip_transform_projection(
+    projection: QiCutTransformProjection,
+) -> Result<(), String> {
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    if !matches!(track_kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+        return Err("Select a visual clip to edit its 3D projection".to_owned());
+    }
+    if clip.visual.transform_3d.projection == projection {
+        return Ok(());
+    }
+    let mut visual = clip.visual;
+    visual.transform_3d.projection = projection;
+    qicut_apply_command(
+        QiCutEditCommand::SetClipVisual {
+            clip_id: clip.id,
+            visual,
+        },
+        match projection {
+            QiCutTransformProjection::Perspective => {
+                "Set clip 3D projection to perspective".to_owned()
+            }
+            QiCutTransformProjection::Orthographic => {
+                "Set clip 3D projection to orthographic".to_owned()
+            }
+        },
+    )
+}
+
 pub(super) fn qicut_adjust_selected_clip_property(
     property: QiCutDesktopClipProperty,
     direction: i32,
@@ -27557,6 +27591,21 @@ pub(super) fn qicut_selected_composition_layer_effects_in_state(
         .map_or_else(Vec::new, |layer| layer.visual.effects.clone())
 }
 
+pub(super) fn qicut_selected_composition_layer_transform_projection_in_state(
+    state: &QiCutDesktopState,
+) -> Option<QiCutTransformProjection> {
+    let project = state.project.as_ref()?;
+    let clip_id = state.selected_clip_id.as_deref()?;
+    let composition = qicut_selected_composition_in_project(project, clip_id)?;
+    let selected_id = state.selected_composition_layer_id.as_deref();
+    composition
+        .layers
+        .iter()
+        .find(|layer| Some(layer.id.as_str()) == selected_id)
+        .or_else(|| composition.layers.first())
+        .map(|layer| layer.visual.transform_3d.projection)
+}
+
 fn qicut_selected_composition_layer_visual()
 -> Result<(String, qicut_project::QiCutLayerVisual), String> {
     let mut state =
@@ -27582,6 +27631,34 @@ fn qicut_selected_composition_layer_visual()
     let visual = layer.visual.clone();
     state.selected_composition_layer_id = Some(layer_id.clone());
     Ok((layer_id, visual))
+}
+
+pub(super) fn qicut_selected_composition_layer_transform_projection()
+-> Option<QiCutTransformProjection> {
+    qicut_selected_composition_layer_visual()
+        .ok()
+        .map(|(_, visual)| visual.transform_3d.projection)
+}
+
+pub(super) fn qicut_set_selected_composition_layer_transform_projection(
+    projection: QiCutTransformProjection,
+) -> Result<(), String> {
+    let (layer_id, mut visual) = qicut_selected_composition_layer_visual()?;
+    if visual.transform_3d.projection == projection {
+        return Ok(());
+    }
+    visual.transform_3d.projection = projection;
+    qicut_apply_command(
+        QiCutEditCommand::SetLayerVisual { layer_id, visual },
+        match projection {
+            QiCutTransformProjection::Perspective => {
+                "Set composition layer 3D projection to perspective".to_owned()
+            }
+            QiCutTransformProjection::Orthographic => {
+                "Set composition layer 3D projection to orthographic".to_owned()
+            }
+        },
+    )
 }
 
 fn qicut_selected_composition_layer_animation_context()

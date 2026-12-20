@@ -15676,6 +15676,75 @@ unsafe fn qicut_show_timeline_lane_context_menu(
     true
 }
 
+unsafe fn qicut_choose_transform_projection(
+    hwnd: HWND,
+    bounds: RECT,
+    current: Option<qicut_project::QiCutTransformProjection>,
+) -> Option<qicut_project::QiCutTransformProjection> {
+    const QICUT_PROJECTION_PERSPECTIVE_COMMAND: i32 = 50_001;
+    const QICUT_PROJECTION_ORTHOGRAPHIC_COMMAND: i32 = 50_002;
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        qicut_set_status("Could not open the 3D projection menu".to_owned());
+        return None;
+    }
+    let menu_ready = unsafe {
+        AppendMenuW(
+            menu,
+            MF_STRING
+                | if current == Some(qicut_project::QiCutTransformProjection::Perspective) {
+                    MF_CHECKED
+                } else {
+                    0
+                },
+            QICUT_PROJECTION_PERSPECTIVE_COMMAND as usize,
+            qicut_wide("Perspective").as_ptr(),
+        ) != 0
+            && AppendMenuW(
+                menu,
+                MF_STRING
+                    | if current == Some(qicut_project::QiCutTransformProjection::Orthographic) {
+                        MF_CHECKED
+                    } else {
+                        0
+                    },
+                QICUT_PROJECTION_ORTHOGRAPHIC_COMMAND as usize,
+                qicut_wide("Orthographic").as_ptr(),
+            ) != 0
+    };
+    if !menu_ready {
+        unsafe { DestroyMenu(menu) };
+        qicut_set_status("Could not populate the 3D projection menu".to_owned());
+        return None;
+    }
+    let mut point = POINT {
+        x: bounds.left,
+        y: bounds.bottom,
+    };
+    unsafe { ClientToScreen(hwnd, &mut point) };
+    let selected = unsafe {
+        TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            null(),
+        )
+    };
+    unsafe { DestroyMenu(menu) };
+    match selected {
+        QICUT_PROJECTION_PERSPECTIVE_COMMAND => {
+            Some(qicut_project::QiCutTransformProjection::Perspective)
+        }
+        QICUT_PROJECTION_ORTHOGRAPHIC_COMMAND => {
+            Some(qicut_project::QiCutTransformProjection::Orthographic)
+        }
+        _ => None,
+    }
+}
+
 unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
@@ -15723,6 +15792,44 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let inspector_mode = qicut_editor::qicut_lock_state()
         .map(|state| state.inspector_mode)
         .unwrap_or_default();
+    if visual_properties && inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Transform {
+        let bounds = qicut_workspace_layout::qicut_transform_projection_bounds(left, right);
+        if (bounds.left..bounds.right).contains(&x) && (bounds.top..bounds.bottom).contains(&y) {
+            let current = qicut_editor::qicut_selected_clip_transform_projection();
+            let projection = unsafe { qicut_choose_transform_projection(hwnd, bounds, current) };
+            if let Some(projection) = projection
+                && let Err(error) =
+                    qicut_editor::qicut_set_selected_clip_transform_projection(projection)
+            {
+                qicut_set_status(format!("3D projection edit failed: {error}"));
+            }
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+            return true;
+        }
+    }
+    if inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Animation
+        && qicut_editor::qicut_selected_composition_layer_animation_target()
+    {
+        let bounds = qicut_workspace_layout::qicut_transform_projection_bounds_at(
+            left,
+            right,
+            qicut_workspace_layout::QICUT_LAYER_PROJECTION_TOP,
+        );
+        if (bounds.left..bounds.right).contains(&x) && (bounds.top..bounds.bottom).contains(&y) {
+            let current = qicut_editor::qicut_selected_composition_layer_transform_projection();
+            let projection = unsafe { qicut_choose_transform_projection(hwnd, bounds, current) };
+            if let Some(projection) = projection
+                && let Err(error) =
+                    qicut_editor::qicut_set_selected_composition_layer_transform_projection(
+                        projection,
+                    )
+            {
+                qicut_set_status(format!("3D layer projection edit failed: {error}"));
+            }
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+            return true;
+        }
+    }
     let reset_section_top = match inspector_mode {
         qicut_editor::QiCutDesktopInspectorMode::Color => Some(96),
         qicut_editor::QiCutDesktopInspectorMode::Transform => match y {

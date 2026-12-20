@@ -487,6 +487,8 @@ Animated text gradient geometry: clipped text `background-position` and `backgro
 
 # QiCut：OpenFilm 完整复刻对照表
 
+2026-12-20 Native 3D projection controls: the Win32 Transform inspector now switches selected timeline clips between perspective and orthographic projection; the Animation inspector exposes the same choice when a composition layer is the animation target. Both changes preserve depth/rotation channels and commit through the existing revision-checked, undoable `SetClipVisual`/`SetLayerVisual` commands. Offline desktop compilation and strict Clippy pass; no tests or hands-on UI interaction were run.
+
 2026-12-20 原生 OpenFilm 工程导入：Win32 File 菜单与工作区 File 命令现可导入根目录 `film.html`，复用 CLI/MCP 的静态导入器，不启动浏览器或执行脚本。若目录没有 QiCut manifest，会在同目录创建并打开；若已存在工程，UI 明确确认后使用 revision-checked `ReplaceProjectContent` 撤销事务替换媒体、字体、LUT、序列和合成。导入诊断以 `QiCut-OpenFilm-Import-*.json` 持久记录；管理字体/LUT 文件仅在工程提交失败且同 operation ID 重试未确认提交时清理。验证：Windows desktop locked offline check、严格 Clippy、格式、QiCut source-naming 和 diff 检查通过；未运行测试或真实 OpenFilm 工程导入。
 
 2026-12-20 导入目标确认与并发保护：桌面导入在工程快照读取后显示替换确认，规范化 `film.html` 路径用于确认和 manifest 查找；已有工程沿用弹窗前捕获的 revision，确认期间发生的并发编辑会导致事务冲突。确认时目录尚无 manifest、但之后出现工程时，原子创建失败而不会覆盖该工程。locked offline desktop check、严格 Clippy、格式、QiCut source-naming 和 diff 检查通过；未运行测试。

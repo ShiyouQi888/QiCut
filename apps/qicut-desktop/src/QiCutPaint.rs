@@ -4,7 +4,8 @@ use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutCanvasBoard, QiCutCanvasNode, QiCutCanvasNodeKind,
     QiCutClip, QiCutClipSource, QiCutEffect, QiCutFaceRetouchParameter, QiCutProject,
     QiCutRational, QiCutReviewRegion, QiCutSequence, QiCutTimelineMarkerColor,
-    QiCutTimelineMovePreset, QiCutTrack, QiCutTrackKind, qicut_timeline_marker_position_us,
+    QiCutTimelineMovePreset, QiCutTrack, QiCutTrackKind, QiCutTransformProjection,
+    qicut_timeline_marker_position_us,
 };
 use windows_sys::Win32::{
     Foundation::{COLORREF, POINT, RECT},
@@ -3943,6 +3944,23 @@ unsafe fn qicut_draw_inspector_content(
                 (0.0, 1.0),
                 &format!("{:.0}%", clip.visual.opacity * 100.0),
             );
+            qicut_draw_text(
+                hdc,
+                left + 16,
+                super::qicut_workspace_layout::QICUT_TRANSFORM_PROJECTION_TOP + 5,
+                "3D Projection",
+                QICUT_TEXT_MUTED,
+            );
+            let projection_label = match clip.visual.transform_3d.projection {
+                QiCutTransformProjection::Perspective => "Perspective",
+                QiCutTransformProjection::Orthographic => "Orthographic",
+            };
+            qicut_draw_inspector_button(
+                hdc,
+                super::qicut_workspace_layout::qicut_transform_projection_bounds(left, right),
+                projection_label,
+                QICUT_ACCENT,
+            );
             qicut_fill_rect(
                 hdc,
                 RECT {
@@ -4214,13 +4232,39 @@ unsafe fn qicut_draw_inspector_content(
                         "ANIMATION · Set adds a playhead keyframe",
                         QICUT_TEXT_MUTED,
                     );
-                    qicut_draw_text(
-                        hdc,
-                        left + 16,
-                        562,
-                        "Static base · scale relative to sequence",
-                        QICUT_TEXT_MUTED,
-                    );
+                    if state.composition_layer_animation_target
+                        && let Some(projection) = qicut_editor::
+                            qicut_selected_composition_layer_transform_projection_in_state(state)
+                    {
+                        qicut_draw_text(
+                            hdc,
+                            left + 16,
+                            super::qicut_workspace_layout::QICUT_LAYER_PROJECTION_TOP + 5,
+                            "3D Projection",
+                            QICUT_TEXT_MUTED,
+                        );
+                        qicut_draw_inspector_button(
+                            hdc,
+                            super::qicut_workspace_layout::qicut_transform_projection_bounds_at(
+                                left,
+                                right,
+                                super::qicut_workspace_layout::QICUT_LAYER_PROJECTION_TOP,
+                            ),
+                            match projection {
+                                QiCutTransformProjection::Perspective => "Perspective",
+                                QiCutTransformProjection::Orthographic => "Orthographic",
+                            },
+                            QICUT_ACCENT,
+                        );
+                    } else {
+                        qicut_draw_text(
+                            hdc,
+                            left + 16,
+                            562,
+                            "Static base · scale relative to sequence",
+                            QICUT_TEXT_MUTED,
+                        );
+                    }
                     qicut_draw_keyframe_bezier_graph(hdc, state, left, right, bottom);
                 }
                 super::qicut_editor::QiCutDesktopInspectorMode::TextAnimation => {
