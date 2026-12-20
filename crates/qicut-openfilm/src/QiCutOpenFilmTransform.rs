@@ -69,6 +69,39 @@ pub(super) fn qicut_parse_css_transform_with_reference_dimensions_and_limits(
     maximum_bytes: usize,
     maximum_functions: usize,
 ) -> Result<QiCutOpenFilmTransform, String> {
+    qicut_parse_css_transform_with_reference_dimensions_and_limits_inner(
+        value,
+        stage_dimensions,
+        reference_dimensions,
+        maximum_bytes,
+        maximum_functions,
+        false,
+    )
+}
+
+pub(super) fn qicut_parse_css_animation_transform_with_reference_dimensions(
+    value: &str,
+    stage_dimensions: (u32, u32),
+    reference_dimensions: (u32, u32),
+) -> Result<QiCutOpenFilmTransform, String> {
+    qicut_parse_css_transform_with_reference_dimensions_and_limits_inner(
+        value,
+        stage_dimensions,
+        reference_dimensions,
+        4096,
+        16,
+        true,
+    )
+}
+
+fn qicut_parse_css_transform_with_reference_dimensions_and_limits_inner(
+    value: &str,
+    stage_dimensions: (u32, u32),
+    reference_dimensions: (u32, u32),
+    maximum_bytes: usize,
+    maximum_functions: usize,
+    allow_zero_scale: bool,
+) -> Result<QiCutOpenFilmTransform, String> {
     let value = value.trim();
     if value.eq_ignore_ascii_case("none") {
         return Ok(QiCutOpenFilmTransform {
@@ -88,6 +121,7 @@ pub(super) fn qicut_parse_css_transform_with_reference_dimensions_and_limits(
     let mut matrix = QiCutOpenFilmTransformMatrix::IDENTITY;
     let mut remaining = value;
     let mut function_count = 0_usize;
+    let mut zero_scale_rotation_hint_deg = 0.0;
     while !remaining.trim().is_empty() {
         function_count += 1;
         if function_count > maximum_functions {
@@ -105,17 +139,31 @@ pub(super) fn qicut_parse_css_transform_with_reference_dimensions_and_limits(
         }
         let close = qicut_transform_function_close(remaining, open)?;
         let arguments = &remaining[open + 1..close];
+        if allow_zero_scale && matches!(name.as_str(), "rotate" | "rotatez") {
+            let values = qicut_transform_arguments(arguments);
+            if let Some(angle) = values.first() {
+                zero_scale_rotation_hint_deg += super::qicut_parse_css_angle(angle)?;
+            }
+        }
         let function = qicut_parse_css_transform_function(
             &name,
             arguments,
             stage_dimensions,
             reference_dimensions,
+            allow_zero_scale,
         )?;
         matrix = matrix.qicut_multiply(function);
         remaining = &remaining[close + 1..];
     }
 
-    qicut_decompose_css_transform(matrix)
+    let mut transform = qicut_decompose_css_transform(matrix, allow_zero_scale)?;
+    if transform.scale_x == 0.0
+        && transform.scale_y == 0.0
+        && zero_scale_rotation_hint_deg.is_finite()
+    {
+        transform.rotation_deg = zero_scale_rotation_hint_deg;
+    }
+    Ok(transform)
 }
 
 fn qicut_transform_function_close(value: &str, open: usize) -> Result<usize, String> {
@@ -140,6 +188,7 @@ fn qicut_parse_css_transform_function(
     arguments: &str,
     stage_dimensions: (u32, u32),
     reference_dimensions: (u32, u32),
+    allow_zero_scale: bool,
 ) -> Result<QiCutOpenFilmTransformMatrix, String> {
     let values = qicut_transform_arguments(arguments);
     match name {
@@ -187,14 +236,14 @@ fn qicut_parse_css_transform_function(
         "scale" | "scalex" | "scaley" => {
             let (scale_x, scale_y) = match name {
                 "scale" if (1..=2).contains(&values.len()) => {
-                    let x = qicut_transform_scale(values[0])?;
-                    let y = values
-                        .get(1)
-                        .map_or(Ok(x), |value| qicut_transform_scale(value))?;
+                    let x = qicut_transform_scale(values[0], allow_zero_scale)?;
+                    let y = values.get(1).map_or(Ok(x), |value| {
+                        qicut_transform_scale(value, allow_zero_scale)
+                    })?;
                     (x, y)
                 }
                 "scalex" | "scaley" if values.len() == 1 => {
-                    let scale = qicut_transform_scale(values[0])?;
+                    let scale = qicut_transform_scale(values[0], allow_zero_scale)?;
                     if name == "scalex" {
                         (scale, 1.0)
                     } else {
@@ -287,33 +336,73 @@ fn qicut_transform_arguments(value: &str) -> Vec<&str> {
     }
 }
 
-fn qicut_transform_scale(value: &str) -> Result<f64, String> {
+fn qicut_transform_scale(value: &str, allow_zero_scale: bool) -> Result<f64, String> {
     let scale = value
         .trim()
         .parse::<f64>()
         .map_err(|_| "scale factors must be numeric".to_owned())?;
-    if !scale.is_finite() || !(0.01..=32.0).contains(&scale) {
-        return Err("scale factors must be within 0.01..=32".to_owned());
+    let in_range = (0.01..=32.0).contains(&scale) || (allow_zero_scale && scale == 0.0);
+    if !scale.is_finite() || !in_range {
+        return Err(if allow_zero_scale {
+            "scale factors must be zero or within 0.01..=32".to_owned()
+        } else {
+            "scale factors must be within 0.01..=32".to_owned()
+        });
     }
     Ok(scale)
 }
 
 fn qicut_decompose_css_transform(
     matrix: QiCutOpenFilmTransformMatrix,
+    allow_zero_scale: bool,
 ) -> Result<QiCutOpenFilmTransform, String> {
-    let scale_x = matrix.a.hypot(matrix.b);
-    let determinant = matrix.a * matrix.d - matrix.b * matrix.c;
-    let scale_y = determinant / scale_x;
-    let orthogonality = matrix.a * matrix.c + matrix.b * matrix.d;
+    let first_axis_length = matrix.a.hypot(matrix.b);
+    let second_axis_length = matrix.c.hypot(matrix.d);
+    let (scale_x, scale_y, rotation_deg) = if allow_zero_scale
+        && first_axis_length <= f64::EPSILON
+        && second_axis_length <= f64::EPSILON
+    {
+        (0.0, 0.0, 0.0)
+    } else if allow_zero_scale && first_axis_length <= f64::EPSILON {
+        (
+            0.0,
+            second_axis_length,
+            (-matrix.c).atan2(matrix.d).to_degrees(),
+        )
+    } else if allow_zero_scale && second_axis_length <= f64::EPSILON {
+        (
+            first_axis_length,
+            0.0,
+            matrix.b.atan2(matrix.a).to_degrees(),
+        )
+    } else {
+        let determinant = matrix.a * matrix.d - matrix.b * matrix.c;
+        let scale_y = determinant / first_axis_length;
+        let orthogonality = matrix.a * matrix.c + matrix.b * matrix.d;
+        if !first_axis_length.is_finite()
+            || !scale_y.is_finite()
+            || !(0.01..=32.0).contains(&first_axis_length)
+            || !(0.01..=32.0).contains(&scale_y)
+            || orthogonality.abs() > first_axis_length * scale_y * 1e-7
+        {
+            return Err(
+                "transform contains skew, reflection, or scale outside 0.01..=32".to_owned(),
+            );
+        }
+        (
+            first_axis_length,
+            scale_y,
+            matrix.b.atan2(matrix.a).to_degrees(),
+        )
+    };
     if !scale_x.is_finite()
         || !scale_y.is_finite()
-        || !(0.01..=32.0).contains(&scale_x)
-        || !(0.01..=32.0).contains(&scale_y)
-        || orthogonality.abs() > scale_x * scale_y * 1e-7
+        || !((0.01..=32.0).contains(&scale_x) || (allow_zero_scale && scale_x == 0.0))
+        || !((0.01..=32.0).contains(&scale_y) || (allow_zero_scale && scale_y == 0.0))
+        || !rotation_deg.is_finite()
     {
         return Err("transform contains skew, reflection, or scale outside 0.01..=32".to_owned());
     }
-    let rotation_deg = matrix.b.atan2(matrix.a).to_degrees();
     if !matrix.e.is_finite()
         || !matrix.f.is_finite()
         || matrix.e.abs() > 65_536.0

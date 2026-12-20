@@ -162,8 +162,8 @@ use qicut_openfilm_svg::{
     qicut_split_svg_circle,
 };
 use qicut_openfilm_transform::{
-    QiCutOpenFilmTransform, qicut_parse_css_transform,
-    qicut_parse_css_transform_with_reference_dimensions,
+    QiCutOpenFilmTransform, qicut_parse_css_animation_transform_with_reference_dimensions,
+    qicut_parse_css_transform, qicut_parse_css_transform_with_reference_dimensions,
     qicut_parse_css_transform_with_reference_dimensions_and_limits,
 };
 use qicut_project::{
@@ -194,6 +194,7 @@ const QICUT_OPENFILM_MAX_BACKGROUND_GRADIENT_LAYERS: usize = 16;
 const QICUT_OPENFILM_MAX_PAGE_NODES: usize = 10_000;
 const QICUT_OPENFILM_MAX_SCRIPT_METADATA_BYTES: usize = 1024 * 1024;
 const QICUT_OPENFILM_MAX_ANIMATION_ITERATIONS: usize = 256;
+const QICUT_OPENFILM_MAX_CSS_ANIMATION_LIST_ITEMS: usize = 256;
 const QICUT_OPENFILM_MAX_EXPANDED_ANIMATION_KEYFRAMES: usize = 16_384;
 const QICUT_OPENFILM_MAX_STEPS_PER_SEGMENT: usize = 16_384;
 const QICUT_OPENFILM_CUSTOM_MASK_KEYFRAME_LIMIT: usize = 32;
@@ -9088,13 +9089,17 @@ fn qicut_parse_css_keyframe_values(
             qicut_parse_static_css_transform(declarations, stage_dimensions, reference_dimensions)
                 .map_err(|(_, message)| message)
         } else if has_percentage {
-            qicut_parse_css_transform_with_reference_dimensions(
+            qicut_parse_css_animation_transform_with_reference_dimensions(
                 value,
                 stage_dimensions,
                 reference_dimensions,
             )
         } else {
-            qicut_parse_css_transform(value, stage_dimensions)
+            qicut_parse_css_animation_transform_with_reference_dimensions(
+                value,
+                stage_dimensions,
+                stage_dimensions,
+            )
         };
         match parsed_transform {
             Ok(transform) => {
@@ -9726,6 +9731,20 @@ fn qicut_css_split_top_level(value: &str, delimiter: char) -> Vec<&str> {
     parts
 }
 
+fn qicut_css_is_supported_animation_list_property(property: &str) -> bool {
+    matches!(
+        property,
+        "animation-name"
+            | "animation-duration"
+            | "animation-timing-function"
+            | "animation-fill-mode"
+            | "animation-delay"
+            | "animation-iteration-count"
+            | "animation-direction"
+            | "animation-play-state"
+    )
+}
+
 fn qicut_css_trim_escaped_whitespace(value: &str) -> &str {
     let bytes = value.as_bytes();
     let mut start = 0;
@@ -9901,35 +9920,35 @@ fn qicut_parse_css_visual_animations(
     let animation_value = declarations
         .iter()
         .rev()
-        .find(|(property, _)| property == "animation")
-        .map(|(_, value)| value.as_str());
-    let animation_list = animation_value
-        .map(|value| qicut_css_split_top_level(value, ','))
-        .unwrap_or_default();
-    if animation_list.len() > 1
-        && declarations
-            .iter()
-            .any(|(property, _)| property.starts_with("animation-"))
-    {
+        .find(|(property, _)| matches!(property.as_str(), "animation" | "animation-name"));
+    let animation_count = animation_value.map_or_else(
+        || {
+            declarations
+                .iter()
+                .filter(|(property, _)| qicut_css_is_supported_animation_list_property(property))
+                .map(|(_, value)| qicut_css_split_top_level(value, ',').len())
+                .max()
+                .unwrap_or(1)
+        },
+        |(_, value)| qicut_css_split_top_level(value, ',').len(),
+    );
+    if animation_count > QICUT_OPENFILM_MAX_CSS_ANIMATION_LIST_ITEMS {
         qicut_css_animation_warning(
             element,
             diagnostics,
-            "multiple animation shorthands combined with animation longhands are not converted",
+            &format!(
+                "CSS animation lists exceed the {QICUT_OPENFILM_MAX_CSS_ANIMATION_LIST_ITEMS}-item conversion limit"
+            ),
         );
         return QiCutCssVisualAnimations::default();
     }
-    let overrides = if animation_list.is_empty() {
-        vec![None]
-    } else {
-        animation_list.iter().copied().map(Some).collect()
-    };
     let mut tracks = Vec::new();
     let mut orthographic_rotation = false;
-    for animation_override in overrides {
+    for animation_index in 0..animation_count {
         tracks.extend(qicut_parse_css_visual_animation_from_declarations(
             element,
             declarations,
-            animation_override,
+            animation_index,
             &context,
             &mut orthographic_rotation,
             diagnostics,
@@ -10288,7 +10307,7 @@ fn qicut_css_clip_path_visual_tracks(
 fn qicut_parse_css_visual_animation_from_declarations(
     element: &QiCutOpenFilmElement,
     declarations: &[(String, String)],
-    animation_override: Option<&str>,
+    animation_index: usize,
     context: &QiCutCssAnimationContext<'_>,
     orthographic_rotation: &mut bool,
     diagnostics: &mut Vec<QiCutDiagnostic>,
@@ -10313,8 +10332,11 @@ fn qicut_parse_css_visual_animation_from_declarations(
     let mut has_animation = false;
     let mut unsupported = None;
     for (property, declared_value) in declarations {
-        let value = if property == "animation" {
-            animation_override.unwrap_or(declared_value).to_owned()
+        let value = if property == "animation"
+            || qicut_css_is_supported_animation_list_property(property)
+        {
+            let values = qicut_css_split_top_level(declared_value, ',');
+            values[animation_index % values.len()].to_owned()
         } else {
             declared_value.clone()
         };
@@ -11228,7 +11250,9 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 (QiCutAnimatedProperty::Scale, QiCutValue::Vector2 { x, y })
                     if css_track.relative_to_base =>
                 {
-                    if !(0.01..=32.0).contains(x) || !(0.01..=32.0).contains(y) {
+                    if !((0.01..=32.0).contains(x) || *x == 0.0)
+                        || !((0.01..=32.0).contains(y) || *y == 0.0)
+                    {
                         qicut_css_animation_warning(
                             element,
                             diagnostics,
