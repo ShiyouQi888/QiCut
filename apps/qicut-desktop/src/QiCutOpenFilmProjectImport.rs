@@ -26,6 +26,9 @@ pub(super) fn qicut_spawn(hwnd: HWND, selected_film_path: PathBuf) -> Result<(),
         .as_ref()
         .map(|store| store.snapshot().map_err(|error| error.to_string()))
         .transpose()?;
+    if !unsafe { super::qicut_confirm_openfilm_project_import(hwnd, &film_path) } {
+        return Ok(());
+    }
     let (project_id, project_name, expected_revision) = match existing_project {
         Some(project) => (project.project_id, project.name, Some(project.revision)),
         None => {

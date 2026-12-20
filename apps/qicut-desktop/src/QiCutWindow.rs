@@ -7561,13 +7561,7 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
         QICUT_BUTTON_PROJECT_PACKAGE => qicut_show_project_package_menu(hwnd),
         QICUT_BUTTON_IMPORT_OPENFILM => {
             unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::ImportOpenFilm) }
-                .map(|path| {
-                    if unsafe { qicut_confirm_openfilm_project_import(hwnd, &path) } {
-                        qicut_openfilm_project_import::qicut_spawn(hwnd, path)
-                    } else {
-                        Ok(())
-                    }
-                })
+                .map(|path| qicut_openfilm_project_import::qicut_spawn(hwnd, path))
                 .unwrap_or(Ok(()))
         }
         QICUT_BUTTON_IMPORT => unsafe { qicut_choose_media_files(hwnd) }
@@ -7996,6 +7990,28 @@ enum QiCutFileDialogPurpose {
 }
 
 unsafe fn qicut_confirm_openfilm_project_import(hwnd: HWND, film_path: &Path) -> bool {
+    let film_path = match std::fs::canonicalize(film_path) {
+        Ok(path) if path.file_name().and_then(|name| name.to_str()) == Some("film.html") => path,
+        Ok(_) => {
+            let prompt =
+                qicut_wide("Choose the root-level film.html file from an OpenFilm project folder.");
+            let title = qicut_wide("QiCut — Invalid OpenFilm Project");
+            unsafe {
+                MessageBoxW(hwnd, prompt.as_ptr(), title.as_ptr(), MB_ICONWARNING);
+            }
+            return false;
+        }
+        Err(error) => {
+            let prompt = qicut_wide(&format!(
+                "Could not resolve the selected film.html: {error}"
+            ));
+            let title = qicut_wide("QiCut — OpenFilm Import Unavailable");
+            unsafe {
+                MessageBoxW(hwnd, prompt.as_ptr(), title.as_ptr(), MB_ICONWARNING);
+            }
+            return false;
+        }
+    };
     let Some(project_root) = film_path.parent() else {
         return true;
     };

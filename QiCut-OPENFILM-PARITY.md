@@ -449,6 +449,8 @@ Animated text gradient geometry: clipped text `background-position` and `backgro
 
 2026-12-20 原生 OpenFilm 工程导入：Win32 File 菜单与工作区 File 命令现可导入根目录 `film.html`，复用 CLI/MCP 的静态导入器，不启动浏览器或执行脚本。若目录没有 QiCut manifest，会在同目录创建并打开；若已存在工程，UI 明确确认后使用 revision-checked `ReplaceProjectContent` 撤销事务替换媒体、字体、LUT、序列和合成。导入诊断以 `QiCut-OpenFilm-Import-*.json` 持久记录；管理字体/LUT 文件仅在工程提交失败且同 operation ID 重试未确认提交时清理。验证：Windows desktop locked offline check、严格 Clippy、格式、QiCut source-naming 和 diff 检查通过；未运行测试或真实 OpenFilm 工程导入。
 
+2026-12-20 导入目标确认与并发保护：桌面导入在工程快照读取后显示替换确认，规范化 `film.html` 路径用于确认和 manifest 查找；已有工程沿用弹窗前捕获的 revision，确认期间发生的并发编辑会导致事务冲突。确认时目录尚无 manifest、但之后出现工程时，原子创建失败而不会覆盖该工程。locked offline desktop check、严格 Clippy、格式、QiCut source-naming 和 diff 检查通过；未运行测试。
+
 2026-12-18 原生工作区 Transitions 标签不再是单一占位按钮：显示 OpenFilm 对应的 26 个运动转场预设卡片，支持滚轮分页和起止条目提示；点击卡片通过现有 revision 校验、双片段约束和单笔撤销事务应用 Move 转场，完整转场/片段动画菜单保留其余类型。卡片绘制和命中共用 `QiCutWorkspaceLayout` 几何，时间线分隔与素材区保留边界一致。离线 desktop/MCP 编译和严格 Clippy 通过；卡片滚动、实际双片段应用及视觉验收仍待运行桌面手工确认。
 2026-12-05 原生字幕时间线拖拽：字幕 cue 现在可在原生时间线上直接移动，并拖动左右边缘修剪起止时间；拖动显示实时范围预览，吸附开启时对齐序列帧、片段/字幕边界与标记，松开后按开始时 revision 以单笔可撤销命令提交，Escape 或鼠标捕获丢失取消。锁定轨道不允许拖动。cargo fmt --all、离线 locked workspace 检查和严格 Clippy 通过；未运行测试或手工 UI 交互验收，完整复刻继续推进。
 
