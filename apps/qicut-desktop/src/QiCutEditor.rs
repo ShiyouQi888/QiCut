@@ -1174,6 +1174,7 @@ pub(super) fn qicut_library_transitions(
                     .catalog_name()
                     .to_lowercase()
                     .contains(query.as_str())
+                || preset.group_label().to_lowercase().contains(query.as_str())
                 || preset.catalog_id().to_lowercase().contains(query.as_str())
         })
         .collect()

@@ -54,11 +54,22 @@ pub enum QiCutTimelineMovePreset {
     ZoomIn,
     ZoomOut,
     Spin,
+    CameraZoomThrough,
+    CameraPullBack,
+    CameraWhipLeft,
+    CameraWhipRight,
+    CameraWhipUp,
+    CameraWhipDown,
+    CameraSpin,
+    CameraSpinBack,
+    CameraFlashZoom,
+    CameraBlur,
+    CameraShake,
 }
 
 impl QiCutTimelineMovePreset {
-    /// OpenFilm's complete built-in move transition catalog, in source catalog order.
-    pub const ALL: [Self; 26] = [
+    /// OpenFilm's regular move transitions, in their source catalog order.
+    pub const MOVE: [Self; 26] = [
         Self::PushLeft,
         Self::PushRight,
         Self::PushUp,
@@ -87,17 +98,86 @@ impl QiCutTimelineMovePreset {
         Self::Spin,
     ];
 
+    /// OpenFilm's camera cut transitions, from `library/catalogs/motions.json`.
+    pub const CAMERA_CUT: [Self; 11] = [
+        Self::CameraZoomThrough,
+        Self::CameraPullBack,
+        Self::CameraWhipLeft,
+        Self::CameraWhipRight,
+        Self::CameraWhipUp,
+        Self::CameraWhipDown,
+        Self::CameraSpin,
+        Self::CameraSpinBack,
+        Self::CameraFlashZoom,
+        Self::CameraBlur,
+        Self::CameraShake,
+    ];
+
+    /// Both OpenFilm transition groups in a stable order for tools and native menus.
+    pub const ALL: [Self; 37] = [
+        Self::PushLeft,
+        Self::PushRight,
+        Self::PushUp,
+        Self::PushDown,
+        Self::SlideLeft,
+        Self::SlideRight,
+        Self::SlideUp,
+        Self::SlideDown,
+        Self::RevealLeft,
+        Self::Squeeze,
+        Self::Flip,
+        Self::WipeRight,
+        Self::WipeLeft,
+        Self::WipeDown,
+        Self::WipeUp,
+        Self::SoftWipe,
+        Self::Iris,
+        Self::Diamond,
+        Self::SplitOpen,
+        Self::SplitAcross,
+        Self::BlurDissolve,
+        Self::BlurRush,
+        Self::FlashDissolve,
+        Self::ZoomIn,
+        Self::ZoomOut,
+        Self::Spin,
+        Self::CameraZoomThrough,
+        Self::CameraPullBack,
+        Self::CameraWhipLeft,
+        Self::CameraWhipRight,
+        Self::CameraWhipUp,
+        Self::CameraWhipDown,
+        Self::CameraSpin,
+        Self::CameraSpinBack,
+        Self::CameraFlashZoom,
+        Self::CameraBlur,
+        Self::CameraShake,
+    ];
+
     /// OpenFilm catalog default duration. Callers may request another duration.
     pub const fn default_duration_us(self) -> u64 {
         match self {
-            Self::Flip | Self::Iris | Self::Diamond => 700_000,
+            Self::Flip
+            | Self::Iris
+            | Self::Diamond
+            | Self::CameraZoomThrough
+            | Self::CameraPullBack
+            | Self::CameraSpin
+            | Self::CameraSpinBack
+            | Self::CameraBlur => 700_000,
+            Self::CameraWhipLeft
+            | Self::CameraWhipRight
+            | Self::CameraWhipUp
+            | Self::CameraWhipDown
+            | Self::CameraShake => 500_000,
+            Self::CameraFlashZoom => 600_000,
             Self::SoftWipe | Self::BlurDissolve => 800_000,
             Self::BlurRush => 500_000,
             _ => 600_000,
         }
     }
 
-    /// Stable identifier from OpenFilm's `transitions-move.json` catalog.
+    /// Stable identifier from OpenFilm's move or camera-cut catalog.
     pub const fn catalog_id(self) -> &'static str {
         match self {
             Self::PushLeft => "motions/move-push-left",
@@ -126,6 +206,17 @@ impl QiCutTimelineMovePreset {
             Self::ZoomIn => "motions/move-zoom-in",
             Self::ZoomOut => "motions/move-zoom-out",
             Self::Spin => "motions/move-spin",
+            Self::CameraZoomThrough => "motions/cut-zoom-through",
+            Self::CameraPullBack => "motions/cut-pull-back",
+            Self::CameraWhipLeft => "motions/cut-whip-left",
+            Self::CameraWhipRight => "motions/cut-whip-right",
+            Self::CameraWhipUp => "motions/cut-whip-up",
+            Self::CameraWhipDown => "motions/cut-whip-down",
+            Self::CameraSpin => "motions/cut-spin",
+            Self::CameraSpinBack => "motions/cut-spin-back",
+            Self::CameraFlashZoom => "motions/cut-flash-zoom",
+            Self::CameraBlur => "motions/cut-blur",
+            Self::CameraShake => "motions/cut-shake",
         }
     }
 
@@ -158,6 +249,51 @@ impl QiCutTimelineMovePreset {
             Self::ZoomIn => "Zoom in",
             Self::ZoomOut => "Zoom out",
             Self::Spin => "Spin",
+            Self::CameraZoomThrough => "Zoom through",
+            Self::CameraPullBack => "Pull back",
+            Self::CameraWhipLeft => "Whip left",
+            Self::CameraWhipRight => "Whip right",
+            Self::CameraWhipUp => "Whip up",
+            Self::CameraWhipDown => "Whip down",
+            Self::CameraSpin => "Spin",
+            Self::CameraSpinBack => "Spin back",
+            Self::CameraFlashZoom => "Flash zoom",
+            Self::CameraBlur => "Blur",
+            Self::CameraShake => "Shake cut",
+        }
+    }
+
+    pub const fn group(self) -> &'static str {
+        match self {
+            Self::CameraZoomThrough
+            | Self::CameraPullBack
+            | Self::CameraWhipLeft
+            | Self::CameraWhipRight
+            | Self::CameraWhipUp
+            | Self::CameraWhipDown
+            | Self::CameraSpin
+            | Self::CameraSpinBack
+            | Self::CameraFlashZoom
+            | Self::CameraBlur
+            | Self::CameraShake => "camera_cut",
+            _ => "move",
+        }
+    }
+
+    pub const fn group_label(self) -> &'static str {
+        match self {
+            Self::CameraZoomThrough
+            | Self::CameraPullBack
+            | Self::CameraWhipLeft
+            | Self::CameraWhipRight
+            | Self::CameraWhipUp
+            | Self::CameraWhipDown
+            | Self::CameraSpin
+            | Self::CameraSpinBack
+            | Self::CameraFlashZoom
+            | Self::CameraBlur
+            | Self::CameraShake => "Camera Cut",
+            _ => "Move",
         }
     }
 
@@ -189,6 +325,17 @@ impl QiCutTimelineMovePreset {
             Self::ZoomIn => "Zoom In",
             Self::ZoomOut => "Zoom Out",
             Self::Spin => "Spin",
+            Self::CameraZoomThrough => "Zoom Through",
+            Self::CameraPullBack => "Pull Back",
+            Self::CameraWhipLeft => "Whip Left",
+            Self::CameraWhipRight => "Whip Right",
+            Self::CameraWhipUp => "Whip Up",
+            Self::CameraWhipDown => "Whip Down",
+            Self::CameraSpin => "Camera Spin",
+            Self::CameraSpinBack => "Camera Spin Back",
+            Self::CameraFlashZoom => "Flash Zoom",
+            Self::CameraBlur => "Camera Blur",
+            Self::CameraShake => "Shake Cut",
         }
     }
 }

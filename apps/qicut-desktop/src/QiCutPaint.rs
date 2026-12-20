@@ -2203,13 +2203,24 @@ unsafe fn qicut_draw_transition_library(
                 QiCutTimelineMovePreset::PushDown
                 | QiCutTimelineMovePreset::SlideDown
                 | QiCutTimelineMovePreset::WipeDown => "↓",
+                QiCutTimelineMovePreset::CameraWhipLeft => "⇇",
+                QiCutTimelineMovePreset::CameraWhipRight => "⇉",
+                QiCutTimelineMovePreset::CameraWhipUp => "⇈",
+                QiCutTimelineMovePreset::CameraWhipDown => "⇊",
                 QiCutTimelineMovePreset::Iris => "◎",
                 QiCutTimelineMovePreset::Diamond => "◇",
-                QiCutTimelineMovePreset::Flip | QiCutTimelineMovePreset::Spin => "↻",
-                QiCutTimelineMovePreset::ZoomIn => "↗",
-                QiCutTimelineMovePreset::ZoomOut => "↙",
-                QiCutTimelineMovePreset::FlashDissolve => "✦",
-                QiCutTimelineMovePreset::BlurDissolve | QiCutTimelineMovePreset::BlurRush => "»",
+                QiCutTimelineMovePreset::Flip
+                | QiCutTimelineMovePreset::Spin
+                | QiCutTimelineMovePreset::CameraSpin
+                | QiCutTimelineMovePreset::CameraSpinBack => "↻",
+                QiCutTimelineMovePreset::ZoomIn | QiCutTimelineMovePreset::CameraZoomThrough => "↗",
+                QiCutTimelineMovePreset::ZoomOut | QiCutTimelineMovePreset::CameraPullBack => "↙",
+                QiCutTimelineMovePreset::FlashDissolve
+                | QiCutTimelineMovePreset::CameraFlashZoom => "✦",
+                QiCutTimelineMovePreset::BlurDissolve
+                | QiCutTimelineMovePreset::BlurRush
+                | QiCutTimelineMovePreset::CameraBlur => "»",
+                QiCutTimelineMovePreset::CameraShake => "↯",
                 _ => "↔",
             };
             qicut_draw_text(
@@ -2232,7 +2243,14 @@ unsafe fn qicut_draw_transition_library(
                 hdc,
                 text_left,
                 card.top + 37,
-                &format!("MOVE · {} ms", preset.default_duration_us() / 1_000),
+                &if preset.group() == "camera_cut" {
+                    format!(
+                        "CAMERA CUT · {:.1}s",
+                        preset.default_duration_us() as f64 / 1_000_000.0
+                    )
+                } else {
+                    format!("MOVE · {} ms", preset.default_duration_us() / 1_000)
+                },
                 QICUT_TEXT_MUTED,
             );
         }

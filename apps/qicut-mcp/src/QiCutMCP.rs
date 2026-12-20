@@ -1247,7 +1247,7 @@ pub struct QiCutTimelineTransitionApplyInput {
     pub transition_id: String,
     pub sequence_id: String,
     pub kind: QiCutTimelineTransitionKind,
-    /// Required for `move`; selects one of the 26 built-in OpenFilm move presets.
+    /// Required for `move`; selects one of 26 OpenFilm move or 11 camera-cut presets.
     pub move_preset: Option<QiCutTimelineMovePreset>,
     /// For a one-clip dip, fade its `in` or `out` edge; paired dips omit this value.
     pub edge: Option<QiCutTimelineTransitionEdge>,
@@ -8792,13 +8792,26 @@ impl QiCutMcpServer {
         });
         capabilities["timeline_transitions"] = json!({
             "available_kinds": ["fade_in", "fade_out", "dip_black", "dip_white", "dissolve", "crossfade", "move"],
-            "available_move_presets": QiCutTimelineMovePreset::ALL.map(|preset| json!({
+            "available_move_presets": QiCutTimelineMovePreset::MOVE.map(|preset| json!({
                 "id": preset,
+                "group": preset.group(),
                 "label": preset.label(),
                 "catalog_id": preset.catalog_id(),
                 "catalog_name": preset.catalog_name(),
                 "default_duration_us": preset.default_duration_us()
             })),
+            "available_camera_cut_presets": QiCutTimelineMovePreset::CAMERA_CUT.map(|preset| json!({
+                "id": preset,
+                "group": preset.group(),
+                "label": preset.label(),
+                "catalog_id": preset.catalog_id(),
+                "catalog_name": preset.catalog_name(),
+                "default_duration_us": preset.default_duration_us()
+            })),
+            "move_preset_groups": [
+                { "id": "move", "count": QiCutTimelineMovePreset::MOVE.len() },
+                { "id": "camera_cut", "count": QiCutTimelineMovePreset::CAMERA_CUT.len() }
+            ],
             "timebase": "integer_microseconds",
             "maximum_duration_us": 60000000,
             "persistence": "typed_project_records_with_per_target_fade_overlap_clip_and_ripple_snapshots",
@@ -8812,7 +8825,7 @@ impl QiCutMcpServer {
             "fade_and_dip_linking": "fade_in_fade_out_dip_black_and_dip_white_propagate_to_linked_clips_whose_matching_edge_is_within_1500_microseconds; each_target_uses_its_supported_audio_and_picture_fade_channels; resizing_and_removal_preserve_each_target_prior_state",
             "dissolve_behavior": "splits_the_incoming_clip_and_every_edge_aligned_link_group_member_into_matching_head_and_rest_clips; creates_native_overlay_or_audio_transition_tracks_for_each_head; fades_supported_incoming_and_outgoing_audio_channels; preserves_link_groups_and_exact_original_snapshots_for_resize_remove_and_delete",
             "crossfade_behavior": "requires_two_registered_audio_assets_on_audio_tracks; splits_the_incoming_clip_and_every_edge_aligned_link_group_member_into_matching_audio_heads_and_rests; creates_a_native_audio_transition_track_for_each_head; captures_outgoing_linked_audio_fades_and_restores_prior_states",
-            "move_behavior": "requires_two_adjacent_picture_clips_and_one_of_26_openfilm_move_presets; supports push_slide_reveal_squeeze_flip_wipe_soft_wipe_iris_diamond_split_blur_flash_zoom_and_spin; applies native transform_mask_and_filter_keyframes to primary and edge_aligned linked picture members; splits linked incoming audio and picture members; crossfades supported audio channels; preserves prior fades and exact original snapshots",
+            "move_behavior": "requires_two_adjacent_picture_clips_and_one_of_26_openfilm_move_or_11_camera_cut_presets; camera_cut IDs use the motions/cut-* namespace and include zoom_through_pull_back_whip_left_right_up_down_spin_spin_back_flash_zoom_blur_and_shake; applies native transform_mask_and_filter_keyframes to primary and edge_aligned linked picture members; splits linked incoming audio and picture members; crossfades supported audio channels; preserves prior fades and exact original snapshots",
             "ripple_scope_limitations": ["saved_transition_groups_intersecting_the_ripple_boundary_are_rejected"],
             "unavailable_kinds": [],
             "desktop_transition_controls": "win32_toolbar_menu_for_apply_resize_remove_including_single_clip_dip_edges"
@@ -14176,8 +14189,17 @@ impl QiCutMcpServer {
             "sequence_id": input.sequence_id,
             "transitions": transitions,
             "supported_kinds": ["fade_in", "fade_out", "dip_black", "dip_white", "dissolve", "crossfade", "move"],
-            "move_presets": QiCutTimelineMovePreset::ALL.map(|preset| json!({
+            "move_presets": QiCutTimelineMovePreset::MOVE.map(|preset| json!({
                 "id": preset,
+                "group": preset.group(),
+                "label": preset.label(),
+                "catalog_id": preset.catalog_id(),
+                "catalog_name": preset.catalog_name(),
+                "default_duration_us": preset.default_duration_us()
+            })),
+            "camera_cut_presets": QiCutTimelineMovePreset::CAMERA_CUT.map(|preset| json!({
+                "id": preset,
+                "group": preset.group(),
                 "label": preset.label(),
                 "catalog_id": preset.catalog_id(),
                 "catalog_name": preset.catalog_name(),
@@ -14189,7 +14211,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.transition.apply",
-        description = "Apply one revision-checked, undoable native fade-in/fade-out, dip-to-black/dip-to-white, picture dissolve, audio crossfade, or paired picture move. Move requires move_preset from the complete OpenFilm catalog: push_left/right/up/down; slide_left/right/up/down; reveal_left; squeeze; flip; wipe_right/left/down/up; soft_wipe; iris; diamond; split_open/across; blur_dissolve/rush; flash_dissolve; zoom_in/out; spin. A clip can participate in one saved transition at a time. Fades and dips propagate to linked clips whose matching edge is within 1500 microseconds, using the audio and picture channels supported by each target. A dip accepts two adjacent picture clips on one track, or one picture clip with edge=in/out for a one-sided fade; dip_white creates a native white overlay for either form. Overlap transitions split the incoming clip and edge-aligned linked group members into matching head/rest pairs on dedicated native tracks. Move preserves clip fades, crossfades supported audio, and animates edge-aligned linked picture clips on both sides with the primary pair. Animations or masks needed by a selected preset are never silently overwritten. Set ripple=true to move later clips on participant and linked tracks, recursively including saved transition groups that lie completely downstream of the ripple boundary; it rebases their before/after snapshots so later resize and removal remain reversible. A saved transition group intersecting the boundary, locked tracks, or stale snapshots rejects the entire operation. Duration is fitted to every split source's alignment and available room."
+        description = "Apply one revision-checked, undoable native fade-in/fade-out, dip-to-black/dip-to-white, picture dissolve, audio crossfade, or paired picture move. Move requires move_preset from the OpenFilm catalogs: 26 regular move presets (push_left/right/up/down; slide_left/right/up/down; reveal_left; squeeze; flip; wipe_right/left/down/up; soft_wipe; iris; diamond; split_open/across; blur_dissolve/rush; flash_dissolve; zoom_in/out; spin) or 11 camera-cut presets (camera_zoom_through, camera_pull_back, camera_whip_left/right/up/down, camera_spin/spin_back, camera_flash_zoom, camera_blur, camera_shake). Inspect or engine.capabilities.timeline_transitions exposes IDs, catalog names, group, and default durations. A clip can participate in one saved transition at a time. Fades and dips propagate to linked clips whose matching edge is within 1500 microseconds, using the audio and picture channels supported by each target. A dip accepts two adjacent picture clips on one track, or one picture clip with edge=in/out for a one-sided fade; dip_white creates a native white overlay for either form. Overlap transitions split the incoming clip and edge-aligned linked group members into matching head/rest pairs on dedicated native tracks. Move preserves clip fades, crossfades supported audio, and animates edge-aligned linked picture clips on both sides with the primary pair. Animations or masks needed by a selected preset are never silently overwritten. Set ripple=true to move later clips on participant and linked tracks, recursively including saved transition groups that lie completely downstream of the ripple boundary; it rebases their before/after snapshots so later resize and removal remain reversible. A saved transition group intersecting the boundary, locked tracks, or stale snapshots rejects the entire operation. Duration is fitted to every split source's alignment and available room."
     )]
     async fn timeline_transition_apply(
         &self,

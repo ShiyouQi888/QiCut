@@ -1306,7 +1306,67 @@ enum QiCutTransitionMovePhase {
     Exit,
 }
 
-fn qicut_transition_move_easing(preset: QiCutTimelineMovePreset) -> QiCutBezierCurve {
+fn qicut_transition_move_easing(
+    preset: QiCutTimelineMovePreset,
+    phase: QiCutTransitionMovePhase,
+) -> QiCutBezierCurve {
+    match (preset, phase) {
+        (
+            QiCutTimelineMovePreset::CameraZoomThrough
+            | QiCutTimelineMovePreset::CameraPullBack
+            | QiCutTimelineMovePreset::CameraWhipLeft
+            | QiCutTimelineMovePreset::CameraWhipRight
+            | QiCutTimelineMovePreset::CameraWhipUp
+            | QiCutTimelineMovePreset::CameraWhipDown
+            | QiCutTimelineMovePreset::CameraSpin
+            | QiCutTimelineMovePreset::CameraSpinBack
+            | QiCutTimelineMovePreset::CameraFlashZoom,
+            QiCutTransitionMovePhase::Exit,
+        ) => {
+            return QiCutBezierCurve {
+                x1: 0.55,
+                y1: 0.0,
+                x2: 1.0,
+                y2: 0.45,
+            };
+        }
+        (
+            QiCutTimelineMovePreset::CameraZoomThrough
+            | QiCutTimelineMovePreset::CameraPullBack
+            | QiCutTimelineMovePreset::CameraWhipLeft
+            | QiCutTimelineMovePreset::CameraWhipRight
+            | QiCutTimelineMovePreset::CameraWhipUp
+            | QiCutTimelineMovePreset::CameraWhipDown
+            | QiCutTimelineMovePreset::CameraSpin
+            | QiCutTimelineMovePreset::CameraSpinBack
+            | QiCutTimelineMovePreset::CameraFlashZoom,
+            QiCutTransitionMovePhase::Enter,
+        ) => {
+            return QiCutBezierCurve {
+                x1: 0.0,
+                y1: 0.55,
+                x2: 0.45,
+                y2: 1.0,
+            };
+        }
+        (QiCutTimelineMovePreset::CameraBlur, QiCutTransitionMovePhase::Exit) => {
+            return QiCutBezierCurve {
+                x1: 0.42,
+                y1: 0.0,
+                x2: 1.0,
+                y2: 1.0,
+            };
+        }
+        (QiCutTimelineMovePreset::CameraBlur, QiCutTransitionMovePhase::Enter) => {
+            return QiCutBezierCurve {
+                x1: 0.0,
+                y1: 0.0,
+                x2: 0.58,
+                y2: 1.0,
+            };
+        }
+        _ => {}
+    }
     let (x1, y1, x2, y2) = match preset {
         QiCutTimelineMovePreset::WipeLeft
         | QiCutTimelineMovePreset::WipeRight
@@ -1420,6 +1480,39 @@ fn qicut_transition_move_properties(
         }
         (QiCutTimelineMovePreset::Spin, _) => {
             vec![Property::Opacity, Property::Scale, Property::RotationDeg]
+        }
+        (
+            QiCutTimelineMovePreset::CameraZoomThrough,
+            QiCutTransitionMovePhase::Enter | QiCutTransitionMovePhase::Exit,
+        ) => vec![Property::Scale, Property::FilterBlurPx],
+        (QiCutTimelineMovePreset::CameraPullBack, QiCutTransitionMovePhase::Enter) => {
+            vec![Property::Scale, Property::FilterBlurPx]
+        }
+        (QiCutTimelineMovePreset::CameraPullBack, QiCutTransitionMovePhase::Exit) => {
+            vec![Property::Scale, Property::FilterBlurPx, Property::Opacity]
+        }
+        (
+            QiCutTimelineMovePreset::CameraWhipLeft
+            | QiCutTimelineMovePreset::CameraWhipRight
+            | QiCutTimelineMovePreset::CameraWhipUp
+            | QiCutTimelineMovePreset::CameraWhipDown,
+            _,
+        ) => vec![Property::Position, Property::Scale, Property::FilterBlurPx],
+        (QiCutTimelineMovePreset::CameraSpin | QiCutTimelineMovePreset::CameraSpinBack, _) => vec![
+            Property::RotationDeg,
+            Property::Scale,
+            Property::FilterBlurPx,
+        ],
+        (QiCutTimelineMovePreset::CameraFlashZoom, _) => {
+            vec![
+                Property::Scale,
+                Property::FilterBlurPx,
+                Property::FilterBrightness,
+            ]
+        }
+        (QiCutTimelineMovePreset::CameraBlur, _) => vec![Property::FilterBlurPx],
+        (QiCutTimelineMovePreset::CameraShake, _) => {
+            vec![Property::Position, Property::Scale, Property::FilterBlurPx]
         }
         _ => Vec::new(),
     }
@@ -1615,6 +1708,10 @@ fn qicut_transition_move_preset_value(
         QiCutTimelineMovePreset::PushDown | QiCutTimelineMovePreset::SlideDown => {
             (0.0, if entering { -1.0 } else { 1.0 })
         }
+        QiCutTimelineMovePreset::CameraWhipLeft => (if entering { 0.15 } else { -0.15 }, 0.0),
+        QiCutTimelineMovePreset::CameraWhipRight => (if entering { -0.15 } else { 0.15 }, 0.0),
+        QiCutTimelineMovePreset::CameraWhipUp => (0.0, if entering { 0.15 } else { -0.15 }),
+        QiCutTimelineMovePreset::CameraWhipDown => (0.0, if entering { -0.15 } else { 0.15 }),
         QiCutTimelineMovePreset::RevealLeft if !entering => (-1.0, 0.0),
         _ => (0.0, 0.0),
     };
@@ -1643,6 +1740,17 @@ fn qicut_transition_move_preset_value(
         | (
             QiCutTimelineMovePreset::RevealLeft,
             QiCutTransitionMovePhase::Exit,
+            Property::Position,
+        ) => Some(QiCutValue::Vector2 {
+            x: clip.visual.x_px + position_x * distance_x,
+            y: clip.visual.y_px + position_y * distance_y,
+        }),
+        (
+            QiCutTimelineMovePreset::CameraWhipLeft
+            | QiCutTimelineMovePreset::CameraWhipRight
+            | QiCutTimelineMovePreset::CameraWhipUp
+            | QiCutTimelineMovePreset::CameraWhipDown,
+            _,
             Property::Position,
         ) => Some(QiCutValue::Vector2 {
             x: clip.visual.x_px + position_x * distance_x,
@@ -1786,6 +1894,104 @@ fn qicut_transition_move_preset_value(
         (QiCutTimelineMovePreset::Flip, QiCutTransitionMovePhase::Exit, Property::RotationYDeg) => {
             Some(QiCutValue::Scalar { value: 90.0 })
         }
+        (
+            QiCutTimelineMovePreset::CameraZoomThrough,
+            QiCutTransitionMovePhase::Enter | QiCutTransitionMovePhase::Exit,
+            Property::Scale,
+        ) => Some(QiCutValue::Vector2 { x: 1.8, y: 1.8 }),
+        (
+            QiCutTimelineMovePreset::CameraZoomThrough,
+            QiCutTransitionMovePhase::Enter | QiCutTransitionMovePhase::Exit,
+            Property::FilterBlurPx,
+        ) => Some(QiCutValue::Scalar { value: 14.0 }),
+        (
+            QiCutTimelineMovePreset::CameraPullBack,
+            QiCutTransitionMovePhase::Enter,
+            Property::Scale,
+        ) => Some(QiCutValue::Vector2 { x: 1.6, y: 1.6 }),
+        (
+            QiCutTimelineMovePreset::CameraPullBack,
+            QiCutTransitionMovePhase::Exit,
+            Property::Scale,
+        ) => Some(QiCutValue::Vector2 { x: 0.7, y: 0.7 }),
+        (
+            QiCutTimelineMovePreset::CameraPullBack,
+            QiCutTransitionMovePhase::Enter | QiCutTransitionMovePhase::Exit,
+            Property::FilterBlurPx,
+        ) => Some(QiCutValue::Scalar { value: 12.0 }),
+        (
+            QiCutTimelineMovePreset::CameraPullBack,
+            QiCutTransitionMovePhase::Exit,
+            Property::Opacity,
+        ) => Some(QiCutValue::Scalar { value: 0.0 }),
+        (
+            QiCutTimelineMovePreset::CameraWhipLeft
+            | QiCutTimelineMovePreset::CameraWhipRight
+            | QiCutTimelineMovePreset::CameraWhipUp
+            | QiCutTimelineMovePreset::CameraWhipDown,
+            QiCutTransitionMovePhase::Enter | QiCutTransitionMovePhase::Exit,
+            Property::Scale,
+        ) => Some(QiCutValue::Vector2 { x: 1.3, y: 1.3 }),
+        (
+            QiCutTimelineMovePreset::CameraWhipLeft
+            | QiCutTimelineMovePreset::CameraWhipRight
+            | QiCutTimelineMovePreset::CameraWhipUp
+            | QiCutTimelineMovePreset::CameraWhipDown,
+            QiCutTransitionMovePhase::Enter | QiCutTransitionMovePhase::Exit,
+            Property::FilterBlurPx,
+        ) => Some(QiCutValue::Scalar { value: 20.0 }),
+        (
+            QiCutTimelineMovePreset::CameraSpin | QiCutTimelineMovePreset::CameraSpinBack,
+            QiCutTransitionMovePhase::Enter,
+            Property::RotationDeg,
+        ) => Some(QiCutValue::Scalar {
+            value: if preset == QiCutTimelineMovePreset::CameraSpin {
+                -25.0
+            } else {
+                25.0
+            },
+        }),
+        (
+            QiCutTimelineMovePreset::CameraSpin | QiCutTimelineMovePreset::CameraSpinBack,
+            QiCutTransitionMovePhase::Exit,
+            Property::RotationDeg,
+        ) => Some(QiCutValue::Scalar {
+            value: if preset == QiCutTimelineMovePreset::CameraSpin {
+                25.0
+            } else {
+                -25.0
+            },
+        }),
+        (
+            QiCutTimelineMovePreset::CameraSpin | QiCutTimelineMovePreset::CameraSpinBack,
+            QiCutTransitionMovePhase::Enter | QiCutTransitionMovePhase::Exit,
+            Property::Scale,
+        ) => Some(QiCutValue::Vector2 { x: 1.7, y: 1.7 }),
+        (
+            QiCutTimelineMovePreset::CameraSpin | QiCutTimelineMovePreset::CameraSpinBack,
+            QiCutTransitionMovePhase::Enter | QiCutTransitionMovePhase::Exit,
+            Property::FilterBlurPx,
+        ) => Some(QiCutValue::Scalar { value: 12.0 }),
+        (
+            QiCutTimelineMovePreset::CameraFlashZoom,
+            QiCutTransitionMovePhase::Enter | QiCutTransitionMovePhase::Exit,
+            Property::Scale,
+        ) => Some(QiCutValue::Vector2 { x: 1.3, y: 1.3 }),
+        (
+            QiCutTimelineMovePreset::CameraFlashZoom,
+            QiCutTransitionMovePhase::Enter | QiCutTransitionMovePhase::Exit,
+            Property::FilterBlurPx,
+        ) => Some(QiCutValue::Scalar { value: 6.0 }),
+        (
+            QiCutTimelineMovePreset::CameraFlashZoom,
+            QiCutTransitionMovePhase::Enter | QiCutTransitionMovePhase::Exit,
+            Property::FilterBrightness,
+        ) => Some(QiCutValue::Scalar { value: 3.5 }),
+        (
+            QiCutTimelineMovePreset::CameraBlur,
+            QiCutTransitionMovePhase::Enter | QiCutTransitionMovePhase::Exit,
+            Property::FilterBlurPx,
+        ) => Some(QiCutValue::Scalar { value: 22.0 }),
         _ => None,
     }
 }
@@ -1877,6 +2083,81 @@ fn qicut_transition_move_track(
     })
 }
 
+fn qicut_transition_camera_shake_tracks(
+    clip: &QiCutClip,
+    phase: QiCutTransitionMovePhase,
+    sequence_width: u32,
+    sequence_height: u32,
+    duration_us: u64,
+) -> Result<Vec<QiCutAnimationTrack>, QiCutCoreError> {
+    use QiCutAnimatedProperty as Property;
+
+    let clip_duration_us = qicut_transition_duration(clip)?;
+    let start = match phase {
+        QiCutTransitionMovePhase::Enter => clip.animation_offset_us,
+        QiCutTransitionMovePhase::Exit => clip
+            .animation_offset_us
+            .checked_add(clip_duration_us.saturating_sub(duration_us))
+            .ok_or_else(|| qicut_transition_error("camera shake animation time overflowed"))?,
+    };
+    let width = f64::from(sequence_width.max(1));
+    let height = f64::from(sequence_height.max(1));
+    let points: &[(u32, f64, f64, f64, f64)] = match phase {
+        QiCutTransitionMovePhase::Exit => &[
+            (0, 0.0, 0.0, 1.15, 0.0),
+            (25, -0.03, 0.02, 1.15, 0.0),
+            (50, 0.03, -0.02, 1.2, 0.0),
+            (75, -0.02, -0.01, 1.2, 0.0),
+            (100, 0.02, 0.01, 1.25, 6.0),
+        ],
+        QiCutTransitionMovePhase::Enter => &[
+            (0, -0.02, 0.01, 1.25, 6.0),
+            (30, 0.02, -0.01, 1.2, 0.0),
+            (60, -0.01, 0.01, 1.1, 0.0),
+            (100, 0.0, 0.0, 1.0, 0.0),
+        ],
+    };
+    let tracks = [Property::Position, Property::Scale, Property::FilterBlurPx]
+        .into_iter()
+        .map(|property| -> Result<_, QiCutCoreError> {
+            let mut keyframes: Vec<QiCutKeyframe> = Vec::with_capacity(points.len());
+            for (percent, x, y, scale, blur) in points {
+                let offset_us = ((u128::from(duration_us) * u128::from(*percent)) / 100) as u64;
+                let at_us = start.checked_add(offset_us).ok_or_else(|| {
+                    qicut_transition_error("camera shake animation time overflowed")
+                })?;
+                let value = match property {
+                    Property::Position => QiCutValue::Vector2 {
+                        x: clip.visual.x_px + x * width,
+                        y: clip.visual.y_px + y * height,
+                    },
+                    Property::Scale => QiCutValue::Vector2 {
+                        x: *scale,
+                        y: *scale,
+                    },
+                    Property::FilterBlurPx => QiCutValue::Scalar { value: *blur },
+                    _ => unreachable!("camera shake only animates position, scale, and blur"),
+                };
+                if let Some(last) = keyframes.last_mut().filter(|last| last.at_us == at_us) {
+                    last.value = value;
+                } else {
+                    keyframes.push(QiCutKeyframe {
+                        at_us,
+                        value,
+                        easing: QiCutEasing::Linear,
+                        bezier: None,
+                    });
+                }
+            }
+            Ok(QiCutAnimationTrack {
+                property,
+                keyframes,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(tracks)
+}
+
 fn qicut_transition_move_animations(
     clip: &mut QiCutClip,
     preset: QiCutTimelineMovePreset,
@@ -1887,6 +2168,17 @@ fn qicut_transition_move_animations(
 ) -> Result<(), QiCutCoreError> {
     if preset == QiCutTimelineMovePreset::Flip {
         clip.visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
+    }
+    if preset == QiCutTimelineMovePreset::CameraShake {
+        let tracks = qicut_transition_camera_shake_tracks(
+            clip,
+            phase,
+            sequence_width,
+            sequence_height,
+            duration_us,
+        )?;
+        clip.animations.extend(tracks);
+        return Ok(());
     }
     if matches!(phase, QiCutTransitionMovePhase::Enter)
         && qicut_transition_move_uses_mask(preset)
@@ -1903,7 +2195,7 @@ fn qicut_transition_move_animations(
         clip.visual.mask = qicut_transition_move_preset_mask(preset, mask_width, mask_height)
             .map(|(mask, _, _)| mask);
     }
-    let easing = qicut_transition_move_easing(preset);
+    let easing = qicut_transition_move_easing(preset, phase);
     let properties = qicut_transition_move_properties(preset, phase);
     for property in properties {
         let rest = qicut_transition_move_rest_value(clip, property);

@@ -17,7 +17,8 @@ param(
  [ValidateRange(0,20)][int]$InspectorWheelSteps = 0,
  [ValidateRange(-1,32767)][int]$WheelClientX = -1,
  [ValidateRange(-1,32767)][int]$WheelClientY = -1,
- [ValidateRange(0,65535)][int]$WindowCommandId = 0
+ [ValidateRange(0,65535)][int]$WindowCommandId = 0,
+ [string]$SearchText = ''
 )
 $ErrorActionPreference = 'Stop'
 if (-not [string]::IsNullOrWhiteSpace($Project)) {
@@ -39,6 +40,9 @@ public static class QiCutCapture {
  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr w,int x,int y,int width,int height,bool paint);
  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w,int c);
  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w,uint m,IntPtr wp,IntPtr lp);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode,EntryPoint="SendMessageW")] static extern IntPtr SendMessageText(IntPtr w,uint m,IntPtr wp,IntPtr lp);
+ [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr w,int id);
+ [DllImport("user32.dll")] public static extern IntPtr SetFocus(IntPtr w);
  [DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr w,IntPtr rect,IntPtr region,uint flags);
  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr w,IntPtr d,uint f);
  public static IntPtr Find(int id) {
@@ -48,6 +52,11 @@ public static class QiCutCapture {
    if(process==id && name.ToString()=="QiCutDesktopWindow"){result=w;return false;} return true;
   },IntPtr.Zero);
   return result;
+ }
+ public static bool SetText(IntPtr w,string value) {
+  var text=Marshal.StringToHGlobalUni(value);
+  try { return SendMessageText(w,0x000C,IntPtr.Zero,text)!=IntPtr.Zero; }
+  finally { Marshal.FreeHGlobal(text); }
  }
 }
 '@
@@ -98,6 +107,21 @@ try {
  foreach ($clickPoint in $AdditionalClickClientPoints) {
   $coordinates = $clickPoint.Split(',')
   & $sendClientClick ([int]$coordinates[0]) ([int]$coordinates[1])
+ }
+ if (-not [string]::IsNullOrWhiteSpace($SearchText)) {
+  $searchControl = [QiCutCapture]::GetDlgItem($window,4220)
+  if ($searchControl -eq [IntPtr]::Zero) {
+   throw "QiCut search field is unavailable."
+  }
+  [void][QiCutCapture]::SetFocus($searchControl)
+  $focusNotification = [IntPtr]((0x0100 -shl 16) -bor 4220)
+  [void][QiCutCapture]::SendMessage($window,0x0111,$focusNotification,$searchControl)
+  if (-not [QiCutCapture]::SetText($searchControl,$SearchText)) {
+   throw "QiCut search field did not accept the requested text."
+  }
+  # WM_SETTEXT does not emit EN_CHANGE; forward the edit notification just like typing does.
+  $searchNotification = [IntPtr]((0x0300 -shl 16) -bor 4220)
+  [void][QiCutCapture]::SendMessage($window,0x0111,$searchNotification,$searchControl)
  }
  if ($WindowCommandId -gt 0) {
   [void][QiCutCapture]::SendMessage($window,0x0111,[IntPtr]$WindowCommandId,[IntPtr]::Zero)
