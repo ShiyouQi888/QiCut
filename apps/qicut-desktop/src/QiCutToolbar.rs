@@ -17,7 +17,7 @@ unsafe fn qicut_draw_track_control_icon(item: &DRAWITEMSTRUCT, id: u16, label: &
     let rect = item.rcItem;
     let center_x = (rect.left + rect.right) / 2;
     let center_y = (rect.top + rect.bottom) / 2;
-    let color = if label == "Track hidden" {
+    let color = if matches!(label, "Track hidden" | "Track muted") {
         super::qicut_workspace_layout::QICUT_TEXT_MUTED
     } else {
         super::qicut_workspace_layout::QICUT_TEXT
@@ -31,29 +31,51 @@ unsafe fn qicut_draw_track_control_icon(item: &DRAWITEMSTRUCT, id: u16, label: &
         let previous_brush = SelectObject(item.hDC, GetStockObject(NULL_BRUSH));
         match column {
             0 => {
-                let _ = MoveToEx(item.hDC, center_x - 6, center_y, std::ptr::null_mut());
-                let _ = LineTo(item.hDC, center_x - 2, center_y - 4);
-                let _ = LineTo(item.hDC, center_x + 2, center_y - 4);
-                let _ = LineTo(item.hDC, center_x + 6, center_y);
-                let _ = LineTo(item.hDC, center_x + 2, center_y + 4);
-                let _ = LineTo(item.hDC, center_x - 2, center_y + 4);
-                let _ = LineTo(item.hDC, center_x - 6, center_y);
-                if label == "Track hidden" {
-                    let _ = MoveToEx(item.hDC, center_x - 5, center_y + 5, std::ptr::null_mut());
-                    let _ = LineTo(item.hDC, center_x + 5, center_y - 5);
+                if matches!(label, "Track muted" | "Track audio enabled") {
+                    let _ = MoveToEx(item.hDC, center_x - 6, center_y - 2, std::ptr::null_mut());
+                    let _ = LineTo(item.hDC, center_x - 3, center_y - 2);
+                    let _ = LineTo(item.hDC, center_x + 1, center_y - 5);
+                    let _ = LineTo(item.hDC, center_x + 1, center_y + 5);
+                    let _ = LineTo(item.hDC, center_x - 3, center_y + 2);
+                    let _ = LineTo(item.hDC, center_x - 6, center_y + 2);
+                    let _ = LineTo(item.hDC, center_x - 6, center_y - 2);
+                    if label == "Track muted" {
+                        let _ =
+                            MoveToEx(item.hDC, center_x + 3, center_y + 5, std::ptr::null_mut());
+                        let _ = LineTo(item.hDC, center_x + 7, center_y - 5);
+                    } else {
+                        let _ =
+                            MoveToEx(item.hDC, center_x + 3, center_y - 3, std::ptr::null_mut());
+                        let _ = LineTo(item.hDC, center_x + 5, center_y - 1);
+                        let _ = LineTo(item.hDC, center_x + 5, center_y + 1);
+                        let _ = LineTo(item.hDC, center_x + 3, center_y + 3);
+                    }
                 } else {
-                    let pupil = CreateSolidBrush(color);
-                    if !pupil.is_null() {
-                        let previous = SelectObject(item.hDC, pupil.cast());
-                        Ellipse(
-                            item.hDC,
-                            center_x - 2,
-                            center_y - 2,
-                            center_x + 2,
-                            center_y + 2,
-                        );
-                        SelectObject(item.hDC, previous);
-                        DeleteObject(pupil.cast());
+                    let _ = MoveToEx(item.hDC, center_x - 6, center_y, std::ptr::null_mut());
+                    let _ = LineTo(item.hDC, center_x - 2, center_y - 4);
+                    let _ = LineTo(item.hDC, center_x + 2, center_y - 4);
+                    let _ = LineTo(item.hDC, center_x + 6, center_y);
+                    let _ = LineTo(item.hDC, center_x + 2, center_y + 4);
+                    let _ = LineTo(item.hDC, center_x - 2, center_y + 4);
+                    let _ = LineTo(item.hDC, center_x - 6, center_y);
+                    if label == "Track hidden" {
+                        let _ =
+                            MoveToEx(item.hDC, center_x - 5, center_y + 5, std::ptr::null_mut());
+                        let _ = LineTo(item.hDC, center_x + 5, center_y - 5);
+                    } else {
+                        let pupil = CreateSolidBrush(color);
+                        if !pupil.is_null() {
+                            let previous = SelectObject(item.hDC, pupil.cast());
+                            Ellipse(
+                                item.hDC,
+                                center_x - 2,
+                                center_y - 2,
+                                center_x + 2,
+                                center_y + 2,
+                            );
+                            SelectObject(item.hDC, previous);
+                            DeleteObject(pupil.cast());
+                        }
                     }
                 }
             }

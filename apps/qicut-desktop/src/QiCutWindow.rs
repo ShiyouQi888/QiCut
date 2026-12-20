@@ -4339,8 +4339,12 @@ unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), St
         {
             return Err("Windows could not populate the track layout menu".to_owned());
         }
-        let quick_state_labels =
-            [(19, "Toggle mute"), (20, "Toggle solo")].map(|(id, label)| (id, qicut_wide(label)));
+        let quick_state_labels = [
+            (19, "Toggle mute"),
+            (20, "Toggle solo"),
+            (21, "Toggle track enabled"),
+        ]
+        .map(|(id, label)| (id, qicut_wide(label)));
         for (id, label) in &quick_state_labels {
             if unsafe { AppendMenuW(menu, MF_STRING, *id, label.as_ptr()) } == 0 {
                 return Err("Windows could not populate the track state menu".to_owned());
@@ -4483,6 +4487,10 @@ unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), St
             qicut_editor::QiCutDesktopTrackState::Muted,
         ),
         20 => qicut_editor::qicut_toggle_solo_track(visible_row, false),
+        21 => qicut_editor::qicut_toggle_visible_track_state(
+            visible_row,
+            qicut_editor::QiCutDesktopTrackState::Enabled,
+        ),
         _ => Err("Windows returned an unknown track menu command".to_owned()),
     }
 }
@@ -4520,6 +4528,7 @@ unsafe fn qicut_layout_track_state_controls(hwnd: HWND) {
                 track.locked,
                 state.playback_solo_track_ids.contains(&track.id),
                 track.kind != QiCutTrackKind::Captions,
+                track.kind == QiCutTrackKind::Audio,
                 row.y_offset,
                 row.base_height_px.min(row.visible_height_px),
             ));
@@ -4532,21 +4541,26 @@ unsafe fn qicut_layout_track_state_controls(hwnd: HWND) {
         let (row_offset, row_height) = visible_tracks
             .as_ref()
             .and_then(|tracks| tracks.get(row))
-            .map(|track| (track.5, track.6))
+            .map(|track| (track.6, track.7))
             .unwrap_or((0, 0));
         for (column, left) in lefts.into_iter().enumerate() {
             let id = QICUT_TRACK_CONTROL_BASE + row as u16 * 5 + column as u16;
             let button = unsafe { GetDlgItem(hwnd, i32::from(id)) };
             let top = timeline_top + 54 + row_offset + ((row_height - 24).max(0) / 2);
             let label = match (column, track_state) {
-                (0, Some((true, _, _, _, _, _, _))) => Some("Track visible"),
-                (0, Some((false, _, _, _, _, _, _))) => Some("Track hidden"),
-                (1, Some((_, true, _, _, _, _, _))) => Some("Track muted"),
-                (1, Some((_, false, _, _, _, _, _))) => Some("Track audio enabled"),
-                (2, Some((_, _, true, _, _, _, _))) => Some("Track locked"),
-                (2, Some((_, _, false, _, _, _, _))) => Some("Track unlocked"),
-                (3, Some((_, _, _, true, true, _, _))) => Some("S*"),
-                (3, Some((_, _, _, false, true, _, _))) => Some("S"),
+                (0, Some(track)) if track.5 => Some(if track.1 {
+                    "Track muted"
+                } else {
+                    "Track audio enabled"
+                }),
+                (0, Some(track)) if track.0 => Some("Track visible"),
+                (0, Some(_)) => Some("Track hidden"),
+                (1, Some(track)) if track.1 => Some("Track muted"),
+                (1, Some(_)) => Some("Track audio enabled"),
+                (2, Some(track)) if track.2 => Some("Track locked"),
+                (2, Some(_)) => Some("Track unlocked"),
+                (3, Some(track)) if track.3 && track.4 => Some("S*"),
+                (3, Some(track)) if track.4 => Some("S"),
                 (4, Some(_)) => Some("Track options"),
                 _ => None,
             };
@@ -7989,9 +8003,15 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
             let offset = value - QICUT_TRACK_CONTROL_BASE;
             let visible_row = usize::from(offset / 5);
             match offset % 5 {
-                0 => qicut_editor::qicut_toggle_visible_track_state(
-                    visible_row,
-                    qicut_editor::QiCutDesktopTrackState::Enabled,
+                0 => qicut_editor::qicut_visible_track_audio_role_state(visible_row).and_then(
+                    |(track_kind, _)| {
+                        let property = if track_kind == QiCutTrackKind::Audio {
+                            qicut_editor::QiCutDesktopTrackState::Muted
+                        } else {
+                            qicut_editor::QiCutDesktopTrackState::Enabled
+                        };
+                        qicut_editor::qicut_toggle_visible_track_state(visible_row, property)
+                    },
                 ),
                 1 => qicut_editor::qicut_toggle_visible_track_state(
                     visible_row,
