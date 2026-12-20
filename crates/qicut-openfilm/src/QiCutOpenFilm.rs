@@ -397,6 +397,7 @@ struct QiCutOpenFilmPageBackgroundLayer<'a> {
     visual: &'a QiCutLayerVisual,
     shadow_effects: &'a [QiCutEffect],
     animations: &'a [QiCutAnimationTrack],
+    gradient_animations: &'a [QiCutOpenFilmPageBackgroundGradientAnimations],
     line: u64,
 }
 
@@ -410,7 +411,15 @@ struct QiCutOpenFilmGradientParseGeometry {
 #[derive(Clone, Debug)]
 enum QiCutOpenFilmPageBackgroundPaint {
     Solid(String),
-    Gradient(QiCutTextGradientFill),
+    Gradient {
+        css_layer_index: usize,
+        fill: QiCutTextGradientFill,
+    },
+}
+
+struct QiCutOpenFilmPageBackgroundGradientAnimations {
+    css_layer_index: usize,
+    tracks: Vec<QiCutAnimationTrack>,
 }
 
 #[derive(Clone)]
@@ -2257,28 +2266,36 @@ impl QiCutOpenFilmImporter {
             } else {
                 None
             };
+            let animation_context = QiCutCssAnimationContext {
+                keyframes: node_css_keyframes,
+                clip_duration_us: page_duration_us,
+                frame_rate,
+                timeline_start_us,
+                stage_dimensions: (page_width, page_height),
+                base_dimensions: clip_path_base_dimensions,
+                transform_reference_dimensions,
+                base_visual: &clip_visual,
+                clip_path_base_geometry,
+                static_transform,
+                allow_text_color: has_text && !is_svg && !is_image,
+                text_color_baseline: animation_text_color.as_deref(),
+                background_layer_index: qicut_static_page_background_image_sources(declarations)
+                    .map(|_| 0),
+                background_geometry_only: false,
+            };
             let layer_animation_result = qicut_parse_css_visual_animations(
                 element,
                 declarations,
-                QiCutCssAnimationContext {
-                    keyframes: node_css_keyframes,
-                    clip_duration_us: page_duration_us,
-                    frame_rate,
-                    timeline_start_us,
-                    stage_dimensions: (page_width, page_height),
-                    base_dimensions: clip_path_base_dimensions,
-                    transform_reference_dimensions,
-                    base_visual: &clip_visual,
-                    clip_path_base_geometry,
-                    static_transform,
-                    allow_text_color: has_text && !is_svg && !is_image,
-                    text_color_baseline: animation_text_color.as_deref(),
-                    background_layer_index: qicut_static_page_background_image_sources(
-                        declarations,
-                    )
-                    .map(|_| 0),
-                    background_geometry_only: false,
-                },
+                animation_context,
+                &mut page.diagnostics,
+            );
+            let background_animation_paints =
+                qicut_page_background_paints(declarations, has_text).0;
+            let background_gradient_animations = qicut_page_parse_background_gradient_animations(
+                element,
+                declarations,
+                animation_context,
+                &background_animation_paints,
                 &mut page.diagnostics,
             );
             if layer_animation_result.orthographic_rotation {
@@ -2714,6 +2731,7 @@ impl QiCutOpenFilmImporter {
                             visual: &layer_visual,
                             shadow_effects: &box_shadow_effects,
                             animations: &background_animations,
+                            gradient_animations: &background_gradient_animations,
                             line: element.line,
                         },
                         &background_style_declarations,
@@ -2924,6 +2942,7 @@ impl QiCutOpenFilmImporter {
                             visual: &layer_visual,
                             shadow_effects: &box_shadow_effects,
                             animations: &layer_animations,
+                            gradient_animations: &background_gradient_animations,
                             line: element.line,
                         },
                         &background_style_declarations,
@@ -3218,6 +3237,7 @@ impl QiCutOpenFilmImporter {
                             visual: &layer_visual,
                             shadow_effects: &box_shadow_effects,
                             animations: &layer_animations,
+                            gradient_animations: &background_gradient_animations,
                             line: element.line,
                         },
                         &background_style_declarations,
@@ -4881,15 +4901,33 @@ fn qicut_page_text_gradient_is_supported_with_geometry(
             .is_some()
 }
 
-fn qicut_page_standalone_gradient_geometry_is_supported(declarations: &[(String, String)]) -> bool {
+fn qicut_page_standalone_gradient_geometry_is_supported(
+    declarations: &[(String, String)],
+    background_layer_index: Option<usize>,
+) -> bool {
     if qicut_page_text_gradient_is_supported(declarations) {
         return false;
     }
     let (paints, unsupported) = qicut_page_background_paints(declarations, false);
     unsupported.is_none()
-        && paints
-            .iter()
-            .any(|paint| matches!(paint, QiCutOpenFilmPageBackgroundPaint::Gradient(_)))
+        && background_layer_index.map_or_else(
+            || {
+                paints
+                    .iter()
+                    .any(|paint| matches!(paint, QiCutOpenFilmPageBackgroundPaint::Gradient { .. }))
+            },
+            |layer_index| {
+                paints.iter().any(|paint| {
+                    matches!(
+                        paint,
+                        QiCutOpenFilmPageBackgroundPaint::Gradient {
+                            css_layer_index,
+                            ..
+                        } if *css_layer_index == layer_index
+                    )
+                })
+            },
+        )
 }
 
 fn qicut_resolve_css_gradient_animation_property(
@@ -4900,8 +4938,11 @@ fn qicut_resolve_css_gradient_animation_property(
     let image_background = qicut_static_page_background_image_sources(declarations)
         .is_some_and(|sources| !sources.is_empty());
     let text_gradient = qicut_page_text_gradient_is_supported(declarations);
-    let standalone_gradient =
-        !text_gradient && qicut_page_standalone_gradient_geometry_is_supported(declarations);
+    let standalone_gradient = !text_gradient
+        && qicut_page_standalone_gradient_geometry_is_supported(
+            declarations,
+            background_layer_index,
+        );
     Some(match property {
         QiCutAnimatedProperty::BackgroundGradientPosition
             if image_background
@@ -6627,7 +6668,10 @@ fn qicut_page_background_paints_with_geometry(
                 is_background_shorthand,
                 layer_geometry,
             ) {
-                Ok(gradient) => paints.push(QiCutOpenFilmPageBackgroundPaint::Gradient(gradient)),
+                Ok(gradient) => paints.push(QiCutOpenFilmPageBackgroundPaint::Gradient {
+                    css_layer_index: index,
+                    fill: gradient,
+                }),
                 Err(_)
                     if is_background_shorthand
                         && index + 1 == image_list.len()
@@ -6701,16 +6745,106 @@ fn qicut_page_background_gradient_fill(
 ) -> Option<QiCutTextGradientFill> {
     let (paints, _) = qicut_page_background_paints(declarations, false);
     paints.into_iter().find_map(|paint| match paint {
-        QiCutOpenFilmPageBackgroundPaint::Gradient(fill) => Some(fill),
+        QiCutOpenFilmPageBackgroundPaint::Gradient { fill, .. } => Some(fill),
         QiCutOpenFilmPageBackgroundPaint::Solid(_) => None,
+    })
+}
+
+fn qicut_page_background_gradient_fill_for_layer(
+    declarations: &[(String, String)],
+    layer_index: usize,
+) -> Option<QiCutTextGradientFill> {
+    let (paints, _) = qicut_page_background_paints(declarations, false);
+    paints.into_iter().find_map(|paint| match paint {
+        QiCutOpenFilmPageBackgroundPaint::Gradient {
+            css_layer_index,
+            fill,
+        } if css_layer_index == layer_index => Some(fill),
+        QiCutOpenFilmPageBackgroundPaint::Gradient { .. }
+        | QiCutOpenFilmPageBackgroundPaint::Solid(_) => None,
     })
 }
 
 fn qicut_page_background_paint_is_opaque(paint: &QiCutOpenFilmPageBackgroundPaint) -> bool {
     match paint {
         QiCutOpenFilmPageBackgroundPaint::Solid(fill) => qicut_page_color_has_opaque_alpha(fill),
-        QiCutOpenFilmPageBackgroundPaint::Gradient(fill) => qicut_page_gradient_is_opaque(fill),
+        QiCutOpenFilmPageBackgroundPaint::Gradient { fill, .. } => {
+            qicut_page_gradient_is_opaque(fill)
+        }
     }
+}
+
+fn qicut_page_parse_background_gradient_animations(
+    element: &QiCutOpenFilmElement,
+    declarations: &[(String, String)],
+    context: QiCutCssAnimationContext<'_>,
+    paints: &[QiCutOpenFilmPageBackgroundPaint],
+    diagnostics: &mut Vec<QiCutDiagnostic>,
+) -> Vec<QiCutOpenFilmPageBackgroundGradientAnimations> {
+    if qicut_static_page_background_image_sources(declarations)
+        .is_some_and(|sources| !sources.is_empty())
+    {
+        return Vec::new();
+    }
+
+    let mut layer_indices = paints
+        .iter()
+        .filter_map(|paint| match paint {
+            QiCutOpenFilmPageBackgroundPaint::Gradient {
+                css_layer_index, ..
+            } => Some(*css_layer_index),
+            QiCutOpenFilmPageBackgroundPaint::Solid(_) => None,
+        })
+        .collect::<Vec<_>>();
+    layer_indices.sort_unstable();
+    layer_indices.dedup();
+
+    layer_indices
+        .into_iter()
+        .map(|css_layer_index| {
+            let mut layer_context = context;
+            layer_context.background_layer_index = Some(css_layer_index);
+            layer_context.background_geometry_only = true;
+            let mut layer_diagnostics = Vec::new();
+            let tracks = qicut_parse_css_visual_animations(
+                element,
+                declarations,
+                layer_context,
+                &mut layer_diagnostics,
+            )
+            .tracks
+            .into_iter()
+            .filter(|track| {
+                matches!(
+                    track.property,
+                    QiCutAnimatedProperty::BackgroundGradientPosition
+                        | QiCutAnimatedProperty::BackgroundGradientSize
+                )
+            })
+            .collect();
+            qicut_push_css_background_gradient_animation_diagnostics(
+                diagnostics,
+                css_layer_index,
+                layer_diagnostics,
+            );
+            QiCutOpenFilmPageBackgroundGradientAnimations {
+                css_layer_index,
+                tracks,
+            }
+        })
+        .collect()
+}
+
+fn qicut_push_css_background_gradient_animation_diagnostics(
+    diagnostics: &mut Vec<QiCutDiagnostic>,
+    layer_index: usize,
+    layer_diagnostics: Vec<QiCutDiagnostic>,
+) {
+    let layer_label = format!("gradient layer {}", layer_index + 1);
+    let size_label = format!("gradient background-size for layer {}", layer_index + 1);
+    diagnostics.extend(layer_diagnostics.into_iter().filter(|diagnostic| {
+        diagnostic.message.contains(&layer_label) || diagnostic.message.contains(&size_label)
+    }));
 }
 
 fn qicut_page_push_css_background_layers(
@@ -6778,6 +6912,7 @@ fn qicut_page_push_background_layers(
         visual,
         shadow_effects,
         animations,
+        gradient_animations,
         line,
     } = background;
     let available_layers = QICUT_OPENFILM_MAX_PAGE_LAYERS.saturating_sub(layers.len());
@@ -6793,34 +6928,6 @@ fn qicut_page_push_background_layers(
         );
         return;
     }
-    let has_multiple_gradient_layers = paints
-        .iter()
-        .filter(|paint| matches!(paint, QiCutOpenFilmPageBackgroundPaint::Gradient(_)))
-        .count()
-        > 1;
-    let background_gradient_animations = animations
-        .iter()
-        .filter(|track| {
-            matches!(
-                track.property,
-                QiCutAnimatedProperty::BackgroundGradientPosition
-                    | QiCutAnimatedProperty::BackgroundGradientSize
-            )
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    let background_gradient_animations =
-        if has_multiple_gradient_layers && !background_gradient_animations.is_empty() {
-            qicut_push_diagnostic(
-                diagnostics,
-                "page_background_animation_not_imported",
-                line,
-                "animated background size/position for multiple gradient layers is not converted",
-            );
-            Vec::new()
-        } else {
-            background_gradient_animations
-        };
     let element_animations = animations
         .iter()
         .filter(|track| {
@@ -6828,6 +6935,8 @@ fn qicut_page_push_background_layers(
                 track.property,
                 QiCutAnimatedProperty::BackgroundGradientPosition
                     | QiCutAnimatedProperty::BackgroundGradientSize
+                    | QiCutAnimatedProperty::BackgroundImagePosition
+                    | QiCutAnimatedProperty::BackgroundImageSize
             )
         })
         .cloned()
@@ -6842,13 +6951,22 @@ fn qicut_page_push_background_layers(
                 },
                 element_animations.clone(),
             ),
-            QiCutOpenFilmPageBackgroundPaint::Gradient(fill) => {
+            QiCutOpenFilmPageBackgroundPaint::Gradient {
+                css_layer_index,
+                fill,
+            } => {
                 let width = visual.width_px.unwrap_or(viewport_dimensions.0).max(1);
                 let height = visual.height_px.unwrap_or(viewport_dimensions.1).max(1);
                 match qicut_page_background_gradient_svg(fill, width, height) {
                     Ok(svg) => {
                         let mut layer_animations = element_animations.clone();
-                        layer_animations.extend(background_gradient_animations.iter().cloned());
+                        if let Some(gradient_layer_animations) = gradient_animations
+                            .iter()
+                            .find(|animation| animation.css_layer_index == *css_layer_index)
+                        {
+                            layer_animations
+                                .extend(gradient_layer_animations.tracks.iter().cloned());
+                        }
                         (
                             QiCutLayerContent::Svg {
                                 svg,
@@ -11608,11 +11726,12 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 .background_layer_values
                 .as_ref()
                 .is_some_and(|values| values.len() > 1)
-        }) {
+        }) && !qicut_page_standalone_gradient_geometry_is_supported(declarations, None)
+        {
             qicut_css_animation_warning(
                 element,
                 diagnostics,
-                "per-layer background geometry keyframes require local URL image layers; animated multi-gradient geometry remains unsupported",
+                "per-layer background geometry keyframes require supported local background-image layers",
             );
             continue;
         }
@@ -11639,8 +11758,19 @@ fn qicut_parse_css_visual_animation_from_declarations(
                         "animated background geometry requires a supported standalone or text gradient, or local URL image layers with supported base geometry".to_owned()
                     },
                     |layer_index| {
+                        let layer_kind =
+                            if qicut_page_background_gradient_fill_for_layer(
+                                declarations,
+                                layer_index,
+                            )
+                            .is_some()
+                            {
+                                "gradient"
+                            } else {
+                                "local URL image"
+                            };
                         format!(
-                            "animated background geometry is unsupported for local URL image layer {}",
+                            "animated background geometry is unsupported for {layer_kind} layer {}",
                             layer_index + 1
                         )
                     },
@@ -11650,19 +11780,28 @@ fn qicut_parse_css_visual_animation_from_declarations(
             };
             css_track.property = property;
         }
-        if css_track.property == QiCutAnimatedProperty::BackgroundImageSize
-            && css_track
-                .frames
-                .iter()
-                .any(|frame| frame.background_size_contains_auto)
+        if matches!(
+            css_track.property,
+            QiCutAnimatedProperty::BackgroundImageSize
+                | QiCutAnimatedProperty::BackgroundGradientSize
+        ) && css_track
+            .frames
+            .iter()
+            .any(|frame| frame.background_size_contains_auto)
         {
             let message = context.background_layer_index.map_or_else(
                 || {
                     "animated image background-size must use percentage width and height values; auto dimensions depend on intrinsic image aspect ratio".to_owned()
                 },
                 |layer_index| {
+                    let layer_kind =
+                        if css_track.property == QiCutAnimatedProperty::BackgroundGradientSize {
+                            "gradient"
+                        } else {
+                            "image"
+                        };
                     format!(
-                        "animated image background-size for layer {} must use percentage width and height values; auto dimensions depend on intrinsic image aspect ratio",
+                        "animated {layer_kind} background-size for layer {} must use percentage width and height values; auto dimensions depend on intrinsic image aspect ratio",
                         layer_index + 1
                     )
                 },
@@ -13302,7 +13441,11 @@ fn qicut_css_visual_animation_baseline(
             }
         }
         QiCutAnimatedProperty::BackgroundGradientPosition => {
-            let fill = qicut_page_background_gradient_fill(declarations);
+            let fill = background_layer_index
+                .and_then(|layer_index| {
+                    qicut_page_background_gradient_fill_for_layer(declarations, layer_index)
+                })
+                .or_else(|| qicut_page_background_gradient_fill(declarations));
             QiCutValue::Vector2 {
                 x: fill
                     .as_ref()
@@ -13313,7 +13456,11 @@ fn qicut_css_visual_animation_baseline(
             }
         }
         QiCutAnimatedProperty::BackgroundGradientSize => {
-            let fill = qicut_page_background_gradient_fill(declarations);
+            let fill = background_layer_index
+                .and_then(|layer_index| {
+                    qicut_page_background_gradient_fill_for_layer(declarations, layer_index)
+                })
+                .or_else(|| qicut_page_background_gradient_fill(declarations));
             QiCutValue::Vector2 {
                 x: fill
                     .as_ref()
@@ -15769,31 +15916,37 @@ async fn qicut_append_static_page_pseudo_layers(
             .as_deref()
             .and_then(qicut_parse_page_text_transform)
             .unwrap_or_default();
+            let animation_context = QiCutCssAnimationContext {
+                keyframes,
+                clip_duration_us: duration_us,
+                frame_rate,
+                timeline_start_us,
+                stage_dimensions: viewport_dimensions,
+                base_dimensions: (
+                    visual.width_px.unwrap_or(viewport_dimensions.0),
+                    visual.height_px.unwrap_or(viewport_dimensions.1),
+                ),
+                transform_reference_dimensions,
+                base_visual: &clip_visual,
+                clip_path_base_geometry: None,
+                static_transform,
+                allow_text_color: has_text,
+                text_color_baseline: has_text.then_some(color.as_str()),
+                background_layer_index: qicut_static_page_background_image_sources(&declarations)
+                    .map(|_| 0),
+                background_geometry_only: false,
+            };
             let animation_result = qicut_parse_css_visual_animations(
                 &node.element,
                 &declarations,
-                QiCutCssAnimationContext {
-                    keyframes,
-                    clip_duration_us: duration_us,
-                    frame_rate,
-                    timeline_start_us,
-                    stage_dimensions: viewport_dimensions,
-                    base_dimensions: (
-                        visual.width_px.unwrap_or(viewport_dimensions.0),
-                        visual.height_px.unwrap_or(viewport_dimensions.1),
-                    ),
-                    transform_reference_dimensions,
-                    base_visual: &clip_visual,
-                    clip_path_base_geometry: None,
-                    static_transform,
-                    allow_text_color: has_text,
-                    text_color_baseline: has_text.then_some(color.as_str()),
-                    background_layer_index: qicut_static_page_background_image_sources(
-                        &declarations,
-                    )
-                    .map(|_| 0),
-                    background_geometry_only: false,
-                },
+                animation_context,
+                diagnostics,
+            );
+            let background_gradient_animations = qicut_page_parse_background_gradient_animations(
+                &node.element,
+                &declarations,
+                animation_context,
+                &background_paints,
                 diagnostics,
             );
             if animation_result.orthographic_rotation {
@@ -15827,6 +15980,7 @@ async fn qicut_append_static_page_pseudo_layers(
                         visual: &visual,
                         shadow_effects: &box_shadow_effects,
                         animations: &content_animations,
+                        gradient_animations: &background_gradient_animations,
                         line: node.element.line,
                     },
                     &background_paints,
