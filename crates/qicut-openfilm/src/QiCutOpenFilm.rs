@@ -157,7 +157,9 @@ use qicut_openfilm_markers::qicut_import_openfilm_markers;
 use qicut_openfilm_mask::qicut_parse_openfilm_mask_css;
 use qicut_openfilm_media_queries::qicut_expand_openfilm_media_queries;
 use qicut_openfilm_shadow::qicut_parse_css_drop_shadow_value;
-use qicut_openfilm_stylesheets::{QiCutOpenFilmStylesheetSource, qicut_load_openfilm_stylesheets};
+use qicut_openfilm_stylesheets::{
+    QiCutOpenFilmCssDocument, QiCutOpenFilmStylesheetSource, qicut_load_openfilm_stylesheets,
+};
 use qicut_openfilm_svg::{
     qicut_openfilm_svg_set_root_attribute, qicut_serialize_openfilm_static_svg,
     qicut_split_svg_circle,
@@ -3068,6 +3070,10 @@ impl QiCutOpenFilmImporter {
             QiCutStaticPagePseudoAssetContext {
                 root,
                 page_dir,
+                url_base_directories: qicut_static_page_pseudo_url_base_directories(
+                    root,
+                    &stylesheet_documents,
+                ),
                 media_probe: &self.media_probe,
                 assets,
                 asset_indices,
@@ -6095,9 +6101,10 @@ fn qicut_parse_page_layer_visual(
             "text-shadow" => !qicut_page_text_shadow_syntax_is_supported(value),
             "-webkit-text-fill-color" => !qicut_page_text_fill_color_is_supported(value),
             "background-clip" | "-webkit-background-clip" => {
-                !(text.is_some()
-                    && value.trim().eq_ignore_ascii_case("text")
-                    && qicut_page_text_gradient_is_supported(declarations))
+                !value.trim().eq_ignore_ascii_case("border-box")
+                    && !(text.is_some()
+                        && value.trim().eq_ignore_ascii_case("text")
+                        && qicut_page_text_gradient_is_supported(declarations))
             }
             "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
                 (element.tag == "img" || element.tag == "svg") || parsed_padding.is_err()
@@ -6127,6 +6134,8 @@ fn qicut_parse_page_layer_visual(
                     .1
                     .is_some()
             }
+            "background-repeat" => !value.trim().eq_ignore_ascii_case("no-repeat"),
+            "background-origin" => !value.trim().eq_ignore_ascii_case("border-box"),
             "background-size" => !qicut_page_background_size_list_is_supported(value),
             "background-position" => !qicut_page_background_position_list_is_supported(value),
             "box-shadow" => box_shadow_error.is_some(),
@@ -14794,6 +14803,7 @@ struct QiCutStaticPagePseudoLayerContext<'a> {
 struct QiCutStaticPagePseudoAssetContext<'a> {
     root: &'a Path,
     page_dir: &'a Path,
+    url_base_directories: HashMap<String, BTreeSet<PathBuf>>,
     media_probe: &'a QiCutMediaProbe,
     assets: &'a mut Vec<QiCutAsset>,
     asset_indices: &'a mut HashMap<String, usize>,
@@ -14889,9 +14899,30 @@ async fn qicut_append_static_page_pseudo_layers(
                 QiCutStaticPageGeneratedContent::Image(source) => Some(source.as_str()),
                 QiCutStaticPageGeneratedContent::Text(_) => None,
             };
+            let background_image_source = qicut_page_css_value(&declarations, "background-image")
+                .and_then(|value| {
+                    (qicut_css_split_top_level(value, ',').len() == 1)
+                        .then(|| qicut_parse_static_css_url(value).ok().flatten())
+                        .flatten()
+                });
+            let background_style_declarations = if background_image_source.is_some() {
+                declarations
+                    .iter()
+                    .filter(|(property, _)| property != "background-image")
+                    .map(|(property, value)| {
+                        if property == "background-size" {
+                            (property.clone(), "100% 100%".to_owned())
+                        } else {
+                            (property.clone(), value.clone())
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                declarations.clone()
+            };
             let has_text = generated_text.is_some_and(|text| !text.is_empty());
             let (estimated_background_paints, _) =
-                qicut_page_background_paints(&declarations, has_text);
+                qicut_page_background_paints(&background_style_declarations, has_text);
             let has_border = declarations
                 .iter()
                 .any(|(property, _)| qicut_page_has_border_declaration(property));
@@ -14911,6 +14942,7 @@ async fn qicut_append_static_page_pseudo_layers(
                     .unwrap_or_default()
             };
             let required_layers = estimated_background_paints.len()
+                + usize::from(background_image_source.is_some())
                 + usize::from(has_text)
                 + usize::from(content_image_source.is_some())
                 + usize::from(has_border)
@@ -15009,7 +15041,7 @@ async fn qicut_append_static_page_pseudo_layers(
                 transform_reference_dimensions,
             } = match qicut_parse_page_layer_visual(
                 &node.element,
-                &declarations,
+                &background_style_declarations,
                 QiCutOpenFilmPageLayerLayout {
                     viewport_dimensions,
                     text_font_size_px,
@@ -15049,7 +15081,7 @@ async fn qicut_append_static_page_pseudo_layers(
                 visual.height_px.unwrap_or(viewport_dimensions.1).max(1),
             );
             let (background_paints, background_error) = qicut_page_background_paints_for_box(
-                &declarations,
+                &background_style_declarations,
                 has_text,
                 background_box_dimensions,
                 viewport_dimensions,
@@ -15271,6 +15303,58 @@ async fn qicut_append_static_page_pseudo_layers(
                     },
                     &background_paints,
                 );
+            }
+            if let Some(image_source) = background_image_source {
+                match qicut_static_page_pseudo_background_visual(&declarations, &visual) {
+                    Ok(background_visual) => {
+                        match qicut_static_page_pseudo_image_asset_id(
+                            &mut asset_context,
+                            &image_source,
+                            used_ids,
+                        )
+                        .await
+                        {
+                            Ok(asset_id) => {
+                                let image_animations = animations
+                                    .iter()
+                                    .filter(|track| {
+                                        !matches!(
+                                            track.property,
+                                            QiCutAnimatedProperty::BackgroundGradientPosition
+                                                | QiCutAnimatedProperty::BackgroundGradientSize
+                                        )
+                                    })
+                                    .cloned()
+                                    .collect();
+                                layers.push(QiCutLayer {
+                                    id: qicut_unique_id(
+                                        "layer",
+                                        &format!("page_{node_index}_{label}_background_image"),
+                                        used_ids,
+                                    ),
+                                    name: format!(
+                                        "{} ::{label} background image",
+                                        node.element.tag
+                                    ),
+                                    content: QiCutLayerContent::Asset { asset_id },
+                                    visual: background_visual,
+                                    animations: image_animations,
+                                    text_animation: None,
+                                });
+                                layer_node_indexes.push((node_index, paint_slot));
+                            }
+                            Err(message) => qicut_css_warning(
+                                diagnostics,
+                                &node.element,
+                                "background-image",
+                                &message,
+                            ),
+                        }
+                    }
+                    Err(message) => {
+                        qicut_css_warning(diagnostics, &node.element, "background-image", &message)
+                    }
+                }
             }
             if let Some(image_source) = content_image_source {
                 match qicut_static_page_pseudo_image_asset_id(
@@ -15527,7 +15611,7 @@ fn qicut_parse_static_css_url(value: &str) -> Result<Option<String>, String> {
     if !name.eq_ignore_ascii_case("url") {
         return Ok(None);
     }
-    let Some(arguments) = value.get(3..).map(str::trim_start) else {
+    let Some(arguments) = value.get(3..) else {
         return Ok(None);
     };
     let Some(arguments) = arguments.strip_prefix('(') else {
@@ -15598,19 +15682,88 @@ fn qicut_parse_static_css_url(value: &str) -> Result<Option<String>, String> {
     Ok(Some(source))
 }
 
+fn qicut_static_page_pseudo_background_visual(
+    declarations: &[(String, String)],
+    visual: &QiCutLayerVisual,
+) -> Result<QiCutLayerVisual, String> {
+    if qicut_page_css_value(declarations, "background")
+        .is_some_and(|value| qicut_page_color_to_native(value).is_none())
+    {
+        return Err(
+            "URL images combined with non-color background shorthand values are not imported"
+                .to_owned(),
+        );
+    }
+    let repeat = qicut_page_css_value(declarations, "background-repeat").unwrap_or("repeat");
+    if !repeat.trim().eq_ignore_ascii_case("no-repeat") {
+        return Err(
+            "local pseudo-element background images require background-repeat: no-repeat"
+                .to_owned(),
+        );
+    }
+    let size = qicut_page_css_value(declarations, "background-size").ok_or_else(|| {
+        "local pseudo-element background images require background-size: cover, contain, or 100% 100%"
+            .to_owned()
+    })?;
+    let fit = match size.trim().to_ascii_lowercase().as_str() {
+        "cover" => QiCutObjectFit::Cover,
+        "contain" => QiCutObjectFit::Contain,
+        "100% 100%" => QiCutObjectFit::Fill,
+        _ => {
+            return Err(
+                "local pseudo-element background-size supports cover, contain, or 100% 100%"
+                    .to_owned(),
+            );
+        }
+    };
+    let object_position = qicut_page_css_value(declarations, "background-position")
+        .map(|value| {
+            qicut_parse_css_object_position(value).ok_or_else(|| {
+                "background-position must use supported 0–100% or edge keywords".to_owned()
+            })
+        })
+        .transpose()?
+        .unwrap_or(QiCutObjectPosition {
+            x_percent: 0.0,
+            y_percent: 0.0,
+        });
+    let clip = qicut_page_css_value(declarations, "background-clip");
+    if clip.is_some_and(|value| !value.trim().eq_ignore_ascii_case("border-box")) {
+        return Err(
+            "local pseudo-element background images require background-clip: border-box".to_owned(),
+        );
+    }
+    let origin = qicut_page_css_value(declarations, "background-origin");
+    if origin.is_some_and(|value| !value.trim().eq_ignore_ascii_case("border-box"))
+        || (origin.is_none()
+            && declarations.iter().any(|(property, _)| {
+                qicut_page_has_border_declaration(property)
+                    || property.starts_with("padding-")
+                    || property == "padding"
+            }))
+    {
+        return Err(
+            "local pseudo-element background images require border-box image geometry; set background-origin: border-box when the pseudo box has border or padding"
+                .to_owned(),
+        );
+    }
+    let mut background_visual = visual.clone();
+    background_visual.fit = fit;
+    background_visual.object_position = object_position;
+    Ok(background_visual)
+}
+
 async fn qicut_static_page_pseudo_image_asset_id(
     context: &mut QiCutStaticPagePseudoAssetContext<'_>,
     image_source: &str,
     used_ids: &mut BTreeSet<String>,
 ) -> Result<String, String> {
-    let root = context.root;
-    let page_dir = context.page_dir;
+    let (project_relative_image, image_path) =
+        qicut_static_page_pseudo_image_path(context, image_source)?;
     let media_probe = context.media_probe;
     let assets = &mut *context.assets;
     let asset_indices = &mut *context.asset_indices;
     let media_infos = &mut *context.media_infos;
-    let (project_relative_image, image_path) =
-        qicut_resolve_openfilm_page_media(root, page_dir, image_source)?;
     let asset_key = format!("{project_relative_image}:{:?}", QiCutAssetKind::Image);
     if let Some(index) = asset_indices.get(&asset_key).copied() {
         return assets
@@ -15648,6 +15801,130 @@ async fn qicut_static_page_pseudo_image_asset_id(
     asset_indices.insert(asset_key.clone(), asset_index);
     media_infos.insert(asset_key, media);
     Ok(asset_id)
+}
+
+fn qicut_static_page_pseudo_image_path(
+    context: &QiCutStaticPagePseudoAssetContext<'_>,
+    image_source: &str,
+) -> Result<(String, PathBuf), String> {
+    let Some(stylesheet_directories) = context.url_base_directories.get(image_source) else {
+        return qicut_resolve_openfilm_page_media(context.root, context.page_dir, image_source);
+    };
+    let mut resolved = stylesheet_directories
+        .iter()
+        .map(|directory| qicut_resolve_openfilm_page_media(context.root, directory, image_source));
+    let first = resolved
+        .next()
+        .ok_or_else(|| "the CSS image source has no stylesheet directory".to_owned())??;
+    if resolved.any(|candidate| match candidate {
+        Ok(candidate) => candidate.1 != first.1,
+        Err(_) => true,
+    }) {
+        return Err(
+            "the same CSS url() image is declared from stylesheets with different local paths"
+                .to_owned(),
+        );
+    }
+    Ok(first)
+}
+
+fn qicut_static_page_pseudo_url_base_directories(
+    root: &Path,
+    stylesheet_documents: &[QiCutOpenFilmCssDocument],
+) -> HashMap<String, BTreeSet<PathBuf>> {
+    let mut directories_by_source = HashMap::<String, BTreeSet<PathBuf>>::new();
+    for document in stylesheet_documents {
+        let source_path = root.join(&document.relative_path);
+        let source_path = fs::canonicalize(&source_path).unwrap_or(source_path);
+        let Some(directory) = source_path.parent() else {
+            continue;
+        };
+        for image_source in qicut_static_page_css_url_sources(&document.css) {
+            directories_by_source
+                .entry(image_source)
+                .or_default()
+                .insert(directory.to_path_buf());
+        }
+    }
+    directories_by_source
+}
+
+fn qicut_static_page_css_url_sources(css: &str) -> HashSet<String> {
+    let css = qicut_strip_css_comments(css);
+    let bytes = css.as_bytes();
+    let lowercase = css.to_ascii_lowercase();
+    let mut image_sources = HashSet::new();
+    let mut cursor = 0;
+    while cursor < bytes.len() {
+        let byte = bytes[cursor];
+        if matches!(byte, b'\'' | b'"') {
+            let quote = byte;
+            cursor += 1;
+            while cursor < bytes.len() {
+                if bytes[cursor] == b'\\' {
+                    cursor += 1;
+                    if cursor < bytes.len() {
+                        cursor += css[cursor..].chars().next().map_or(1, char::len_utf8);
+                    }
+                } else if bytes[cursor] == quote {
+                    cursor += 1;
+                    break;
+                } else {
+                    cursor += css[cursor..].chars().next().map_or(1, char::len_utf8);
+                }
+            }
+            continue;
+        }
+        let has_url_function = lowercase[cursor..].starts_with("url(");
+        let has_identifier_boundary = cursor == 0
+            || !matches!(
+                bytes[cursor - 1],
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-' | b'\\' | 0x80..=0xff
+            );
+        if has_url_function && has_identifier_boundary {
+            let function_start = cursor;
+            let mut function_cursor = cursor + 4;
+            let mut quote = None;
+            while function_cursor < bytes.len() {
+                let byte = bytes[function_cursor];
+                if byte == b'\\' {
+                    function_cursor += 1;
+                    if function_cursor < bytes.len() {
+                        function_cursor += css[function_cursor..]
+                            .chars()
+                            .next()
+                            .map_or(1, char::len_utf8);
+                    }
+                    continue;
+                }
+                if let Some(active_quote) = quote {
+                    if byte == active_quote {
+                        quote = None;
+                    }
+                } else if matches!(byte, b'\'' | b'"') {
+                    quote = Some(byte);
+                } else if byte == b')' {
+                    if let Ok(Some(source)) =
+                        qicut_parse_static_css_url(&css[function_start..=function_cursor])
+                    {
+                        image_sources.insert(source);
+                    }
+                    cursor = function_cursor + 1;
+                    break;
+                }
+                function_cursor += css[function_cursor..]
+                    .chars()
+                    .next()
+                    .map_or(1, char::len_utf8);
+            }
+            if function_cursor >= bytes.len() {
+                break;
+            }
+            continue;
+        }
+        cursor += css[cursor..].chars().next().map_or(1, char::len_utf8);
+    }
+    image_sources
 }
 
 fn qicut_css_page_node_local_declarations(
