@@ -267,6 +267,7 @@ pub async fn qicut_prepare_community_template_import(
             source_path: media_path.to_string_lossy().into_owned(),
             kind: asset.kind,
             duration_us: asset.duration_us,
+            folder_id: None,
             media_dimensions: asset.media_dimensions,
             media_probe: asset.media_probe.clone(),
             provenance: Some(provenance.clone()),

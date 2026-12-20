@@ -164,6 +164,8 @@ pub struct QiCutMediaImportBatchEntry {
     pub source_path: String,
     pub kind: QiCutAssetKind,
     pub duration_us: Option<u64>,
+    /// Optional project-bin destination assigned in the same import transaction.
+    pub folder_id: Option<String>,
     pub media_dimensions: Option<QiCutAssetDimensions>,
     pub media_probe: Option<QiCutAssetMediaProbe>,
     pub provenance: Option<QiCutAssetProvenance>,
@@ -1979,7 +1981,7 @@ impl QiCutProjectStore {
                     relative_path,
                     kind: entry.kind,
                     duration_us: entry.duration_us,
-                    folder_id: None,
+                    folder_id: entry.folder_id,
                     metadata: Default::default(),
                     linked_source_path: None,
                     provenance: entry.provenance,

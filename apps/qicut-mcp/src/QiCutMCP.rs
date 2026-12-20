@@ -483,6 +483,7 @@ fn qicut_openfilm_place_outputs(
                 source_path: asset.relative_path.clone(),
                 kind,
                 duration_us: asset.duration_us,
+                folder_id: asset.folder_id.clone(),
                 media_dimensions: asset.media_dimensions,
                 media_probe: asset.media_probe.clone(),
                 provenance: asset.provenance.clone(),
@@ -3603,6 +3604,9 @@ pub struct QiCutMediaImportInput {
     pub asset_id: String,
     /// Absolute path to a local source file. The imported copy is stored under the project's media folder.
     pub source_path: String,
+    /// Optional existing project-bin folder that receives the imported asset in the same transaction.
+    #[schemars(length(min = 1, max = 128))]
+    pub folder_id: Option<String>,
     /// Unique operation key; retries with the same arguments return the original mutation receipt.
     pub operation_id: String,
 }
@@ -3640,6 +3644,9 @@ pub struct QiCutMediaImportBatchEntryInput {
     /// Absolute path to a local source file; the managed copy is stored under the project media folder.
     #[schemars(length(min = 1, max = 32768))]
     pub source_path: String,
+    /// Optional existing project-bin destination for this asset.
+    #[schemars(length(min = 1, max = 128))]
+    pub folder_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -24656,6 +24663,7 @@ impl QiCutMcpServer {
                 source_path: path.to_string_lossy().into_owned(),
                 kind: analysis.kind,
                 duration_us: analysis.duration_us,
+                folder_id: None,
                 media_dimensions: dimensions,
                 media_probe: Some((&analysis.media_info).into()),
                 provenance: None,
@@ -27389,14 +27397,26 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.import",
-        description = "Probe and copy one local media file into the authorized QiCut project's media folder, then register it as an asset. The caller supplies a project-relative-safe asset ID, expected revision, and unique operation ID. Network media sources are not supported."
+        description = "Probe and copy one local media file into the authorized QiCut project's media folder, then register it as an asset. Supply optional folder_id to assign the asset to an existing project-bin folder in the same undoable transaction. The caller supplies a project-relative-safe asset ID, expected revision, and unique operation ID. Network media sources are not supported."
     )]
     async fn media_import(
         &self,
         Parameters(input): Parameters<QiCutMediaImportInput>,
     ) -> Json<QiCutToolResponse> {
-        if let Err(message) = self.project_for(&input.project_id) {
-            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if input.folder_id.as_ref().is_some_and(|folder_id| {
+            !project
+                .media_folders
+                .iter()
+                .any(|folder| folder.id == *folder_id)
+        }) {
+            return Self::response_error(
+                "MEDIA_FOLDER_NOT_FOUND",
+                "folder_id must identify an existing folder in this project.",
+            );
         }
         let source_path = match self
             .store
@@ -27424,6 +27444,7 @@ impl QiCutMcpServer {
         let asset_id = input.asset_id;
         let operation_id = input.operation_id;
         let expected_revision = input.expected_revision;
+        let folder_id = input.folder_id;
         let media_dimensions = analysis
             .media_info
             .video_streams
@@ -27434,34 +27455,66 @@ impl QiCutMcpServer {
                     .zip(stream.height)
                     .map(|(width, height)| qicut_project::QiCutAssetDimensions { width, height })
             });
-        let request = QiCutMediaImportRequest {
-            media_dimensions,
-            media_probe: Some((&analysis.media_info).into()),
-            asset_id,
-            kind: analysis.kind,
-            duration_us: analysis.duration_us,
-            expected_revision,
-            operation_id,
-            provenance: None,
-        };
-        match tokio::task::spawn_blocking(move || {
-            store.import_media_file_with_provenance(source_path, request)
-        })
-        .await
-        {
-            Ok(Ok((asset, mutation))) => Self::response_ok(json!({
-                "asset": asset,
-                "mutation": mutation,
-                "media_info": analysis.media_info
-            })),
-            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
-            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        if let Some(folder_id) = folder_id {
+            let entry = QiCutMediaImportBatchEntry {
+                asset_id,
+                source_path: source_path.to_string_lossy().into_owned(),
+                kind: analysis.kind,
+                duration_us: analysis.duration_us,
+                folder_id: Some(folder_id),
+                media_dimensions,
+                media_probe: Some((&analysis.media_info).into()),
+                provenance: None,
+            };
+            match tokio::task::spawn_blocking(move || {
+                store.import_media_files(vec![entry], expected_revision, &operation_id)
+            })
+            .await
+            {
+                Ok(Ok((mut assets, mutation))) => match assets.pop() {
+                    Some(asset) => Self::response_ok(json!({
+                        "asset": asset,
+                        "mutation": mutation,
+                        "media_info": analysis.media_info
+                    })),
+                    None => Self::response_error(
+                        "MEDIA_IMPORT_FAILED",
+                        "The managed import completed without returning an asset.",
+                    ),
+                },
+                Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+                Err(error) => Self::response_error("INTERNAL", error.to_string()),
+            }
+        } else {
+            let request = QiCutMediaImportRequest {
+                asset_id,
+                kind: analysis.kind,
+                duration_us: analysis.duration_us,
+                expected_revision,
+                operation_id,
+                provenance: None,
+                media_dimensions,
+                media_probe: Some((&analysis.media_info).into()),
+            };
+            match tokio::task::spawn_blocking(move || {
+                store.import_media_file_with_provenance(&source_path, request)
+            })
+            .await
+            {
+                Ok(Ok((asset, mutation))) => Self::response_ok(json!({
+                    "asset": asset,
+                    "mutation": mutation,
+                    "media_info": analysis.media_info
+                })),
+                Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+                Err(error) => Self::response_error("INTERNAL", error.to_string()),
+            }
         }
     }
 
     #[tool(
         name = "media.import_batch",
-        description = "Probe and import 1–32 local media files as one atomic, undoable project edit. QiCut validates unique stable asset IDs and probes every local source before copying; if any source, copy, revision, or project validation fails, no asset registration remains and newly copied files are rolled back. Optionally supply sequence_id to place each imported clip in the same transaction. By default, clips append to matching editable audio/video tracks (or an overlay fallback). Supply start_us to place the batch from a specific sequence time, track_id to require one enabled compatible track for every entry, and snap_tolerance_us to snap each track's first clip to nearby clip/caption boundaries or the sequence frame grid. Entries assigned to each track retain their input order and continue sequentially."
+        description = "Probe and import 1–32 local media files as one atomic, undoable project edit. Each entry may supply folder_id to assign it to an existing project-bin folder. QiCut validates unique stable asset IDs and probes every local source before copying; if any source, copy, revision, folder, or project validation fails, no asset registration remains and newly copied files are rolled back. Optionally supply sequence_id to place each imported clip in the same transaction. By default, clips append to matching editable audio/video tracks (or an overlay fallback). Supply start_us to place the batch from a specific sequence time, track_id to require one enabled compatible track for every entry, and snap_tolerance_us to snap each track's first clip to nearby clip/caption boundaries or the sequence frame grid. Entries assigned to each track retain their input order and continue sequentially."
     )]
     async fn media_import_batch(
         &self,
@@ -27555,6 +27608,20 @@ impl QiCutMcpServer {
                     format!("asset ID '{}' appears more than once", entry.asset_id),
                 );
             }
+            if entry.folder_id.as_ref().is_some_and(|folder_id| {
+                !project
+                    .media_folders
+                    .iter()
+                    .any(|folder| folder.id == *folder_id)
+            }) {
+                return Self::response_error(
+                    "MEDIA_FOLDER_NOT_FOUND",
+                    format!(
+                        "folder_id for asset '{}' must identify an existing project folder.",
+                        entry.asset_id
+                    ),
+                );
+            }
         }
 
         let probe = QiCutMediaProbe::from_environment();
@@ -27588,6 +27655,7 @@ impl QiCutMcpServer {
                 source_path: source_path.to_string_lossy().into_owned(),
                 kind: analysis.kind,
                 duration_us: analysis.duration_us,
+                folder_id: entry.folder_id.clone(),
                 media_dimensions: analysis
                     .media_info
                     .video_streams

@@ -3011,6 +3011,10 @@ pub(super) fn qicut_media_folder_current_snapshot() -> Option<(String, String, O
     ))
 }
 
+fn qicut_current_media_folder_id() -> Option<String> {
+    qicut_lock_state().and_then(|state| state.media_folder_id.clone())
+}
+
 pub(super) fn qicut_selected_media_asset_ids() -> Vec<String> {
     let Some(state) = qicut_lock_state() else {
         return Vec::new();
@@ -18434,6 +18438,7 @@ pub(super) fn qicut_spawn_take_saved_timeline(
                     source_path: path.to_string_lossy().into_owned(),
                     kind: analysis.kind,
                     duration_us: analysis.duration_us,
+                    folder_id: None,
                     media_dimensions: dimensions,
                     media_probe: Some((&analysis.media_info).into()),
                     provenance: None,
@@ -28815,6 +28820,7 @@ pub(super) fn qicut_spawn_import_files(hwnd: HWND, paths: Vec<PathBuf>) -> Resul
         hwnd,
         paths,
         QiCutMediaImportPlacementOptions::default(),
+        qicut_current_media_folder_id(),
     )
 }
 
@@ -28834,13 +28840,55 @@ pub(super) fn qicut_spawn_import_files_at_timeline(
             require_track: false,
             snap_tolerance_us,
         },
+        qicut_current_media_folder_id(),
     )
+}
+
+pub(super) fn qicut_spawn_import_files_into_folder(
+    hwnd: HWND,
+    paths: Vec<PathBuf>,
+    folder_id: String,
+) -> Result<(), String> {
+    if paths.is_empty() || paths.len() > 32 {
+        return Err("Drop between 1 and 32 media files into a project folder".to_owned());
+    }
+    if paths.iter().any(|path| {
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("vtt") || extension.eq_ignore_ascii_case("srt")
+            })
+    }) {
+        return Err(
+            "Drop media files into a project folder; place one SRT or WebVTT file on the timeline to import captions"
+                .to_owned(),
+        );
+    }
+    let (store, project) = qicut_project_store_context()?;
+    if !project
+        .media_folders
+        .iter()
+        .any(|folder| folder.id == folder_id)
+    {
+        return Err("The project folder no longer exists".to_owned());
+    }
+    qicut_mark_busy(&format!(
+        "Importing {} media files into folder…",
+        paths.len()
+    ))?;
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_import_media_files_into_folder(&store, &project, &paths, &folder_id);
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
 }
 
 fn qicut_spawn_import_files_with_placement(
     hwnd: HWND,
     paths: Vec<PathBuf>,
     placement: QiCutMediaImportPlacementOptions,
+    folder_id: Option<String>,
 ) -> Result<(), String> {
     if paths.is_empty() || paths.len() > 32 {
         return Err("Select between 1 and 32 media files".to_owned());
@@ -28876,6 +28924,7 @@ fn qicut_spawn_import_files_with_placement(
             &sequence_id,
             &paths,
             &placement,
+            folder_id,
         );
         qicut_finish_operation(hwnd_token as HWND, result);
     });
@@ -28888,6 +28937,7 @@ fn qicut_import_media_files_into_timeline(
     sequence_id: &str,
     paths: &[PathBuf],
     placement: &QiCutMediaImportPlacementOptions,
+    folder_id: Option<String>,
 ) -> Result<QiCutUiOperationResult, String> {
     if paths.is_empty() || paths.len() > 32 {
         return Err("Select between 1 and 32 media files".to_owned());
@@ -28915,6 +28965,7 @@ fn qicut_import_media_files_into_timeline(
             source_path: path.to_string_lossy().into_owned(),
             kind: analysis.kind,
             duration_us: analysis.duration_us,
+            folder_id: folder_id.clone(),
             media_dimensions: analysis
                 .media_info
                 .video_streams
@@ -28973,6 +29024,82 @@ fn qicut_import_media_files_into_timeline(
         selected_track_id: Some(selected_track_id),
         selected_clip_id: Some(selected_clip_id),
         playhead_us: Some(playhead_us),
+        preview: None,
+    })
+}
+
+fn qicut_import_media_files_into_folder(
+    store: &QiCutProjectStore,
+    initial_project: &QiCutProject,
+    paths: &[PathBuf],
+    folder_id: &str,
+) -> Result<QiCutUiOperationResult, String> {
+    if paths.is_empty() || paths.len() > 32 {
+        return Err("Drop between 1 and 32 media files into a project folder".to_owned());
+    }
+    let folder_name = initial_project
+        .media_folders
+        .iter()
+        .find(|folder| folder.id == folder_id)
+        .map(|folder| folder.name.clone())
+        .ok_or_else(|| "The project folder no longer exists".to_owned())?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let probe = QiCutMediaProbe::from_environment();
+    let stamp = qicut_timestamp();
+    let mut entries = Vec::with_capacity(paths.len());
+    let mut display_names = Vec::with_capacity(paths.len());
+    for (index, path) in paths.iter().enumerate() {
+        let analysis = runtime
+            .block_on(qicut_analyze_media_import(&probe, path))
+            .map_err(|error| format!("Could not inspect {}: {error}", path.display()))?;
+        display_names.push(path.file_name().map_or_else(
+            || "media".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        ));
+        entries.push(QiCutMediaImportBatchEntry {
+            asset_id: format!("asset_{stamp:x}_{index:x}"),
+            source_path: path.to_string_lossy().into_owned(),
+            kind: analysis.kind,
+            duration_us: analysis.duration_us,
+            folder_id: Some(folder_id.to_owned()),
+            media_dimensions: analysis
+                .media_info
+                .video_streams
+                .first()
+                .and_then(|stream| {
+                    stream.width.zip(stream.height).map(|(width, height)| {
+                        qicut_project::QiCutAssetDimensions { width, height }
+                    })
+                }),
+            media_probe: Some((&analysis.media_info).into()),
+            provenance: None,
+        });
+    }
+    let imported_item_label = if paths.len() == 1 {
+        "media file"
+    } else {
+        "media files"
+    };
+    store
+        .import_media_files(
+            entries,
+            initial_project.revision,
+            &format!("desktop_folder_import_{stamp:x}"),
+        )
+        .map_err(|error| error.to_string())?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    Ok(QiCutUiOperationResult {
+        status: format!(
+            "Imported {} {imported_item_label} into {folder_name} (one undo step)",
+            paths.len()
+        ),
+        project: Some(project),
+        selected_track_id: None,
+        selected_clip_id: None,
+        playhead_us: None,
         preview: None,
     })
 }
@@ -30831,6 +30958,7 @@ fn qicut_take_community_library_media(
         source_path: temporary.path().to_string_lossy().into_owned(),
         kind: expected_kind,
         duration_us: Some(duration_us),
+        folder_id: None,
         media_dimensions,
         media_probe: Some((&analysis.media_info).into()),
         provenance: Some(QiCutAssetProvenance {
@@ -34257,6 +34385,16 @@ fn qicut_load_thumbnail_preview_bytes(bytes: &[u8]) -> Result<QiCutPreviewFrame,
         rendered_at_us: None,
         program_source: None,
     })
+}
+
+pub(super) fn qicut_project_store_context() -> Result<(QiCutProjectStore, QiCutProject), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let store = state
+        .store
+        .clone()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    Ok((store, project))
 }
 
 pub(super) fn qicut_operation_context() -> Result<(QiCutProjectStore, QiCutProject, String), String>
