@@ -4,13 +4,14 @@ use std::collections::BTreeSet;
 
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutComposition, QiCutEffect, QiCutFontStyle,
-    QiCutLayerContent, QiCutObjectFit, QiCutProject, QiCutShape, QiCutTextAlign,
+    QiCutLayer, QiCutLayerContent, QiCutObjectFit, QiCutProject, QiCutShape, QiCutTextAlign,
     QiCutTextTransform, QiCutTextWhiteSpace, QiCutVectorSvgTrimTemplate, qicut_validate_vector_svg,
     qicut_vector_svg_css_background_gradient_matches, qicut_vector_svg_stroke_trim_dash_length,
 };
 
 use super::qicut_openfilm_animation_export::{
-    qicut_openfilm_gradient_stop_css_property, qicut_serialize_openfilm_css_property_animations,
+    qicut_openfilm_gradient_stop_css_property,
+    qicut_serialize_openfilm_css_property_animations_with_base,
     qicut_serialize_openfilm_svg_trim_animation,
 };
 use super::qicut_openfilm_export::{qicut_openfilm_append_custom_mask_css, qicut_openfilm_number};
@@ -19,6 +20,104 @@ use super::qicut_openfilm_svg::{
 };
 
 const QICUT_OPENFILM_PAGE_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+fn qicut_openfilm_composition_transform_animation_is_supported(
+    property: QiCutAnimatedProperty,
+) -> bool {
+    matches!(
+        property,
+        QiCutAnimatedProperty::Position
+            | QiCutAnimatedProperty::Scale
+            | QiCutAnimatedProperty::RotationDeg
+            | QiCutAnimatedProperty::Opacity
+    )
+}
+
+fn qicut_openfilm_composition_layer_animations_are_supported(
+    layer: &QiCutLayer,
+    duration_us: u64,
+) -> bool {
+    if layer.animations.is_empty() {
+        return true;
+    }
+
+    let css_properties_supported = layer.animations.iter().all(|track| {
+        qicut_openfilm_composition_transform_animation_is_supported(track.property)
+            || match &layer.content {
+                QiCutLayerContent::Text {
+                    text_gradient_fill: Some(_),
+                    ..
+                } => matches!(
+                    track.property,
+                    QiCutAnimatedProperty::TextGradientPosition
+                        | QiCutAnimatedProperty::TextGradientSize
+                        | QiCutAnimatedProperty::TextGradientStopColorAt { .. }
+                ),
+                QiCutLayerContent::Text { .. } => {
+                    track.property == QiCutAnimatedProperty::TextColor
+                }
+                QiCutLayerContent::Shape { .. } => {
+                    track.property == QiCutAnimatedProperty::ShapeColor
+                }
+                QiCutLayerContent::Asset { .. } => matches!(
+                    track.property,
+                    QiCutAnimatedProperty::BackgroundImagePosition
+                        | QiCutAnimatedProperty::BackgroundImageSize
+                ),
+                QiCutLayerContent::Svg {
+                    background_gradient: Some(_),
+                    ..
+                } => matches!(
+                    track.property,
+                    QiCutAnimatedProperty::BackgroundGradientPosition
+                        | QiCutAnimatedProperty::BackgroundGradientSize
+                        | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
+                ),
+                _ => false,
+            }
+    });
+    if css_properties_supported {
+        if matches!(
+            &layer.content,
+            QiCutLayerContent::Svg {
+                svg,
+                background_gradient: Some(_),
+            } if qicut_validate_vector_svg(svg).is_err()
+        ) {
+            return false;
+        }
+        let animation = qicut_serialize_openfilm_css_property_animations_with_base(
+            &layer.animations,
+            0,
+            duration_us,
+            layer.visual.x_px,
+            layer.visual.y_px,
+        );
+        animation.shorthand.is_some() && animation.diagnostics.is_empty()
+    } else if let QiCutLayerContent::Svg {
+        svg,
+        background_gradient: None,
+    } = &layer.content
+        && layer.animations.len() == 1
+        && layer.animations[0].property == QiCutAnimatedProperty::StrokeTrimPercent
+    {
+        QiCutVectorSvgTrimTemplate::new(svg).is_ok_and(|trim| {
+            trim.all_strokes_trimmed()
+                && trim.shared_dash_length().is_some()
+                && trim.current_trim_percent().is_some()
+                && {
+                    let animation = qicut_serialize_openfilm_svg_trim_animation(
+                        &layer.animations[0],
+                        0,
+                        duration_us,
+                    );
+                    animation.shorthand.is_some() && animation.diagnostics.is_empty()
+                }
+        })
+    } else {
+        false
+    }
+}
 
 /// Return the media assets that a composition can keep editable in a static OpenFilm page.
 /// `None` means that the composition needs rendering or a more capable page converter.
@@ -43,87 +142,10 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
     let mut asset_ids = Vec::new();
     for layer in &composition.layers {
         let visual = &layer.visual;
-        let animations_supported = if layer.animations.is_empty() {
-            true
-        } else if matches!(
-            &layer.content,
-            QiCutLayerContent::Text {
-                text_gradient_fill: Some(_),
-                ..
-            }
-        ) && layer.animations.iter().all(|track| {
-            matches!(
-                track.property,
-                QiCutAnimatedProperty::TextGradientPosition
-                    | QiCutAnimatedProperty::TextGradientSize
-                    | QiCutAnimatedProperty::TextGradientStopColorAt { .. }
-            )
-        }) {
-            let animation = qicut_serialize_openfilm_css_property_animations(
-                &layer.animations,
-                0,
-                composition.duration_us,
-            );
-            animation.shorthand.is_some() && animation.diagnostics.is_empty()
-        } else if let QiCutLayerContent::Svg {
-            svg,
-            background_gradient: Some(_),
-        } = &layer.content
-            && layer.animations.iter().all(|track| {
-                matches!(
-                    track.property,
-                    QiCutAnimatedProperty::BackgroundGradientPosition
-                        | QiCutAnimatedProperty::BackgroundGradientSize
-                        | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
-                )
-            })
-        {
-            let animation = qicut_serialize_openfilm_css_property_animations(
-                &layer.animations,
-                0,
-                composition.duration_us,
-            );
-            qicut_validate_vector_svg(svg).is_ok()
-                && animation.shorthand.is_some()
-                && animation.diagnostics.is_empty()
-        } else if matches!(&layer.content, QiCutLayerContent::Asset { .. })
-            && layer.animations.iter().all(|track| {
-                matches!(
-                    track.property,
-                    QiCutAnimatedProperty::BackgroundImagePosition
-                        | QiCutAnimatedProperty::BackgroundImageSize
-                )
-            })
-        {
-            let animation = qicut_serialize_openfilm_css_property_animations(
-                &layer.animations,
-                0,
-                composition.duration_us,
-            );
-            animation.shorthand.is_some() && animation.diagnostics.is_empty()
-        } else if let QiCutLayerContent::Svg { svg, .. } = &layer.content {
-            if layer.animations.len() != 1
-                || layer.animations[0].property != QiCutAnimatedProperty::StrokeTrimPercent
-            {
-                false
-            } else if let Ok(trim) = QiCutVectorSvgTrimTemplate::new(svg) {
-                trim.all_strokes_trimmed()
-                    && trim.shared_dash_length().is_some()
-                    && trim.current_trim_percent().is_some()
-                    && {
-                        let animation = qicut_serialize_openfilm_svg_trim_animation(
-                            &layer.animations[0],
-                            0,
-                            composition.duration_us,
-                        );
-                        animation.shorthand.is_some() && animation.diagnostics.is_empty()
-                    }
-            } else {
-                false
-            }
-        } else {
-            false
-        };
+        let animations_supported = qicut_openfilm_composition_layer_animations_are_supported(
+            layer,
+            composition.duration_us,
+        );
         if !animations_supported
             || layer.text_animation.is_some()
             || !visual.x_px.is_finite()
@@ -284,7 +306,7 @@ pub(super) fn qicut_openfilm_static_composition_page_estimated_bytes(
         .find(|composition| composition.id == composition_id)?;
     let mut estimated_bytes = 512_usize;
     for layer in &composition.layers {
-        let content_bytes = match &layer.content {
+        let mut content_bytes = match &layer.content {
             QiCutLayerContent::Text {
                 text,
                 font_family,
@@ -333,33 +355,6 @@ pub(super) fn qicut_openfilm_static_composition_page_estimated_bytes(
                             .saturating_add(1);
                     }
                 }
-                let tracks = layer
-                    .animations
-                    .iter()
-                    .filter(|track| {
-                        matches!(
-                            track.property,
-                            QiCutAnimatedProperty::TextGradientPosition
-                                | QiCutAnimatedProperty::TextGradientSize
-                                | QiCutAnimatedProperty::TextGradientStopColorAt { .. }
-                                | QiCutAnimatedProperty::TextColor
-                        )
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
-                if !tracks.is_empty() {
-                    let animation = qicut_serialize_openfilm_css_property_animations(
-                        &tracks,
-                        0,
-                        composition.duration_us,
-                    );
-                    if !animation.diagnostics.is_empty() {
-                        return None;
-                    }
-                    bytes = bytes
-                        .saturating_add(animation.shorthand.as_deref()?.len())
-                        .saturating_add(animation.keyframes.iter().map(String::len).sum::<usize>());
-                }
                 bytes
             }
             QiCutLayerContent::Shape { fill, .. } => fill.len().saturating_mul(6),
@@ -397,35 +392,11 @@ pub(super) fn qicut_openfilm_static_composition_page_estimated_bytes(
                             .saturating_add(fill.stops.get(usize::from(*stop_index))?.color.len())
                             .saturating_add(1);
                     }
-                    let tracks = layer
-                        .animations
-                        .iter()
-                        .filter(|track| {
-                            matches!(
-                                track.property,
-                                QiCutAnimatedProperty::BackgroundGradientPosition
-                                    | QiCutAnimatedProperty::BackgroundGradientSize
-                                    | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
-                            )
-                        })
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    if !tracks.is_empty() {
-                        let animation = qicut_serialize_openfilm_css_property_animations(
-                            &tracks,
-                            0,
-                            composition.duration_us,
-                        );
-                        if !animation.diagnostics.is_empty() {
-                            return None;
-                        }
-                        bytes = bytes
-                            .saturating_add(animation.shorthand.as_deref()?.len())
-                            .saturating_add(
-                                animation.keyframes.iter().map(String::len).sum::<usize>(),
-                            );
-                    }
-                } else if let Some(track) = layer.animations.first() {
+                } else if let Some(track) = layer
+                    .animations
+                    .iter()
+                    .find(|track| track.property == QiCutAnimatedProperty::StrokeTrimPercent)
+                {
                     let animation = qicut_serialize_openfilm_svg_trim_animation(
                         track,
                         0,
@@ -455,6 +426,27 @@ pub(super) fn qicut_openfilm_static_composition_page_estimated_bytes(
                 return None;
             }
         };
+        let css_animation_tracks = layer
+            .animations
+            .iter()
+            .filter(|track| track.property != QiCutAnimatedProperty::StrokeTrimPercent)
+            .cloned()
+            .collect::<Vec<_>>();
+        if !css_animation_tracks.is_empty() {
+            let animation = qicut_serialize_openfilm_css_property_animations_with_base(
+                &css_animation_tracks,
+                0,
+                composition.duration_us,
+                layer.visual.x_px,
+                layer.visual.y_px,
+            );
+            if !animation.diagnostics.is_empty() {
+                return None;
+            }
+            content_bytes = content_bytes
+                .saturating_add(animation.shorthand.as_deref()?.len())
+                .saturating_add(animation.keyframes.iter().map(String::len).sum::<usize>());
+        }
         let mask_bytes = layer.visual.custom_mask_css.as_ref().map_or(0, |mask| {
             mask.image.len()
                 + mask.composite.as_ref().map_or(0, String::len)
@@ -559,23 +551,19 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 qicut_openfilm_page_filter(&css_effects)?
             ));
         }
-        let image_geometry_tracks = layer
+        let layer_css_animation_tracks = layer
             .animations
             .iter()
-            .filter(|track| {
-                matches!(
-                    track.property,
-                    QiCutAnimatedProperty::BackgroundImagePosition
-                        | QiCutAnimatedProperty::BackgroundImageSize
-                )
-            })
+            .filter(|track| track.property != QiCutAnimatedProperty::StrokeTrimPercent)
             .cloned()
             .collect::<Vec<_>>();
-        if !image_geometry_tracks.is_empty() {
-            let animation = qicut_serialize_openfilm_css_property_animations(
-                &image_geometry_tracks,
+        if !layer_css_animation_tracks.is_empty() {
+            let animation = qicut_serialize_openfilm_css_property_animations_with_base(
+                &layer_css_animation_tracks,
                 index,
                 composition.duration_us,
+                x_px,
+                y_px,
             );
             if !animation.diagnostics.is_empty() {
                 return None;
@@ -638,19 +626,11 @@ pub(super) fn qicut_openfilm_static_composition_page(
                     qicut_openfilm_page_number(fill.position_x_percent),
                     qicut_openfilm_page_number(fill.position_y_percent)
                 ));
-                if !gradient_tracks.is_empty() {
-                    let animation = qicut_serialize_openfilm_css_property_animations(
-                        &gradient_tracks,
-                        index,
-                        composition.duration_us,
-                    );
-                    if !animation.diagnostics.is_empty() {
-                        return None;
-                    }
-                    styles.push(format!("animation:{}", animation.shorthand.as_deref()?));
-                    animation_styles.extend(animation.keyframes);
-                }
-            } else if let Some(track) = layer.animations.first() {
+            } else if let Some(track) = layer
+                .animations
+                .iter()
+                .find(|track| track.property == QiCutAnimatedProperty::StrokeTrimPercent)
+            {
                 let trim = QiCutVectorSvgTrimTemplate::new(svg).ok()?;
                 let dash_length = trim.shared_dash_length()?;
                 let trim_percent = trim.current_trim_percent()?;
@@ -697,32 +677,6 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 white_space,
                 text_transform,
             } => {
-                let style_animation_tracks = layer
-                    .animations
-                    .iter()
-                    .filter(|track| {
-                        matches!(
-                            track.property,
-                            QiCutAnimatedProperty::TextGradientPosition
-                                | QiCutAnimatedProperty::TextGradientSize
-                                | QiCutAnimatedProperty::TextGradientStopColorAt { .. }
-                                | QiCutAnimatedProperty::TextColor
-                        )
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
-                if !style_animation_tracks.is_empty() {
-                    let animation = qicut_serialize_openfilm_css_property_animations(
-                        &style_animation_tracks,
-                        index,
-                        composition.duration_us,
-                    );
-                    if !animation.diagnostics.is_empty() {
-                        return None;
-                    }
-                    styles.push(format!("animation:{}", animation.shorthand.as_deref()?));
-                    animation_styles.extend(animation.keyframes);
-                }
                 if visual.text_insets_px != [0.0; 4] {
                     let [top, right, bottom, left] = visual.text_insets_px;
                     styles.push("box-sizing:border-box".to_owned());

@@ -404,11 +404,13 @@ pub(super) fn qicut_openfilm_gradient_stop_css_property(index: u8) -> Option<Str
     (index <= 15).then(|| format!("--qicut-gradient-stop-{index:02}"))
 }
 
-/// Serialize editable CSS background geometry and gradient stop color keyframes.
-pub(super) fn qicut_serialize_openfilm_css_property_animations(
+/// Serialize editable CSS property animation tracks relative to a layer's static position.
+pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
     tracks: &[QiCutAnimationTrack],
     layer_index: usize,
     duration_us: u64,
+    base_x_px: f64,
+    base_y_px: f64,
 ) -> QiCutOpenFilmAnimationCss {
     if tracks.is_empty() {
         return QiCutOpenFilmAnimationCss::default();
@@ -418,7 +420,11 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations(
         .filter(|track| {
             matches!(
                 track.property,
-                QiCutAnimatedProperty::BackgroundGradientPosition
+                QiCutAnimatedProperty::Position
+                    | QiCutAnimatedProperty::Scale
+                    | QiCutAnimatedProperty::RotationDeg
+                    | QiCutAnimatedProperty::Opacity
+                    | QiCutAnimatedProperty::BackgroundGradientPosition
                     | QiCutAnimatedProperty::BackgroundGradientSize
                     | QiCutAnimatedProperty::BackgroundImagePosition
                     | QiCutAnimatedProperty::BackgroundImageSize
@@ -495,6 +501,10 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations(
             };
         }
         let property_name = match track.property {
+            QiCutAnimatedProperty::Position => "position".to_owned(),
+            QiCutAnimatedProperty::Scale => "scale".to_owned(),
+            QiCutAnimatedProperty::RotationDeg => "rotation".to_owned(),
+            QiCutAnimatedProperty::Opacity => "opacity".to_owned(),
             QiCutAnimatedProperty::BackgroundGradientPosition => "background_position".to_owned(),
             QiCutAnimatedProperty::BackgroundGradientSize => "background_size".to_owned(),
             QiCutAnimatedProperty::BackgroundImagePosition => {
@@ -561,8 +571,8 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations(
             let Some(declaration) = qicut_openfilm_animation_declaration(
                 track.property,
                 &point.value,
-                0.0,
-                0.0,
+                base_x_px,
+                base_y_px,
                 QiCutTransformProjection::Perspective,
             ) else {
                 return QiCutOpenFilmAnimationCss {
