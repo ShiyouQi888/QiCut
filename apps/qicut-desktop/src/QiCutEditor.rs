@@ -5233,6 +5233,68 @@ pub(super) fn qicut_open_project_state(path: PathBuf) -> Result<QiCutDesktopStat
     })
 }
 
+fn qicut_workspace_default_track(
+    id: String,
+    name: &str,
+    kind: QiCutTrackKind,
+    audio_role_override: Option<QiCutAudioRole>,
+) -> QiCutTrack {
+    QiCutTrack {
+        id,
+        name: name.to_owned(),
+        kind,
+        enabled: true,
+        muted: false,
+        locked: false,
+        timeline_height_px: None,
+        collapsed: false,
+        audio_role_override,
+        clips: Vec::new(),
+        captions: Vec::new(),
+        caption_header: None,
+        caption_language: None,
+        caption_label: None,
+        caption_notes: Vec::new(),
+        caption_regions: Vec::new(),
+        caption_styles: Vec::new(),
+    }
+}
+
+fn qicut_workspace_default_tracks(stamp: u128) -> Vec<QiCutTrack> {
+    vec![
+        qicut_workspace_default_track(
+            format!("track_overlay_{stamp:x}"),
+            "Overlay",
+            QiCutTrackKind::Overlay,
+            None,
+        ),
+        qicut_workspace_default_track(
+            format!("track_video_{stamp:x}"),
+            "Main video",
+            QiCutTrackKind::Video,
+            None,
+        ),
+        qicut_workspace_default_track(
+            format!("track_dialogue_{stamp:x}"),
+            "Dialogue",
+            QiCutTrackKind::Audio,
+            Some(QiCutAudioRole::Voice),
+        ),
+        qicut_workspace_default_track(
+            format!("track_ambience_{stamp:x}"),
+            "Ambience",
+            QiCutTrackKind::Audio,
+            Some(QiCutAudioRole::Sfx),
+        ),
+        qicut_workspace_default_track(
+            format!("track_music_{stamp:x}"),
+            "Music",
+            QiCutTrackKind::Audio,
+            Some(QiCutAudioRole::Music),
+        ),
+    ]
+}
+
 pub(super) fn qicut_create_project(path: PathBuf) -> Result<(), String> {
     if qicut_lock_state().is_some_and(|state| state.busy) {
         return Err("Wait for the current render or import to finish".to_owned());
@@ -5244,7 +5306,12 @@ pub(super) fn qicut_create_project(path: PathBuf) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
     let stamp = qicut_timestamp();
-    let project = QiCutProject::empty(format!("qicut-{stamp:x}"), "QiCut Project");
+    let mut project = QiCutProject::empty(format!("qicut-{stamp:x}"), "QiCut Project");
+    project
+        .sequences
+        .first_mut()
+        .ok_or_else(|| "QiCut could not initialize the new project's main sequence".to_owned())?
+        .tracks = qicut_workspace_default_tracks(stamp);
     let store = QiCutProjectStore::create(&path, project).map_err(|error| error.to_string())?;
     let project = store.snapshot().map_err(|error| error.to_string())?;
     let manifest_path = store.manifest_path().to_path_buf();
@@ -5312,46 +5379,7 @@ pub(super) fn qicut_create_sequence() -> Result<(), String> {
         height: template.height,
         frame_rate: template.frame_rate,
         audio_sample_rate: template.audio_sample_rate,
-        tracks: vec![
-            QiCutTrack {
-                id: format!("track_video_{stamp:x}"),
-                name: "Main video".to_owned(),
-                kind: QiCutTrackKind::Video,
-                enabled: true,
-                muted: false,
-                locked: false,
-                timeline_height_px: None,
-                collapsed: false,
-                audio_role_override: None,
-                clips: Vec::new(),
-                captions: Vec::new(),
-                caption_header: None,
-                caption_language: None,
-                caption_label: None,
-                caption_notes: Vec::new(),
-                caption_regions: Vec::new(),
-                caption_styles: Vec::new(),
-            },
-            QiCutTrack {
-                id: format!("track_audio_{stamp:x}"),
-                name: "Audio 1".to_owned(),
-                kind: QiCutTrackKind::Audio,
-                enabled: true,
-                muted: false,
-                locked: false,
-                timeline_height_px: None,
-                collapsed: false,
-                audio_role_override: None,
-                clips: Vec::new(),
-                captions: Vec::new(),
-                caption_header: None,
-                caption_language: None,
-                caption_label: None,
-                caption_notes: Vec::new(),
-                caption_regions: Vec::new(),
-                caption_styles: Vec::new(),
-            },
-        ],
+        tracks: qicut_workspace_default_tracks(stamp),
         markers: Vec::new(),
     };
     qicut_apply_command(
