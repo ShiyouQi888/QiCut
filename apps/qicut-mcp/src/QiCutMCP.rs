@@ -1441,6 +1441,20 @@ pub struct QiCutMediaFolderMoveAssetsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutMediaFolderMoveInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub folder_id: String,
+    /// Existing destination parent; omit or set null to move the folder to the project-bin root.
+    #[serde(default)]
+    #[schemars(length(min = 1, max = 128))]
+    pub new_parent_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutFontListInput {
     /// Optional case-insensitive family-name filter.
     #[schemars(length(max = 128))]
@@ -7568,6 +7582,7 @@ impl QiCutMcpServer {
                 "media.folder.list",
                 "media.folder.create",
                 "media.folder.rename",
+                "media.folder.move",
                 "media.folder.delete",
                 "media.folder.move_assets",
                 "asset.inspect",
@@ -29935,6 +29950,42 @@ impl QiCutMcpServer {
         {
             Ok(Ok(mutation)) => Self::response_ok(json!({
                 "folder_id": folder_id,
+                "mutation": mutation,
+                "undo_available": true
+            })),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "media.folder.move",
+        description = "Move one existing project media-bin folder under another folder or back to the project-bin root. Child folders and assets keep their stable IDs and follow the moved folder. QiCut rejects self/descendant destinations, duplicate sibling names, and moves that exceed the 64-level depth limit. The parent change is revision-checked, atomic, and undoable."
+    )]
+    async fn media_folder_move(
+        &self,
+        Parameters(input): Parameters<QiCutMediaFolderMoveInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let folder_id = input.folder_id;
+        let new_parent_id = input.new_parent_id;
+        let command = QiCutEditCommand::MoveMediaFolder {
+            folder_id: folder_id.clone(),
+            new_parent_id: new_parent_id.clone(),
+        };
+        let store = self.store.clone();
+        let expected_revision = input.expected_revision;
+        let operation_id = input.operation_id;
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&operation_id, expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(mutation)) => Self::response_ok(json!({
+                "folder_id": folder_id,
+                "new_parent_id": new_parent_id,
                 "mutation": mutation,
                 "undo_available": true
             })),

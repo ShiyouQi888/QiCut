@@ -11859,6 +11859,8 @@ const QICUT_MEDIA_FOLDER_MENU_RENAME: u32 = 34_101;
 const QICUT_MEDIA_FOLDER_MENU_DELETE: u32 = 34_102;
 const QICUT_MEDIA_FOLDER_MENU_MOVE_ROOT: u32 = 40_999;
 const QICUT_MEDIA_FOLDER_MENU_MOVE_BASE: u32 = 41_000;
+const QICUT_MEDIA_FOLDER_MENU_REPARENT_ROOT: u32 = 45_999;
+const QICUT_MEDIA_FOLDER_MENU_REPARENT_BASE: u32 = 46_000;
 
 fn qicut_media_folder_menu_label(path: &str) -> String {
     let mut characters = path.chars();
@@ -11872,6 +11874,7 @@ fn qicut_media_folder_menu_label(path: &str) -> String {
 unsafe fn qicut_open_media_folder_menu(hwnd: HWND, client_x: i32, client_y: i32) -> bool {
     let folders = qicut_editor::qicut_media_folder_menu_entries();
     let current = qicut_editor::qicut_media_folder_current_snapshot();
+    let reparent_destinations = qicut_editor::qicut_media_folder_move_destinations();
     let selected_asset_count = qicut_editor::qicut_selected_media_asset_ids().len();
     let menu = unsafe { CreatePopupMenu() };
     let navigation = unsafe { CreatePopupMenu() };
@@ -11946,6 +11949,52 @@ unsafe fn qicut_open_media_folder_menu(hwnd: HWND, client_x: i32, client_y: i32)
                 QICUT_MEDIA_FOLDER_MENU_DELETE as usize,
                 qicut_wide("Delete current folder").as_ptr(),
             );
+        }
+    }
+
+    if let Some((_, _, current_parent_id)) = current.as_ref() {
+        let reparent_menu = unsafe { CreatePopupMenu() };
+        if !reparent_menu.is_null() {
+            let root_flags = MF_STRING
+                | if current_parent_id.is_none() {
+                    MF_CHECKED
+                } else {
+                    0
+                };
+            unsafe {
+                AppendMenuW(
+                    reparent_menu,
+                    root_flags,
+                    QICUT_MEDIA_FOLDER_MENU_REPARENT_ROOT as usize,
+                    qicut_wide("Project bin").as_ptr(),
+                );
+            }
+            for (index, (folder_id, path)) in reparent_destinations.iter().enumerate() {
+                let flags = MF_STRING
+                    | if current_parent_id.as_ref() == Some(folder_id) {
+                        MF_CHECKED
+                    } else {
+                        0
+                    };
+                let label = qicut_wide(&qicut_media_folder_menu_label(path));
+                unsafe {
+                    AppendMenuW(
+                        reparent_menu,
+                        flags,
+                        (QICUT_MEDIA_FOLDER_MENU_REPARENT_BASE + index as u32) as usize,
+                        label.as_ptr(),
+                    );
+                }
+            }
+            unsafe {
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                AppendMenuW(
+                    menu,
+                    MF_POPUP | MF_STRING,
+                    reparent_menu as usize,
+                    qicut_wide("Move current folder to").as_ptr(),
+                );
+            }
         }
     }
 
@@ -12048,6 +12097,16 @@ unsafe fn qicut_open_media_folder_menu(hwnd: HWND, client_x: i32, client_y: i32)
         if let Err(error) = qicut_editor::qicut_delete_current_media_folder() {
             qicut_set_status(format!("Could not delete folder: {error}"));
         }
+    } else if selection == QICUT_MEDIA_FOLDER_MENU_REPARENT_ROOT {
+        if let Err(error) = qicut_editor::qicut_move_current_media_folder(None) {
+            qicut_set_status(format!("Could not move folder: {error}"));
+        }
+    } else if let Some(index) = selection
+        .checked_sub(QICUT_MEDIA_FOLDER_MENU_REPARENT_BASE)
+        .and_then(|index| reparent_destinations.get(index as usize))
+        && let Err(error) = qicut_editor::qicut_move_current_media_folder(Some(index.0.clone()))
+    {
+        qicut_set_status(format!("Could not move folder: {error}"));
     } else if selection == QICUT_MEDIA_FOLDER_MENU_MOVE_ROOT {
         if let Err(error) = qicut_editor::qicut_move_selected_media_to_folder(None) {
             qicut_set_status(format!("Could not move media: {error}"));

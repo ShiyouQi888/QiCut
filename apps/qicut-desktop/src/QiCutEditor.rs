@@ -2996,6 +2996,25 @@ pub(super) fn qicut_media_folder_menu_entries() -> Vec<(String, String)> {
         .collect()
 }
 
+pub(super) fn qicut_media_folder_move_destinations() -> Vec<(String, String)> {
+    let Some((current_id, _, _)) = qicut_media_folder_current_snapshot() else {
+        return Vec::new();
+    };
+    let Some(current_path) = qicut_lock_state()
+        .and_then(|state| state.project.clone())
+        .and_then(|project| qicut_media_folder_path(&project, &current_id))
+    else {
+        return Vec::new();
+    };
+    let descendant_prefix = format!("{current_path} / ");
+    qicut_media_folder_menu_entries()
+        .into_iter()
+        .filter(|(folder_id, path)| {
+            folder_id != &current_id && !path.starts_with(&descendant_prefix)
+        })
+        .collect()
+}
+
 pub(super) fn qicut_media_folder_current_snapshot() -> Option<(String, String, Option<String>)> {
     let state = qicut_lock_state()?;
     let folder_id = state.media_folder_id.as_ref()?;
@@ -3102,6 +3121,19 @@ pub(super) fn qicut_rename_current_media_folder(name: String) -> Result<(), Stri
     qicut_apply_command(
         QiCutEditCommand::RenameMediaFolder { folder_id, name },
         "Renamed project media folder".to_owned(),
+    )
+}
+
+pub(super) fn qicut_move_current_media_folder(new_parent_id: Option<String>) -> Result<(), String> {
+    let folder_id = qicut_media_folder_current_snapshot()
+        .map(|(folder_id, _, _)| folder_id)
+        .ok_or_else(|| "Select a project media folder to move".to_owned())?;
+    qicut_apply_command(
+        QiCutEditCommand::MoveMediaFolder {
+            folder_id,
+            new_parent_id,
+        },
+        "Moved project media folder".to_owned(),
     )
 }
 

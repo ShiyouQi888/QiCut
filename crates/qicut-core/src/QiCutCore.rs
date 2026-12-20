@@ -514,6 +514,10 @@ pub enum QiCutEditCommand {
         folder_id: String,
         name: String,
     },
+    MoveMediaFolder {
+        folder_id: String,
+        new_parent_id: Option<String>,
+    },
     DeleteMediaFolder {
         folder_id: String,
     },
@@ -3071,6 +3075,26 @@ impl QiCutProjectStore {
                 );
             }
         }
+        if let QiCutEditCommand::MoveMediaFolder {
+            folder_id,
+            new_parent_id,
+        } = &command
+        {
+            let folder = state
+                .project
+                .media_folders
+                .iter()
+                .find(|folder| folder.id == *folder_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(folder_id.clone()))?;
+            if folder.parent_id == *new_parent_id {
+                return qicut_record_noop_receipt(
+                    &self.manifest_path,
+                    &mut state,
+                    operation_id,
+                    fingerprint,
+                );
+            }
+        }
         match &command {
             QiCutEditCommand::RegisterAsset { asset } => {
                 if let Some(source) = &asset.linked_source_path {
@@ -5391,6 +5415,88 @@ fn apply_command(
                 .map_err(QiCutCoreError::InvalidOperation)?;
             folder.name = candidate.name;
             Ok(vec![folder_id])
+        }
+        QiCutEditCommand::MoveMediaFolder {
+            folder_id,
+            new_parent_id,
+        } => {
+            let folder_index = project
+                .media_folders
+                .iter()
+                .position(|folder| folder.id == folder_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(folder_id.clone()))?;
+            if let Some(parent_id) = new_parent_id.as_ref()
+                && !project
+                    .media_folders
+                    .iter()
+                    .any(|folder| folder.id == *parent_id)
+            {
+                return Err(QiCutCoreError::NotFound(parent_id.clone()));
+            }
+            let folder_name = project.media_folders[folder_index].name.clone();
+            if project.media_folders.iter().any(|folder| {
+                folder.id != *folder_id
+                    && folder.parent_id.as_ref() == new_parent_id.as_ref()
+                    && folder.name.trim().to_lowercase() == folder_name.trim().to_lowercase()
+            }) {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "a folder with this name already exists at the destination".to_owned(),
+                ));
+            }
+
+            let folders_by_id = project
+                .media_folders
+                .iter()
+                .map(|folder| (folder.id.as_str(), folder))
+                .collect::<HashMap<_, _>>();
+            let mut parent_depth = 0_usize;
+            let mut ancestor = new_parent_id.as_deref();
+            for _ in 0..qicut_project::QICUT_MEDIA_FOLDER_DEPTH_LIMIT {
+                let Some(ancestor_id) = ancestor else {
+                    break;
+                };
+                if ancestor_id == folder_id {
+                    return Err(QiCutCoreError::InvalidOperation(
+                        "a folder cannot be moved into itself or one of its descendants".to_owned(),
+                    ));
+                }
+                parent_depth = parent_depth.saturating_add(1);
+                ancestor = folders_by_id
+                    .get(ancestor_id)
+                    .and_then(|folder| folder.parent_id.as_deref());
+            }
+
+            let mut subtree_depth = 1_usize;
+            for candidate in &project.media_folders {
+                let mut current = Some(candidate.id.as_str());
+                let mut candidate_depth = 0_usize;
+                for _ in 0..qicut_project::QICUT_MEDIA_FOLDER_DEPTH_LIMIT {
+                    if current == Some(folder_id.as_str()) {
+                        subtree_depth = subtree_depth.max(candidate_depth.saturating_add(1));
+                        break;
+                    }
+                    let Some(current_id) = current else {
+                        break;
+                    };
+                    current = folders_by_id
+                        .get(current_id)
+                        .and_then(|folder| folder.parent_id.as_deref());
+                    candidate_depth = candidate_depth.saturating_add(1);
+                }
+            }
+            if parent_depth.saturating_add(subtree_depth)
+                > qicut_project::QICUT_MEDIA_FOLDER_DEPTH_LIMIT
+            {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "moving this folder would exceed the {}-level nesting limit",
+                    qicut_project::QICUT_MEDIA_FOLDER_DEPTH_LIMIT
+                )));
+            }
+
+            project.media_folders[folder_index]
+                .parent_id
+                .clone_from(&new_parent_id);
+            Ok(vec![folder_id.clone()])
         }
         QiCutEditCommand::DeleteMediaFolder { folder_id } => {
             let folder_index = project
