@@ -921,6 +921,8 @@ pub(super) enum QiCutDesktopColorProperty {
     Saturation,
 }
 
+type QiCutWaveformPeakReferenceKey = (PathBuf, String, String, u64, u64);
+
 #[derive(Default)]
 pub(super) struct QiCutDesktopState {
     pub(super) store: Option<QiCutProjectStore>,
@@ -1108,6 +1110,7 @@ pub(super) struct QiCutDesktopState {
     color_shot_thumbnail_pending: HashSet<QiCutColorShotThumbnailKey>,
     pub(super) color_shot_thumbnail_failed: HashSet<QiCutColorShotThumbnailKey>,
     pub(super) waveform_cache: HashMap<(PathBuf, String, String), Vec<QiCutWaveformPoint>>,
+    pub(super) waveform_peak_reference_cache: Mutex<HashMap<QiCutWaveformPeakReferenceKey, f32>>,
     waveform_pending: HashSet<(PathBuf, String, String, u64, u64)>,
     waveform_completed: HashSet<(PathBuf, String, String, u64, u64)>,
     pub(super) status: String,
@@ -4440,19 +4443,27 @@ fn qicut_run_waveform_worker(hwnd_token: usize) {
                 state.waveform_completed.insert(key);
             }
             if succeeded && !analyzed.is_empty() {
-                let points = state
-                    .waveform_cache
-                    .entry((
-                        job.project_path.clone(),
-                        job.asset_id.clone(),
-                        job.relative_path.clone(),
-                    ))
-                    .or_default();
-                points.extend(analyzed);
-                points.sort_by_key(|point| point.start_us);
-                points.dedup_by(|left, right| {
-                    left.start_us == right.start_us && left.end_us == right.end_us
-                });
+                {
+                    let points = state
+                        .waveform_cache
+                        .entry((
+                            job.project_path.clone(),
+                            job.asset_id.clone(),
+                            job.relative_path.clone(),
+                        ))
+                        .or_default();
+                    points.extend(analyzed);
+                    points.sort_by_key(|point| point.start_us);
+                    points.dedup_by(|left, right| {
+                        left.start_us == right.start_us && left.end_us == right.end_us
+                    });
+                }
+                super::qicut_timeline_waveform::qicut_invalidate_clip_peak_references(
+                    &state,
+                    &job.project_path,
+                    &job.asset_id,
+                    &job.relative_path,
+                );
             }
         }
         // PostMessage is safe here because it only asks the native window to repaint.

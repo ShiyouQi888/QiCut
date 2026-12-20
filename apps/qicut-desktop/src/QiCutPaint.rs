@@ -9491,8 +9491,17 @@ unsafe fn qicut_draw_track_row(
                 }
                 let (source_in_us, source_out_us) =
                     qicut_editor::qicut_timeline_preview_clip_source_range(state, clip);
+                let clip_source_range = source_in_us..source_out_us;
+                let peak_reference = super::qicut_timeline_waveform::qicut_clip_peak_reference(
+                    state,
+                    project_path,
+                    asset_id,
+                    &asset.relative_path,
+                    clip_source_range.clone(),
+                    points,
+                );
                 let (source_in_us, source_out_us) = super::qicut_timeline_waveform::visible_source(
-                    source_in_us..source_out_us,
+                    clip_source_range,
                     clip_duration,
                     (visible_clip_start - clip_start_us)..(visible_clip_end - clip_start_us),
                 );
@@ -9507,6 +9516,7 @@ unsafe fn qicut_draw_track_row(
                         source_out_us,
                         volume: qicut_editor::qicut_timeline_audio_gain_preview(state, &clip.id)
                             .unwrap_or(clip.audio_gain),
+                        peak_reference,
                     },
                     points,
                 );
@@ -10472,6 +10482,7 @@ struct QiCutAudioWaveformLayout {
     source_in_us: u64,
     source_out_us: u64,
     volume: f64,
+    peak_reference: f32,
 }
 
 unsafe fn qicut_draw_audio_waveform(
@@ -10516,8 +10527,13 @@ unsafe fn qicut_draw_audio_waveform(
                 continue;
             };
             let amplitude = low.abs().max(high.abs()).clamp(0.0, 1.0);
+            if amplitude == 0.0 || layout.peak_reference <= 0.0 || volume <= 0.0 {
+                continue;
+            }
             let level = super::qicut_timeline_waveform::qicut_timeline_waveform_display_level(
-                amplitude, volume,
+                amplitude / layout.peak_reference
+                    * super::qicut_timeline_waveform::QICUT_WAVEFORM_NORMALIZED_PEAK_LEVEL,
+                volume,
             );
             let bar_height = (level * peak_height).round() as i32;
             let rendered_height = bar_height.max(1);

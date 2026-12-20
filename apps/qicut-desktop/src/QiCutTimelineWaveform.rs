@@ -21,6 +21,81 @@ pub(super) fn qicut_timeline_waveform_display_level(peak_amplitude: f32, volume:
 
 use qicut_render::QiCutWaveformPoint;
 use std::ops::Range;
+use std::path::Path;
+
+use super::qicut_editor::QiCutDesktopState;
+
+const QICUT_WAVEFORM_PEAK_REFERENCE_CACHE_LIMIT: usize = 2048;
+pub(super) const QICUT_WAVEFORM_NORMALIZED_PEAK_LEVEL: f32 = 0.42;
+
+/// Resolve a stable per-clip display reference from the analyzed source interval.
+/// This only normalizes timeline drawing; renderer and playback amplitudes are unchanged.
+pub(super) fn qicut_clip_peak_reference(
+    state: &QiCutDesktopState,
+    project_path: &Path,
+    asset_id: &str,
+    relative_path: &str,
+    source: Range<u64>,
+    points: &[QiCutWaveformPoint],
+) -> f32 {
+    let key = (
+        project_path.to_owned(),
+        asset_id.to_owned(),
+        relative_path.to_owned(),
+        source.start,
+        source.end,
+    );
+    if let Ok(cache) = state.waveform_peak_reference_cache.lock()
+        && let Some(reference) = cache.get(&key)
+    {
+        return *reference;
+    }
+
+    let reference = qicut_source_peak(points, source);
+    if let Ok(mut cache) = state.waveform_peak_reference_cache.lock() {
+        if cache.len() >= QICUT_WAVEFORM_PEAK_REFERENCE_CACHE_LIMIT
+            && let Some(oldest_key) = cache.keys().next().cloned()
+        {
+            cache.remove(&oldest_key);
+        }
+        cache.insert(key, reference);
+    }
+    reference
+}
+
+pub(super) fn qicut_invalidate_clip_peak_references(
+    state: &QiCutDesktopState,
+    project_path: &Path,
+    asset_id: &str,
+    relative_path: &str,
+) {
+    if let Ok(mut cache) = state.waveform_peak_reference_cache.lock() {
+        cache.retain(|(path, cached_asset_id, cached_relative_path, _, _), _| {
+            path != project_path
+                || cached_asset_id != asset_id
+                || cached_relative_path != relative_path
+        });
+    }
+}
+
+fn qicut_source_peak(points: &[QiCutWaveformPoint], source: Range<u64>) -> f32 {
+    if source.start >= source.end {
+        return 0.0;
+    }
+    let start = points.partition_point(|point| point.end_us <= source.start);
+    points[start..]
+        .iter()
+        .take_while(|point| point.start_us < source.end)
+        .filter(|point| point.min_amplitude.is_finite() && point.max_amplitude.is_finite())
+        .map(|point| {
+            point
+                .min_amplitude
+                .abs()
+                .max(point.max_amplitude.abs())
+                .clamp(0.0, 1.0)
+        })
+        .fold(0.0, f32::max)
+}
 
 /// Map clip-local timeline offsets to trimmed source time, including constant retiming.
 pub(super) fn visible_source(source: Range<u64>, duration: u64, visible: Range<u64>) -> (u64, u64) {
