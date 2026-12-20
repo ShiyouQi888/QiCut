@@ -1,7 +1,7 @@
 # Run with PowerShell 7. Opens a temporary editor window, captures it and closes it.
 [CmdletBinding()]
 param(
- [Parameter(Mandatory)][string]$Project,
+ [string]$Project,
  [Parameter(Mandatory)][string]$Output,
  [string]$Executable = "$PSScriptRoot\target\debug\qicut-desktop.exe",
  [ValidateRange(960,7680)][int]$Width = 1440,
@@ -17,7 +17,9 @@ param(
  [ValidateRange(0,20)][int]$InspectorWheelSteps = 0
 )
 $ErrorActionPreference = 'Stop'
-$Project = (Resolve-Path -LiteralPath $Project).Path
+if (-not [string]::IsNullOrWhiteSpace($Project)) {
+ $Project = (Resolve-Path -LiteralPath $Project).Path
+}
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $Output = [IO.Path]::GetFullPath($Output)
 Add-Type -AssemblyName System.Drawing
@@ -50,7 +52,9 @@ public static class QiCutCapture {
 $start = [Diagnostics.ProcessStartInfo]::new($Executable)
 $start.UseShellExecute = $false
 $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
-$start.ArgumentList.Add($Project)
+if (-not [string]::IsNullOrWhiteSpace($Project)) {
+ $start.ArgumentList.Add($Project)
+}
 $start.Environment['QICUT_DESKTOP_BACKGROUND'] = '1'
 $process = [Diagnostics.Process]::Start($start)
 try {

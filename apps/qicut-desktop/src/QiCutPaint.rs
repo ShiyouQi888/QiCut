@@ -199,6 +199,10 @@ unsafe fn qicut_draw_workspace_contents(
 ) {
     let width = client.right.max(0);
     let height = client.bottom.max(0);
+    if state.project.is_none() && !state.canvas_panel_open && !state.preview_fullscreen {
+        unsafe { qicut_draw_project_hub(hdc, width, height, state) };
+        return;
+    }
     if state.preview_fullscreen {
         let viewer = RECT {
             left: 0,
@@ -463,6 +467,168 @@ unsafe fn qicut_draw_workspace_contents(
         if state.busy {
             qicut_draw_text(hdc, width - 150, height - 19, "WORKING…", QICUT_ACCENT);
         }
+    }
+}
+
+unsafe fn qicut_draw_project_hub(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    width: i32,
+    height: i32,
+    state: &QiCutDesktopState,
+) {
+    let content = super::qicut_project_hub::qicut_project_hub_content_bounds(width, height);
+    let hero = RECT {
+        left: content.left,
+        top: 112,
+        right: content.right,
+        bottom: 352,
+    };
+    unsafe {
+        SetBkMode(hdc, TRANSPARENT as i32);
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: height,
+            },
+            QICUT_CANVAS,
+        );
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: 46,
+            },
+            QICUT_PANEL,
+        );
+        qicut_fill_round_rect(
+            hdc,
+            RECT {
+                left: 84,
+                top: 8,
+                right: 114,
+                bottom: 38,
+            },
+            QICUT_ACCENT,
+            12,
+        );
+        qicut_draw_text(hdc, 93, 14, "▶", QICUT_TEXT);
+        qicut_draw_text(hdc, 121, 15, "QiCut", QICUT_TEXT);
+
+        qicut_fill_round_rect(hdc, hero, QICUT_PANEL, 16);
+        qicut_draw_panel_border(hdc, hero);
+        qicut_draw_hub_heading(
+            hdc,
+            hero.left + 32,
+            hero.top + 30,
+            "Your next edit starts here",
+            30,
+            700,
+            QICUT_TEXT,
+        );
+        qicut_draw_text(
+            hdc,
+            hero.left + 34,
+            hero.top + 82,
+            "Create a project, open an existing QiCut project, or continue where you left off.",
+            QICUT_TEXT_MUTED,
+        );
+        qicut_draw_text(hdc, content.left + 2, 382, "Recent projects", QICUT_TEXT);
+        let visible_count = super::qicut_project_hub::qicut_project_hub_recent_count(
+            width,
+            height,
+            state.hub_recent_projects.len(),
+        );
+        if visible_count == 0 {
+            let empty = RECT {
+                left: content.left,
+                top: 414,
+                right: content.right,
+                bottom: 502.min(height - 24),
+            };
+            qicut_fill_round_rect(hdc, empty, QICUT_PANEL, 12);
+            qicut_draw_panel_border(hdc, empty);
+            qicut_draw_text(
+                hdc,
+                empty.left + 24,
+                empty.top + 23,
+                "No recent projects yet",
+                QICUT_TEXT,
+            );
+            qicut_draw_text(
+                hdc,
+                empty.left + 24,
+                empty.top + 49,
+                "New projects you open will appear here.",
+                QICUT_TEXT_MUTED,
+            );
+        }
+        for (index, project) in state
+            .hub_recent_projects
+            .iter()
+            .take(visible_count)
+            .enumerate()
+        {
+            let card = super::qicut_project_hub::qicut_project_hub_recent_bounds(width, index);
+            qicut_fill_round_rect(hdc, card, QICUT_PANEL, 12);
+            qicut_draw_panel_border(hdc, card);
+            let title = qicut_canvas_truncate(&project.name, 48);
+            qicut_draw_text(hdc, card.left + 18, card.top + 14, &title, QICUT_TEXT);
+            let path =
+                super::qicut_project_hub::qicut_project_hub_display_path(&project.manifest_path);
+            let path = qicut_canvas_truncate(&path, 66);
+            qicut_draw_text(hdc, card.left + 18, card.top + 42, &path, QICUT_TEXT_MUTED);
+            if !project.manifest_path.is_file() {
+                qicut_draw_text(
+                    hdc,
+                    card.right - 116,
+                    card.top + 14,
+                    "File unavailable",
+                    0x005B_646F,
+                );
+            }
+        }
+        if state.busy {
+            qicut_draw_text(
+                hdc,
+                content.left + 2,
+                height.saturating_sub(28),
+                &state.status,
+                QICUT_TEXT_MUTED,
+            );
+        }
+    }
+}
+
+unsafe fn qicut_draw_hub_heading(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    x: i32,
+    y: i32,
+    text: &str,
+    size: i32,
+    weight: i32,
+    color: COLORREF,
+) {
+    let mut description = LOGFONTW {
+        lfHeight: -size,
+        lfWeight: weight,
+        ..LOGFONTW::default()
+    };
+    description.lfFaceName[..8].copy_from_slice(&[83, 101, 103, 111, 101, 32, 85, 73]);
+    let font = unsafe { CreateFontIndirectW(&description) };
+    if font.is_null() {
+        unsafe { qicut_draw_text(hdc, x, y, text, color) };
+        return;
+    }
+    unsafe {
+        let previous = SelectObject(hdc, font.cast());
+        qicut_draw_text(hdc, x, y, text, color);
+        SelectObject(hdc, previous);
+        DeleteObject(font.cast());
     }
 }
 

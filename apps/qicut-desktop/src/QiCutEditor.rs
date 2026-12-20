@@ -40,7 +40,7 @@ use qicut_media::{
     qicut_openfilm_filter_effect, qicut_openfilm_library_item, qicut_search_local_media_index_page,
 };
 use qicut_preferences::{
-    QiCutCanvasTemplateStore, QiCutCaptionLookStore, QiCutRecentProjectStore,
+    QiCutCanvasTemplateStore, QiCutCaptionLookStore, QiCutRecentProject, QiCutRecentProjectStore,
     QiCutSavedCaptionLook, QiCutStillMomentStore, QiCutTimelineLinkageStore,
     QiCutTimelineMagnetStore, QiCutTimelineSkimmingStore,
 };
@@ -930,6 +930,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) store: Option<QiCutProjectStore>,
     pub(super) project: Option<QiCutProject>,
     pub(super) manifest_path: Option<PathBuf>,
+    pub(super) hub_recent_projects: Vec<QiCutRecentProject>,
     pub(super) selected_sequence_id: Option<String>,
     pub(super) selected_track_id: Option<String>,
     pub(super) selected_clip_id: Option<String>,
@@ -2332,6 +2333,9 @@ pub(super) fn qicut_initial_state() -> QiCutDesktopState {
     QiCutDesktopState {
         timeline_magnet_enabled: qicut_timeline_magnet_preference(),
         timeline_linkage_enabled: qicut_timeline_linkage_preference(),
+        hub_recent_projects: QiCutRecentProjectStore::for_current_user()
+            .and_then(|store| store.list())
+            .unwrap_or_default(),
         status: "Create a project or open a QiCut.project.json file.".to_owned(),
         ..QiCutDesktopState::default()
     }

@@ -44,6 +44,8 @@ mod qicut_openfilm_generation_dialog;
 mod qicut_openfilm_project_import;
 #[path = "QiCutPaint.rs"]
 mod qicut_paint;
+#[path = "QiCutProjectHub.rs"]
+mod qicut_project_hub;
 #[path = "QiCutSavedMediaNameDialog.rs"]
 mod qicut_saved_media_name_dialog;
 #[path = "QiCutServiceSettings.rs"]
@@ -1184,6 +1186,9 @@ unsafe extern "system" fn qicut_window_proc(
                 if qicut_window_chrome::qicut_is_chrome_drag_point(y) {
                     ReleaseCapture();
                     SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
+                    return 0;
+                }
+                if qicut_handle_project_hub_click(hwnd, lparam) {
                     return 0;
                 }
                 if let Some(splitter) =
@@ -6808,6 +6813,7 @@ unsafe fn qicut_confirm_delete_canvas_board(hwnd: HWND) -> Result<(), String> {
 unsafe fn qicut_layout_toolbar(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
+    let has_project = qicut_editor::qicut_lock_state().is_some_and(|state| state.project.is_some());
     let mut left = 176;
     unsafe {
         for (id, x) in [
@@ -6817,8 +6823,27 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
         ] {
             MoveWindow(GetDlgItem(hwnd, i32::from(id)), x, 8, 20, 30, 1);
         }
-        for id in [QICUT_BUTTON_NEW, QICUT_BUTTON_OPEN] {
-            ShowWindow(GetDlgItem(hwnd, i32::from(id)), SW_HIDE);
+        for (id, create, label) in [
+            (QICUT_BUTTON_NEW, true, "New project"),
+            (QICUT_BUTTON_OPEN, false, "Open project"),
+        ] {
+            let button = GetDlgItem(hwnd, i32::from(id));
+            if has_project {
+                ShowWindow(button, SW_HIDE);
+            } else {
+                let bounds =
+                    qicut_project_hub::qicut_project_hub_action_bounds(client.right, create);
+                MoveWindow(
+                    button,
+                    bounds.left,
+                    bounds.top,
+                    bounds.right - bounds.left,
+                    bounds.bottom - bounds.top,
+                    1,
+                );
+                SetWindowTextW(button, qicut_wide(label).as_ptr());
+                ShowWindow(button, SW_SHOW);
+            }
         }
         for (index, label) in QICUT_MENU_BUTTON_LABELS.iter().enumerate() {
             let width = (label.len() as i32 * 8 + 14).max(46);
@@ -6840,8 +6865,6 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
             GetDlgItem(hwnd, i32::from(QICUT_BUTTON_AI_WORKSPACE)),
             SW_HIDE,
         );
-        let has_project =
-            qicut_editor::qicut_lock_state().is_some_and(|state| state.project.is_some());
         let share = GetDlgItem(hwnd, i32::from(QICUT_BUTTON_SHARE));
         MoveWindow(share, (client.right - 204).max(left + 4), 8, 82, 30, 1);
         ShowWindow(
@@ -6929,7 +6952,49 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
             30,
             1,
         );
+        ShowWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_BUTTON_EXPORT)),
+            if has_project { SW_SHOW } else { SW_HIDE },
+        );
     }
+}
+
+unsafe fn qicut_handle_project_hub_click(hwnd: HWND, point: LPARAM) -> bool {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let x = point as i16 as i32;
+    let y = (point >> 16) as i16 as i32;
+    let (has_project, recent_projects) = qicut_editor::qicut_lock_state().map_or_else(
+        || (true, Vec::new()),
+        |state| {
+            (
+                state.project.is_some(),
+                state
+                    .hub_recent_projects
+                    .iter()
+                    .map(|project| project.manifest_path.clone())
+                    .collect::<Vec<_>>(),
+            )
+        },
+    );
+    if has_project {
+        return false;
+    }
+
+    let index = qicut_project_hub::qicut_project_hub_recent_index_at(
+        client.right,
+        client.bottom,
+        recent_projects.len(),
+        x,
+        y,
+    );
+    if let Some(path) = index.and_then(|index| recent_projects.get(index)).cloned() {
+        if let Err(error) = qicut_editor::qicut_open_project(path) {
+            qicut_set_status(format!("Could not open recent project: {error}"));
+        }
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+    }
+    true
 }
 
 fn qicut_show_toolbar_commands(hwnd: HWND) -> Result<(), String> {
