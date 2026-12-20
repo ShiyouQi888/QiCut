@@ -997,6 +997,8 @@ pub(super) struct QiCutDesktopState {
     pub(super) media_search: String,
     /// Project-bin folder shown in the native Media panel; `None` means its root.
     pub(super) media_folder_id: Option<String>,
+    /// Folder card highlighted as the destination of a dragged project asset.
+    pub(super) media_folder_drop_target_id: Option<String>,
     pub(super) library_tab: usize,
     pub(super) library_catalog_search: String,
     pub(super) library_effect_scroll_rows: usize,
@@ -2561,6 +2563,7 @@ fn qicut_accept_external_project(
         state.media_folder_id = None;
         state.media_asset_scroll = 0;
     }
+    state.media_folder_drop_target_id = None;
     let active_media_folder = state.media_folder_id.clone();
     state.selected_asset_ids.retain(|asset_id| {
         project
@@ -2948,7 +2951,9 @@ fn qicut_media_folder_path_from_map(
     let mut components = Vec::new();
     let mut current = Some(folder_id);
     for _ in 0..qicut_project::QICUT_MEDIA_FOLDER_DEPTH_LIMIT {
-        let id = current?;
+        let Some(id) = current else {
+            break;
+        };
         let folder = folders.get(id)?;
         components.push(folder.name.as_str());
         current = folder.parent_id.as_deref();
@@ -3033,6 +3038,7 @@ pub(super) fn qicut_set_media_folder(folder_id: Option<String>) -> Result<(), St
         return Err("The selected project media folder no longer exists".to_owned());
     }
     state.media_folder_id = folder_id;
+    state.media_folder_drop_target_id = None;
     state.media_asset_scroll = 0;
     state.selected_asset_id = None;
     state.selected_asset_ids.clear();
@@ -3146,6 +3152,7 @@ pub(super) fn qicut_move_selected_media_to_folder(
     )?;
     let mut state =
         qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    state.media_folder_drop_target_id = None;
     state.media_asset_scroll = 0;
     state.selected_asset_id = None;
     state.selected_asset_ids.clear();
@@ -4221,6 +4228,14 @@ pub(super) fn qicut_select_media_asset(asset_id: String, control: bool, shift: b
             state.selected_asset_id = Some(asset_id.clone());
             state.media_selection_anchor_asset_id = Some(asset_id);
         }
+    }
+}
+
+pub(super) fn qicut_focus_selected_media_asset(asset_id: String) {
+    if let Some(mut state) = qicut_lock_state()
+        && state.selected_asset_ids.contains(&asset_id)
+    {
+        state.selected_asset_id = Some(asset_id);
     }
 }
 
@@ -14741,6 +14756,7 @@ pub(super) fn qicut_update_timeline_asset_drop(
     let Some(mut state) = qicut_lock_state() else {
         return;
     };
+    state.media_folder_drop_target_id = None;
     let Some(drag) = state.timeline_asset_drop.as_ref() else {
         return;
     };
@@ -14873,6 +14889,7 @@ pub(super) fn qicut_finish_timeline_asset_drop(
     let Some(drag) = state.timeline_asset_drop.take() else {
         return Ok(false);
     };
+    state.media_folder_drop_target_id = None;
     state.timeline_snap_guide_us = None;
     if !drag.dragged {
         return Ok(false);
@@ -14896,12 +14913,57 @@ pub(super) fn qicut_finish_timeline_asset_drop(
 pub(super) fn qicut_cancel_timeline_asset_drop() {
     if let Some(mut state) = qicut_lock_state() {
         state.timeline_asset_drop = None;
+        state.media_folder_drop_target_id = None;
         state.timeline_snap_guide_us = None;
     }
 }
 
 pub(super) fn qicut_timeline_asset_drop_active() -> bool {
     qicut_lock_state().is_some_and(|state| state.timeline_asset_drop.is_some())
+}
+
+pub(super) fn qicut_timeline_asset_drop_was_dragged() -> bool {
+    qicut_lock_state().is_some_and(|state| {
+        state
+            .timeline_asset_drop
+            .as_ref()
+            .is_some_and(|drag| drag.dragged)
+    })
+}
+
+pub(super) fn qicut_set_media_folder_drop_target(folder_id: Option<String>) {
+    if let Some(mut state) = qicut_lock_state() {
+        let folder_id = folder_id.filter(|folder_id| {
+            state
+                .project
+                .as_ref()
+                .is_some_and(|project| project.media_folders.iter().any(|f| f.id == *folder_id))
+        });
+        state.media_folder_drop_target_id = if state
+            .timeline_asset_drop
+            .as_ref()
+            .is_some_and(|drag| drag.dragged)
+        {
+            folder_id
+        } else {
+            None
+        };
+    }
+}
+
+pub(super) fn qicut_finish_media_folder_asset_drop(folder_id: String) -> Result<usize, String> {
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let Some(drag) = state.timeline_asset_drop.take() else {
+        return Ok(0);
+    };
+    state.media_folder_drop_target_id = None;
+    state.timeline_snap_guide_us = None;
+    if !drag.dragged {
+        return Ok(0);
+    }
+    drop(state);
+    qicut_move_selected_media_to_folder(Some(folder_id))
 }
 
 pub(super) fn qicut_undo() -> Result<(), String> {

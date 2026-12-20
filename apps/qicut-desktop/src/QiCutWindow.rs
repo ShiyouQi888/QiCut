@@ -1760,6 +1760,12 @@ unsafe extern "system" fn qicut_window_proc(
                         client.right,
                         client.bottom,
                     );
+                    let folder_target = qicut_media_folder_card_id_at(
+                        hwnd,
+                        (lparam as i16) as i32,
+                        ((lparam >> 16) as i16) as i32,
+                    );
+                    qicut_editor::qicut_set_media_folder_drop_target(folder_target);
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
@@ -2417,6 +2423,30 @@ unsafe extern "system" fn qicut_window_proc(
                     return 0;
                 }
                 if qicut_editor::qicut_timeline_asset_drop_active() {
+                    if qicut_editor::qicut_timeline_asset_drop_was_dragged()
+                        && let Some(folder_id) = qicut_media_folder_card_id_at(
+                            hwnd,
+                            (lparam as i16) as i32,
+                            ((lparam >> 16) as i16) as i32,
+                        )
+                    {
+                        match qicut_editor::qicut_finish_media_folder_asset_drop(folder_id) {
+                            Ok(count) if count > 0 => {
+                                qicut_set_status(format!(
+                                    "Moved {count} media asset(s) into the folder"
+                                ));
+                            }
+                            Ok(_) => {}
+                            Err(error) => {
+                                qicut_set_status(format!(
+                                    "Could not move media into folder: {error}"
+                                ));
+                            }
+                        }
+                        ReleaseCapture();
+                        InvalidateRect(hwnd, null(), 0);
+                        return 0;
+                    }
                     let mut client = RECT::default();
                     GetClientRect(hwnd, &mut client);
                     let result = qicut_editor::qicut_finish_timeline_asset_drop(
@@ -12576,6 +12606,43 @@ fn qicut_show_library_effects(hwnd: HWND) -> Result<(), String> {
     Ok(())
 }
 
+fn qicut_media_folder_card_id_at(hwnd: HWND, x: i32, y: i32) -> Option<String> {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let (canvas_open, local_grid_active, preview_card_visible, scroll) =
+        qicut_editor::qicut_lock_state().map(|state| {
+            (
+                state.canvas_panel_open,
+                state.local_media_grid_active,
+                state.library_preview_title.is_some(),
+                state.media_asset_scroll,
+            )
+        })?;
+    if local_grid_active || !(8..qicut_media_panel_width() - 8).contains(&x) {
+        return None;
+    }
+    let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
+    let media_list_top = qicut_media_list_top(preview_card_visible);
+    let list_bottom = if canvas_open {
+        client.bottom - QICUT_MEDIA_BOTTOM_RESERVE
+    } else {
+        timeline_top - QICUT_MEDIA_BOTTOM_RESERVE
+    };
+    if !(media_list_top..list_bottom).contains(&y) {
+        return None;
+    }
+    let row = ((y - media_list_top) / qicut_media_row_height()) as usize;
+    let visible_rows = ((list_bottom - media_list_top).max(0) / qicut_media_row_height()) as usize;
+    if row >= visible_rows {
+        return None;
+    }
+    let column = usize::from(x >= qicut_media_grid_column_divider(qicut_media_panel_width()));
+    let slot = scroll.saturating_add(row * QICUT_MEDIA_GRID_COLUMNS + column);
+    qicut_editor::qicut_visible_media_bin_folders()
+        .get(slot)
+        .map(|(folder_id, _, _)| folder_id.clone())
+}
+
 unsafe fn qicut_handle_media_click(hwnd: HWND, lparam: LPARAM) -> bool {
     if qicut_editor::qicut_lock_state()
         .is_some_and(|state| state.library_tab != 0 && !state.canvas_panel_open)
@@ -12655,7 +12722,13 @@ unsafe fn qicut_handle_media_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let control = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
     let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
     let asset_id = asset.id;
-    qicut_editor::qicut_select_media_asset(asset_id.clone(), control, shift);
+    let selected_already = qicut_editor::qicut_lock_state()
+        .is_some_and(|state| state.selected_asset_ids.contains(&asset_id));
+    if selected_already && !control && !shift {
+        qicut_editor::qicut_focus_selected_media_asset(asset_id.clone());
+    } else {
+        qicut_editor::qicut_select_media_asset(asset_id.clone(), control, shift);
+    }
     if !control && !shift {
         qicut_editor::qicut_begin_timeline_asset_drop(asset_id, x, y);
     }

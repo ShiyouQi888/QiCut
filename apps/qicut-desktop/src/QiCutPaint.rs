@@ -23,8 +23,8 @@ use super::qicut_editor;
 use super::qicut_editor::{QiCutDesktopState, QiCutPreviewFrame};
 
 use super::qicut_workspace_layout::{
-    QICUT_ACCENT, QICUT_BORDER, QICUT_CANVAS, QICUT_PANEL, QICUT_PANEL_ALT, QICUT_TEXT,
-    QICUT_TEXT_MUTED, QICUT_WORKSPACE_FONT_HEIGHT,
+    QICUT_ACCENT, QICUT_ACCENT_PRESSED, QICUT_BORDER, QICUT_CANVAS, QICUT_PANEL, QICUT_PANEL_ALT,
+    QICUT_TEXT, QICUT_TEXT_MUTED, QICUT_WORKSPACE_FONT_HEIGHT,
 };
 const QICUT_CLIP_SELECTED: COLORREF = QICUT_ACCENT;
 const QICUT_CAPTION: COLORREF = 0x003C7468;
@@ -1764,7 +1764,8 @@ unsafe fn qicut_draw_media_panel(
                     super::qicut_editor::qicut_media_folder_path(project, folder_id)
                 })
                 .unwrap_or_else(|| "Project bin".to_owned());
-            let bin_summary = format!("{folder_label} ▾ · {filtered_count} items");
+            let item_suffix = if filtered_count == 1 { "item" } else { "items" };
+            let bin_summary = format!("{folder_label} ▾ · {filtered_count} {item_suffix}");
             qicut_draw_text(
                 hdc,
                 16,
@@ -2007,7 +2008,7 @@ unsafe fn qicut_draw_media_panel(
                 let start = state.media_asset_scroll;
                 let visible_slots = visible_rows * super::QICUT_MEDIA_GRID_COLUMNS;
                 let cell_width = (panel_width - 16) / super::QICUT_MEDIA_GRID_COLUMNS as i32;
-                for (index, (_, name, item_count)) in
+                for (index, (folder_id, name, item_count)) in
                     folders.iter().skip(start).take(visible_slots).enumerate()
                 {
                     let column = index % super::QICUT_MEDIA_GRID_COLUMNS;
@@ -2020,7 +2021,17 @@ unsafe fn qicut_draw_media_panel(
                         right: x + cell_width - 8,
                         bottom: y + 2 + super::qicut_media_image_height(panel_width),
                     };
-                    qicut_fill_rect(hdc, image, QICUT_PANEL_ALT);
+                    let is_drop_target =
+                        state.media_folder_drop_target_id.as_deref() == Some(folder_id.as_str());
+                    qicut_fill_rect(
+                        hdc,
+                        image,
+                        if is_drop_target {
+                            QICUT_ACCENT_PRESSED
+                        } else {
+                            QICUT_PANEL_ALT
+                        },
+                    );
                     qicut_draw_panel_border(hdc, image);
                     let folder_body = RECT {
                         left: image.left + 18,
@@ -2028,7 +2039,15 @@ unsafe fn qicut_draw_media_panel(
                         right: (image.left + 94).min(image.right - 12),
                         bottom: image.bottom - 18,
                     };
-                    qicut_fill_rect(hdc, folder_body, QICUT_ACCENT);
+                    qicut_fill_rect(
+                        hdc,
+                        folder_body,
+                        if is_drop_target {
+                            QICUT_TEXT
+                        } else {
+                            QICUT_ACCENT
+                        },
+                    );
                     qicut_fill_rect(
                         hdc,
                         RECT {
@@ -2037,13 +2056,24 @@ unsafe fn qicut_draw_media_panel(
                             right: (folder_body.left + 32).min(folder_body.right),
                             bottom: folder_body.top + 2,
                         },
-                        QICUT_ACCENT,
+                        if is_drop_target {
+                            QICUT_TEXT
+                        } else {
+                            QICUT_ACCENT
+                        },
                     );
+                    let folder_detail = if is_drop_target {
+                        "DROP HERE".to_owned()
+                    } else if *item_count == 1 {
+                        "1 item".to_owned()
+                    } else {
+                        format!("{item_count} items")
+                    };
                     qicut_draw_text(
                         hdc,
                         image.right - 62,
                         image.bottom - 19,
-                        &format!("{item_count} items"),
+                        &folder_detail,
                         QICUT_TEXT,
                     );
                     qicut_draw_text(
