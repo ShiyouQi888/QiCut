@@ -6165,22 +6165,37 @@ fn qicut_parse_page_layer_visual(
         }
     }
     let mut applied_static_transform = None;
-    let has_static_transform = ["translate", "rotate", "scale", "transform"]
+    let qicut_3d_transform_is_supported = qicut_page_css_value(declarations, "transform")
+        .is_some_and(|value| {
+            qicut_openfilm_animation_export::qicut_openfilm_page_3d_transform_css_is_supported(
+                value,
+            )
+        });
+    let has_static_transform = ["translate", "rotate", "scale"]
         .into_iter()
-        .any(|property| qicut_page_css_value(declarations, property).is_some());
+        .any(|property| qicut_page_css_value(declarations, property).is_some())
+        || qicut_page_css_value(declarations, "transform").is_some_and(|value| {
+            !value.trim().eq_ignore_ascii_case("none") && !qicut_3d_transform_is_supported
+        });
     if has_static_transform {
         if !transform_origin_is_supported {
             // The invalid or unsupported origin has already been diagnosed above.
         } else {
-            let transform_declarations = if orthographic_rotation.is_some() {
-                declarations
-                    .iter()
-                    .filter(|(property, _)| property != "rotate")
-                    .cloned()
-                    .collect::<Vec<_>>()
-            } else {
-                declarations.to_vec()
-            };
+            let transform_declarations =
+                if orthographic_rotation.is_some() || qicut_3d_transform_is_supported {
+                    declarations
+                        .iter()
+                        .filter(|(property, _)| {
+                            !(orthographic_rotation.is_some() && property == "rotate")
+                        })
+                        .filter(|(property, _)| {
+                            !(qicut_3d_transform_is_supported && property == "transform")
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>()
+                } else {
+                    declarations.to_vec()
+                };
             match qicut_parse_static_css_transform(
                 &transform_declarations,
                 viewport_dimensions,
@@ -6200,8 +6215,8 @@ fn qicut_parse_page_layer_visual(
                 .map_err(|message| ("transform".to_owned(), message))
             }) {
                 Ok((transform, geometry)) => {
-                    let transform_property_is_present =
-                        qicut_page_css_value(declarations, "transform")
+                    let transform_property_is_present = !qicut_3d_transform_is_supported
+                        && qicut_page_css_value(declarations, "transform")
                             .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"));
                     let individual_transform_is_present = ["translate", "rotate", "scale"]
                         .into_iter()
@@ -6424,6 +6439,15 @@ fn qicut_parse_page_layer_visual(
                 !value.eq_ignore_ascii_case("auto") && qicut_parse_page_z_index(value).is_none()
             }
             "white-space" => qicut_parse_page_text_white_space(value).is_none(),
+            "perspective" => {
+                element.tag != "body"
+                    || !qicut_parse_css_length(value).is_ok_and(|distance| {
+                        (distance - f64::from(stage_dimensions.0) * 1.38889).abs() <= 0.01
+                    })
+            }
+            "perspective-origin" => {
+                element.tag != "body" || !value.trim().eq_ignore_ascii_case("50% 50%")
+            }
             "box-sizing" => !matches!(
                 value.trim().to_ascii_lowercase().as_str(),
                 "content-box" | "border-box"
@@ -11790,8 +11814,12 @@ fn qicut_parse_css_visual_animation_from_declarations(
     }
     let mut converted_tracks = Vec::new();
     let mut expanded_keyframe_total = 0_usize;
-    let has_static_transform = qicut_page_css_value(declarations, "transform")
-        .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"));
+    let has_static_transform =
+        qicut_page_css_value(declarations, "transform").is_some_and(|value| {
+            !value.trim().eq_ignore_ascii_case("none")
+                && !qicut_openfilm_animation_export::
+                    qicut_openfilm_page_3d_transform_css_is_supported(value)
+        });
     let has_static_individual_transform = [
         "translate",
         "rotate",
@@ -11811,14 +11839,6 @@ fn qicut_parse_css_visual_animation_from_declarations(
             QiCutAnimatedProperty::Anchor
                 | QiCutAnimatedProperty::AnchorX
                 | QiCutAnimatedProperty::AnchorY
-        )
-    });
-    let has_3d_transform_keyframes = definition.tracks.iter().any(|track| {
-        matches!(
-            track.property,
-            QiCutAnimatedProperty::DepthPx
-                | QiCutAnimatedProperty::RotationXDeg
-                | QiCutAnimatedProperty::RotationYDeg
         )
     });
     let mut static_transform_warning_emitted = false;
@@ -12282,13 +12302,22 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 | QiCutAnimatedProperty::RotationXDeg
                 | QiCutAnimatedProperty::RotationYDeg
         );
-        let static_transform_composition_is_unsupported = is_transform_component
-            && (has_static_individual_transform
-                || (has_static_transform
-                    && (has_3d_transform_keyframes
-                        || !css_track.from_transform_property
-                        || context.static_transform.is_none()
-                        || has_anchor_animation)));
+        let is_3d_transform_component = matches!(
+            css_track.property,
+            QiCutAnimatedProperty::DepthPx
+                | QiCutAnimatedProperty::RotationXDeg
+                | QiCutAnimatedProperty::RotationYDeg
+        );
+        let static_transform_composition_is_unsupported = if is_3d_transform_component {
+            has_static_transform || context.static_transform.is_some() || has_anchor_animation
+        } else {
+            is_transform_component
+                && (has_static_individual_transform
+                    || (has_static_transform
+                        && (!css_track.from_transform_property
+                            || context.static_transform.is_none()
+                            || has_anchor_animation)))
+        };
         if static_transform_composition_is_unsupported {
             if !static_transform_warning_emitted {
                 qicut_css_animation_warning(

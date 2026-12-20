@@ -12,6 +12,19 @@ use super::qicut_openfilm_mask_export::{
     qicut_openfilm_mask_css, qicut_openfilm_mask_stroke_layer_css,
 };
 
+pub(super) const QICUT_OPENFILM_PAGE_3D_TRANSFORM_CSS: &str =
+    "translateZ(var(--fx-z, 0px)) rotateX(var(--fx-rx, 0deg)) rotateY(var(--fx-ry, 0deg))";
+
+pub(super) fn qicut_openfilm_page_3d_transform_css_is_supported(value: &str) -> bool {
+    let compact = value
+        .chars()
+        .filter(|character| !character.is_ascii_whitespace())
+        .collect::<String>();
+    compact.eq_ignore_ascii_case(
+        "translatez(var(--fx-z,0px))rotatex(var(--fx-rx,0deg))rotatey(var(--fx-ry,0deg))",
+    )
+}
+
 const QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT: usize = 2_048;
 const QICUT_OPENFILM_CSS_PROPERTY_TRACK_LIMIT: usize = 18;
 
@@ -411,6 +424,7 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
     duration_us: u64,
     base_x_px: f64,
     base_y_px: f64,
+    projection: QiCutTransformProjection,
 ) -> QiCutOpenFilmAnimationCss {
     if tracks.is_empty() {
         return QiCutOpenFilmAnimationCss::default();
@@ -423,6 +437,9 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
                 QiCutAnimatedProperty::Position
                     | QiCutAnimatedProperty::Scale
                     | QiCutAnimatedProperty::RotationDeg
+                    | QiCutAnimatedProperty::DepthPx
+                    | QiCutAnimatedProperty::RotationXDeg
+                    | QiCutAnimatedProperty::RotationYDeg
                     | QiCutAnimatedProperty::Opacity
                     | QiCutAnimatedProperty::FilterBrightness
                     | QiCutAnimatedProperty::FilterContrast
@@ -466,6 +483,38 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
         })
         .into_iter()
         .collect::<Vec<_>>();
+    let has_rotation_x = supported_tracks
+        .iter()
+        .any(|track| track.property == QiCutAnimatedProperty::RotationXDeg);
+    let has_rotation_y = supported_tracks
+        .iter()
+        .any(|track| track.property == QiCutAnimatedProperty::RotationYDeg);
+    let has_rotation_2d = supported_tracks
+        .iter()
+        .any(|track| track.property == QiCutAnimatedProperty::RotationDeg);
+    let orthographic_rotation_collision = projection == QiCutTransformProjection::Orthographic
+        && ((has_rotation_x && has_rotation_y)
+            || ((has_rotation_x || has_rotation_y) && has_rotation_2d));
+    if orthographic_rotation_collision {
+        return QiCutOpenFilmAnimationCss {
+            diagnostics: vec![format!(
+                "CSS layer {layer_index} combines multiple orthographic rotation axes or 2D and 3D rotation. OpenFilm's single CSS rotate property cannot represent that combination."
+            )],
+            ..QiCutOpenFilmAnimationCss::default()
+        };
+    }
+    if projection == QiCutTransformProjection::Orthographic
+        && supported_tracks
+            .iter()
+            .any(|track| track.property == QiCutAnimatedProperty::DepthPx)
+    {
+        return QiCutOpenFilmAnimationCss {
+            diagnostics: vec![format!(
+                "CSS layer {layer_index} has an orthographic depth animation, which has no visible effect without perspective."
+            )],
+            ..QiCutOpenFilmAnimationCss::default()
+        };
+    }
     let mut total_keyframes = 0_usize;
     let mut seen_properties = Vec::with_capacity(supported_tracks.len());
     for track in supported_tracks {
@@ -513,6 +562,9 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
             QiCutAnimatedProperty::Position => "position".to_owned(),
             QiCutAnimatedProperty::Scale => "scale".to_owned(),
             QiCutAnimatedProperty::RotationDeg => "rotation".to_owned(),
+            QiCutAnimatedProperty::DepthPx => "depth".to_owned(),
+            QiCutAnimatedProperty::RotationXDeg => "rotation_x".to_owned(),
+            QiCutAnimatedProperty::RotationYDeg => "rotation_y".to_owned(),
             QiCutAnimatedProperty::Opacity => "opacity".to_owned(),
             QiCutAnimatedProperty::FilterBrightness => "filter_brightness".to_owned(),
             QiCutAnimatedProperty::FilterContrast => "filter_contrast".to_owned(),
@@ -591,6 +643,17 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
                 "@property {property} {{ syntax: '{syntax}'; inherits: false; initial-value: {initial_value}; }}\n"
             ));
         }
+        let transform_registration = match track.property {
+            QiCutAnimatedProperty::DepthPx => Some(("--fx-z", "<length>", "0px")),
+            QiCutAnimatedProperty::RotationXDeg => Some(("--fx-rx", "<angle>", "0deg")),
+            QiCutAnimatedProperty::RotationYDeg => Some(("--fx-ry", "<angle>", "0deg")),
+            _ => None,
+        };
+        if let Some((property, syntax, initial_value)) = transform_registration {
+            keyframes.push(format!(
+                "@property {property} {{ syntax: '{syntax}'; inherits: false; initial-value: {initial_value}; }}\n"
+            ));
+        }
         let mut definition = format!("@keyframes {name} {{\n");
         for point in &points {
             let Some(declaration) = qicut_openfilm_animation_declaration(
@@ -598,7 +661,7 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
                 &point.value,
                 base_x_px,
                 base_y_px,
-                QiCutTransformProjection::Perspective,
+                projection,
             ) else {
                 return QiCutOpenFilmAnimationCss {
                     diagnostics: vec![format!(

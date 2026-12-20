@@ -5,12 +5,13 @@ use std::collections::BTreeSet;
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutComposition, QiCutEffect, QiCutFontStyle,
     QiCutLayer, QiCutLayerContent, QiCutObjectFit, QiCutProject, QiCutShape, QiCutTextAlign,
-    QiCutTextTransform, QiCutTextWhiteSpace, QiCutVectorSvgTrimTemplate, qicut_validate_vector_svg,
-    qicut_vector_svg_css_background_gradient_matches, qicut_vector_svg_stroke_trim_dash_length,
+    QiCutTextTransform, QiCutTextWhiteSpace, QiCutTransformProjection, QiCutVectorSvgTrimTemplate,
+    qicut_validate_vector_svg, qicut_vector_svg_css_background_gradient_matches,
+    qicut_vector_svg_stroke_trim_dash_length,
 };
 
 use super::qicut_openfilm_animation_export::{
-    qicut_openfilm_gradient_stop_css_property,
+    QICUT_OPENFILM_PAGE_3D_TRANSFORM_CSS, qicut_openfilm_gradient_stop_css_property,
     qicut_serialize_openfilm_css_property_animations_with_base,
     qicut_serialize_openfilm_svg_trim_animation,
 };
@@ -21,6 +22,13 @@ use super::qicut_openfilm_svg::{
 
 const QICUT_OPENFILM_PAGE_MAX_BYTES: usize = 8 * 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum QiCutOpenFilmCompositionProjection {
+    Flat,
+    Perspective,
+    Orthographic,
+}
+
 fn qicut_openfilm_composition_transform_animation_is_supported(
     property: QiCutAnimatedProperty,
 ) -> bool {
@@ -29,8 +37,53 @@ fn qicut_openfilm_composition_transform_animation_is_supported(
         QiCutAnimatedProperty::Position
             | QiCutAnimatedProperty::Scale
             | QiCutAnimatedProperty::RotationDeg
+            | QiCutAnimatedProperty::DepthPx
+            | QiCutAnimatedProperty::RotationXDeg
+            | QiCutAnimatedProperty::RotationYDeg
             | QiCutAnimatedProperty::Opacity
     )
+}
+
+fn qicut_openfilm_composition_layer_uses_3d_transform(layer: &QiCutLayer) -> bool {
+    let transform = layer.visual.transform_3d;
+    transform.translate_z_px.abs() > f64::EPSILON
+        || transform.rotate_x_deg.abs() > f64::EPSILON
+        || transform.rotate_y_deg.abs() > f64::EPSILON
+        || layer.animations.iter().any(|track| {
+            !track.keyframes.is_empty()
+                && matches!(
+                    track.property,
+                    QiCutAnimatedProperty::DepthPx
+                        | QiCutAnimatedProperty::RotationXDeg
+                        | QiCutAnimatedProperty::RotationYDeg
+                )
+        })
+}
+
+/// Return the one camera mode that a static page can preserve for all of its 3D layers.
+fn qicut_openfilm_composition_3d_projection(
+    composition: &QiCutComposition,
+) -> Option<QiCutOpenFilmCompositionProjection> {
+    let mut projection = None;
+    for layer in &composition.layers {
+        if !qicut_openfilm_composition_layer_uses_3d_transform(layer) {
+            continue;
+        }
+        match projection {
+            Some(existing) if existing != layer.visual.transform_3d.projection => return None,
+            Some(_) => {}
+            None => projection = Some(layer.visual.transform_3d.projection),
+        }
+    }
+    Some(match projection {
+        Some(QiCutTransformProjection::Perspective) => {
+            QiCutOpenFilmCompositionProjection::Perspective
+        }
+        Some(QiCutTransformProjection::Orthographic) => {
+            QiCutOpenFilmCompositionProjection::Orthographic
+        }
+        None => QiCutOpenFilmCompositionProjection::Flat,
+    })
 }
 
 fn qicut_openfilm_composition_filter_animation_is_supported(
@@ -54,6 +107,33 @@ fn qicut_openfilm_composition_layer_animations_are_supported(
     layer: &QiCutLayer,
     duration_us: u64,
 ) -> bool {
+    if layer.visual.transform_3d.projection == QiCutTransformProjection::Orthographic {
+        let has_rotation_x = layer.visual.transform_3d.rotate_x_deg.abs() > f64::EPSILON
+            || layer
+                .animations
+                .iter()
+                .any(|track| track.property == QiCutAnimatedProperty::RotationXDeg);
+        let has_rotation_y = layer.visual.transform_3d.rotate_y_deg.abs() > f64::EPSILON
+            || layer
+                .animations
+                .iter()
+                .any(|track| track.property == QiCutAnimatedProperty::RotationYDeg);
+        let has_2d_rotation = layer.visual.rotation_deg.abs() > f64::EPSILON
+            || layer
+                .animations
+                .iter()
+                .any(|track| track.property == QiCutAnimatedProperty::RotationDeg);
+        if layer.visual.transform_3d.translate_z_px.abs() > f64::EPSILON
+            || layer
+                .animations
+                .iter()
+                .any(|track| track.property == QiCutAnimatedProperty::DepthPx)
+            || (has_rotation_x && has_rotation_y)
+            || ((has_rotation_x || has_rotation_y) && has_2d_rotation)
+        {
+            return false;
+        }
+    }
     if layer.animations.is_empty() {
         return true;
     }
@@ -130,6 +210,7 @@ fn qicut_openfilm_composition_layer_animations_are_supported(
             duration_us,
             layer.visual.x_px,
             layer.visual.y_px,
+            layer.visual.transform_3d.projection,
         );
         animation.shorthand.is_some() && animation.diagnostics.is_empty()
     } else if let QiCutLayerContent::Svg {
@@ -176,6 +257,7 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
     {
         return None;
     }
+    qicut_openfilm_composition_3d_projection(composition)?;
 
     let mut asset_ids = Vec::new();
     for layer in &composition.layers {
@@ -212,9 +294,12 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                 .text_insets_px
                 .iter()
                 .any(|inset| !inset.is_finite() || !(0.0..=16_384.0).contains(inset))
-            || visual.transform_3d.translate_z_px.abs() > f64::EPSILON
-            || visual.transform_3d.rotate_x_deg.abs() > f64::EPSILON
-            || visual.transform_3d.rotate_y_deg.abs() > f64::EPSILON
+            || !visual.transform_3d.translate_z_px.is_finite()
+            || visual.transform_3d.translate_z_px.abs() > 65_536.0
+            || !visual.transform_3d.rotate_x_deg.is_finite()
+            || visual.transform_3d.rotate_x_deg.abs() > 36_000.0
+            || !visual.transform_3d.rotate_y_deg.is_finite()
+            || visual.transform_3d.rotate_y_deg.abs() > 36_000.0
             || visual.crop != Default::default()
             || (visual.custom_mask_css.is_none()
                 && (visual.mask.is_some()
@@ -477,6 +562,7 @@ pub(super) fn qicut_openfilm_static_composition_page_estimated_bytes(
                 composition.duration_us,
                 layer.visual.x_px,
                 layer.visual.y_px,
+                layer.visual.transform_3d.projection,
             );
             if !animation.diagnostics.is_empty() {
                 return None;
@@ -514,10 +600,19 @@ pub(super) fn qicut_openfilm_static_composition_page(
     lut_paths: &std::collections::BTreeMap<String, String>,
 ) -> Option<String> {
     qicut_openfilm_static_composition_asset_ids(project, &composition.id)?;
+    let page_projection = qicut_openfilm_composition_3d_projection(composition)?;
+    let camera_style = match page_projection {
+        QiCutOpenFilmCompositionProjection::Perspective => format!(
+            "body{{perspective:{}px;perspective-origin:50% 50%}}",
+            qicut_openfilm_page_number(f64::from(composition.width) * 1.38889)
+        ),
+        QiCutOpenFilmCompositionProjection::Orthographic
+        | QiCutOpenFilmCompositionProjection::Flat => String::new(),
+    };
 
     let mut page = format!(
-        "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width={}, height={}\">\n<style>html,body{{margin:0;padding:0;width:{}px;height:{}px;overflow:hidden;background:transparent}}</style>\n</head>\n<body>\n",
-        composition.width, composition.height, composition.width, composition.height
+        "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width={}, height={}\">\n<style>html,body{{margin:0;padding:0;width:{}px;height:{}px;overflow:hidden;background:transparent}}{camera_style}</style>\n</head>\n<body>\n",
+        composition.width, composition.height, composition.width, composition.height,
     );
     let mut animation_styles = Vec::new();
     for (index, layer) in composition.layers.iter().enumerate() {
@@ -549,6 +644,55 @@ pub(super) fn qicut_openfilm_static_composition_page(
             format!("width:{}px", qicut_openfilm_page_number(width_px)),
             format!("height:{}px", qicut_openfilm_page_number(height_px)),
         ];
+        let has_3d_transform = qicut_openfilm_composition_layer_uses_3d_transform(layer);
+        if has_3d_transform
+            || visual.anchor.x_offset_px.abs() > f64::EPSILON
+            || visual.anchor.y_offset_px.abs() > f64::EPSILON
+        {
+            styles.push(format!(
+                "transform-origin:{}px {}px",
+                qicut_openfilm_page_number(width_px / 2.0 + visual.anchor.x_offset_px),
+                qicut_openfilm_page_number(height_px / 2.0 + visual.anchor.y_offset_px),
+            ));
+        }
+        if has_3d_transform {
+            match visual.transform_3d.projection {
+                QiCutTransformProjection::Perspective => {
+                    if visual.transform_3d.translate_z_px.abs() > f64::EPSILON {
+                        styles.push(format!(
+                            "--fx-z:{}px",
+                            qicut_openfilm_page_number(visual.transform_3d.translate_z_px)
+                        ));
+                    }
+                    if visual.transform_3d.rotate_x_deg.abs() > f64::EPSILON {
+                        styles.push(format!(
+                            "--fx-rx:{}deg",
+                            qicut_openfilm_page_number(visual.transform_3d.rotate_x_deg)
+                        ));
+                    }
+                    if visual.transform_3d.rotate_y_deg.abs() > f64::EPSILON {
+                        styles.push(format!(
+                            "--fx-ry:{}deg",
+                            qicut_openfilm_page_number(visual.transform_3d.rotate_y_deg)
+                        ));
+                    }
+                    styles.push(format!("transform:{QICUT_OPENFILM_PAGE_3D_TRANSFORM_CSS}"));
+                }
+                QiCutTransformProjection::Orthographic => {
+                    if visual.transform_3d.rotate_x_deg.abs() > f64::EPSILON {
+                        styles.push(format!(
+                            "rotate:x {}deg",
+                            qicut_openfilm_page_number(visual.transform_3d.rotate_x_deg)
+                        ));
+                    } else if visual.transform_3d.rotate_y_deg.abs() > f64::EPSILON {
+                        styles.push(format!(
+                            "rotate:y {}deg",
+                            qicut_openfilm_page_number(visual.transform_3d.rotate_y_deg)
+                        ));
+                    }
+                }
+            }
+        }
         if visual.opacity < 1.0 {
             styles.push(format!(
                 "opacity:{}",
@@ -559,18 +703,6 @@ pub(super) fn qicut_openfilm_static_composition_page(
             styles.push(format!(
                 "rotate:{}deg",
                 qicut_openfilm_page_number(visual.rotation_deg)
-            ));
-        }
-        if visual.anchor.x_offset_px.abs() > f64::EPSILON {
-            styles.push(format!(
-                "--fx-ax:{}px",
-                qicut_openfilm_page_number(visual.anchor.x_offset_px)
-            ));
-        }
-        if visual.anchor.y_offset_px.abs() > f64::EPSILON {
-            styles.push(format!(
-                "--fx-ay:{}px",
-                qicut_openfilm_page_number(visual.anchor.y_offset_px)
             ));
         }
         let lut_chain = qicut_openfilm_page_lut_chain(&visual.effects, lut_paths)?;
@@ -600,6 +732,7 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 composition.duration_us,
                 x_px,
                 y_px,
+                visual.transform_3d.projection,
             );
             if !animation.diagnostics.is_empty() {
                 return None;

@@ -663,6 +663,8 @@ OpenFilm 工程导出闭环持续扩展：MCP `project.export_openfilm` 将选�
 
 2026-12-02 后续新增合成图层 3D：图层工程模型和 `layer.set_visual` 支持静态 stage-camera 深度与 X/Y 旋转；`animation.set_keyframes` 和 OpenFilm 静态页面 importer/`@keyframes` 支持 composition-local 动画。组合图层使用与时间线片段相同的 128 MP 受限透视舞台，预览和导出走共享渲染图。格式检查、离线 workspace 编译和严格 Clippy 通过；未运行测试或 FFmpeg 实际画面验证。完整 OpenFilm 复刻仍在继续。
 
+2026-12-21 静态 OpenFilm composition page export 现可保留图层 perspective depth/X/Y rotation 与关键帧，并为页面生成按 composition 宽度 × 1.38889 的本地透视相机；orthographic rotation 通过 CSS 单轴 `rotate: x/y` 输出。静态锚点序列化为 CSS `transform-origin`，QiCut 专用透视变换语法可无迁移警告地重新导入。一个静态页面混用投影模式、正交深度、同层双正交旋转轴或正交 2D+3D 旋转时转为已有渲染/显式有损路径。MCP capability、API、README 已同步；OpenFilm 目标 crate 与 MCP 的离线编译、严格 Clippy 和格式检查通过，未运行测试，尚未完成 OpenFilm 实际播放与逐帧对照。
+
 2026-12-02 转场 Flip 升级：入场/出场片段由 2D 横向压扁改为 stage-camera Y 轴 ±90° 关键帧，沿用相同的 OpenFilm easing、冲突检测、快照、缩放/移除与关联片段事务。离线 workspace 编译和严格 Clippy 通过；未运行测试或 FFmpeg 画面对照。完整 26 项转场逐帧视觉等价仍未实现；ripple 已支持完整落在边界之后的已保存过渡组并同步快照，跨边界组会拒绝移动。
 
 2026-12-02 时间线工作区可读性增量：Win32 轨道头加入 Video/Audio/Overlay/Captions 类型徽标及启停视觉状态；时间线片段改显示素材文件名/合成名称，按素材类别区分颜色并弱化禁用片段。offline workspace 严格 Clippy 通过；未运行测试或人工 UI 验证。居中分隔条现可拖动调节预览/轨道区高度，拖动时重排原生控件，Esc 或失去鼠标捕获时恢复起始高度；布局只保留在当前桌面会话。专业轨道编排和完整时间线工作台仍有差距。
