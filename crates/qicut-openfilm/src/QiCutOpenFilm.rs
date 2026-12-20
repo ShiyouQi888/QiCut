@@ -14857,18 +14857,15 @@ fn qicut_append_static_page_pseudo_layers(
                 continue;
             }
             let has_text = !generated_content.is_empty();
-            let (background_paints, background_error) =
+            let (estimated_background_paints, _) =
                 qicut_page_background_paints(&declarations, has_text);
-            if let Some(message) = background_error {
-                qicut_css_warning(diagnostics, &node.element, "background", &message);
-            }
             let has_border = declarations
                 .iter()
                 .any(|(property, _)| qicut_page_has_border_declaration(property));
-            if !has_text && background_paints.is_empty() && !has_border {
+            if !has_text && !qicut_page_has_background(&declarations, has_text) && !has_border {
                 continue;
             }
-            let shadow_layers = if background_paints.is_empty() {
+            let shadow_layers = if estimated_background_paints.is_empty() {
                 0
             } else {
                 qicut_page_css_value(&declarations, "box-shadow")
@@ -14876,7 +14873,7 @@ fn qicut_append_static_page_pseudo_layers(
                     .map(|value| qicut_css_split_top_level(value, ',').len().min(8))
                     .unwrap_or_default()
             };
-            let required_layers = background_paints.len()
+            let required_layers = estimated_background_paints.len()
                 + usize::from(has_text)
                 + usize::from(has_border)
                 + shadow_layers;
@@ -15008,6 +15005,19 @@ fn qicut_append_static_page_pseudo_layers(
                 visual.height_px = visual.height_px.map(|value| {
                     (f64::from(value) * node.scale).round().clamp(1.0, 16_384.0) as u32
                 });
+            }
+            let background_box_dimensions = (
+                visual.width_px.unwrap_or(viewport_dimensions.0).max(1),
+                visual.height_px.unwrap_or(viewport_dimensions.1).max(1),
+            );
+            let (background_paints, background_error) = qicut_page_background_paints_for_box(
+                &declarations,
+                has_text,
+                background_box_dimensions,
+                viewport_dimensions,
+            );
+            if let Some(message) = background_error {
+                qicut_css_warning(diagnostics, &node.element, "background", &message);
             }
             let color = qicut_page_inherited_css_value(
                 node_index,
