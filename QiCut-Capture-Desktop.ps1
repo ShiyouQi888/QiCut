@@ -16,7 +16,8 @@ param(
  [ValidateRange(0,5000)][int]$ClickDelayMilliseconds = 180,
  [ValidateRange(0,20)][int]$InspectorWheelSteps = 0,
  [ValidateRange(-1,32767)][int]$WheelClientX = -1,
- [ValidateRange(-1,32767)][int]$WheelClientY = -1
+ [ValidateRange(-1,32767)][int]$WheelClientY = -1,
+ [ValidateRange(0,65535)][int]$WindowCommandId = 0
 )
 $ErrorActionPreference = 'Stop'
 if (-not [string]::IsNullOrWhiteSpace($Project)) {
@@ -97,6 +98,9 @@ try {
  foreach ($clickPoint in $AdditionalClickClientPoints) {
   $coordinates = $clickPoint.Split(',')
   & $sendClientClick ([int]$coordinates[0]) ([int]$coordinates[1])
+ }
+ if ($WindowCommandId -gt 0) {
+  [void][QiCutCapture]::SendMessage($window,0x0111,[IntPtr]$WindowCommandId,[IntPtr]::Zero)
  }
  Start-Sleep -Seconds $SettleSeconds
  # Invalidate the workspace and its child controls, then paint synchronously.

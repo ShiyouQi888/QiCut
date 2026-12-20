@@ -28,6 +28,7 @@
 - 不带工程参数启动时显示原生 QiCut Project Hub，提供新建、打开和最近工程入口；主编辑器仍按用户参考图组织素材库、Program、Inspector 和多轨时间线，Hub 不替代已打开工程的工作区。
 - Win32 截图 `target\QiCut-Project-Hub-Reference-1440.png` 核对了无工程状态下的 Hub 层级和控件；从首条最近工程卡片点击打开后，`target\QiCut-Project-Hub-Recent-Open-1440.png` 确认回到原有五轨编辑布局，工程名、Program 监视器、素材库和检查器均来自实际工程。
 - 640 px 高度下，最近工程列表按可见行数分页；滚轮滚动后点击卡片可打开对应工程。`target\QiCut-Project-Hub-Scroll-Open-1440x640.png` 核对了紧凑窗口中的滚动和打开路径。
+- File → Close project 在停止播放/素材预听后返回 Hub；命令入口使用与菜单相同的窗口处理路径。Hub 中的 File 菜单保留项目/工程包导入，同时隐藏依赖活动工程的媒体导入、生成和导出项。`target\QiCut-Project-Close-Returns-Hub-1440.png` 确认编辑器回到主页并保留最近工程顺序。
 - 顶部 Media、Program、Inspector 三块面板使用内嵌的圆角填充和边框，外侧留出窗口底色；底部时间线增加圆角面板边框。Share 与 Export 复用原生 owner-draw 按钮绘制上传图标，Export 入口为 104 px 并去除省略号。
 - Canvas History 次级窗口沿用 QiCut 深色面板、输入区、正文/次级文字和蓝紫选中状态；筛选器、状态栏、缩略图卡片及 Add/Close 操作共用同一桌面字级与颜色 token。
 - 工程名现在从窗口中轴开始排布，贴近参考图将工程信息放在菜单与右侧动作区之间的样式；普通操作状态不再长期占用时间线底边，错误和不可用状态以带底色的提示条显示。

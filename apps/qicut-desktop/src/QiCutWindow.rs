@@ -231,6 +231,7 @@ const QICUT_BUTTON_IMPORT_OPENFILM: u16 = 4902;
 const QICUT_BUTTON_MORE_COMMANDS: u16 = 4129;
 const QICUT_MENU_BUTTON_BASE: u16 = 4130;
 const QICUT_BUTTON_SHARE: u16 = 4137;
+const QICUT_BUTTON_CLOSE_PROJECT: u16 = 4138;
 const QICUT_MENU_BUTTON_LABELS: [&str; 7] =
     ["File", "Edit", "Clip", "Sequence", "View", "Window", "Help"];
 const QICUT_BUTTON_UNDO: u16 = 4140;
@@ -7070,6 +7071,7 @@ fn qicut_show_toolbar_commands(hwnd: HWND) -> Result<(), String> {
     let commands = [
         (QICUT_BUTTON_NEW, "New project"),
         (QICUT_BUTTON_OPEN, "Open project"),
+        (QICUT_BUTTON_CLOSE_PROJECT, "Close project"),
         (QICUT_BUTTON_IMPORT_OPENFILM, "Import OpenFilm project"),
         (QICUT_BUTTON_PROJECT_PACKAGE, "Package"),
         (QICUT_BUTTON_IMPORT, "Import media"),
@@ -7134,62 +7136,69 @@ fn qicut_show_toolbar_commands(hwnd: HWND) -> Result<(), String> {
 }
 
 fn qicut_show_workspace_menu(hwnd: HWND, index: usize) -> Result<(), String> {
-    let entries: &[(u16, &str)] = match index {
-        0 => &[
-            (QICUT_BUTTON_NEW, "New project"),
-            (QICUT_BUTTON_OPEN, "Open project"),
-            (QICUT_BUTTON_IMPORT_OPENFILM, "Import OpenFilm project…"),
-            (QICUT_BUTTON_IMPORT, "Import media"),
-            (QICUT_BUTTON_OPENFILM_GENERATION, "Generate with OpenFilm…"),
-            (QICUT_BUTTON_PROJECT_PACKAGE, "Project package"),
-            (QICUT_BUTTON_EXPORT, "Export"),
-        ],
-        1 => &[
+    let has_project = qicut_editor::qicut_lock_state().is_some_and(|state| state.project.is_some());
+    let mut entries = Vec::new();
+    match index {
+        0 => {
+            entries.extend([
+                (QICUT_BUTTON_NEW, "New project"),
+                (QICUT_BUTTON_OPEN, "Open project"),
+                (QICUT_BUTTON_IMPORT_OPENFILM, "Import OpenFilm project…"),
+                (QICUT_BUTTON_PROJECT_PACKAGE, "Project package"),
+            ]);
+            if has_project {
+                entries.splice(
+                    2..2,
+                    [
+                        (QICUT_BUTTON_CLOSE_PROJECT, "Close project"),
+                        (QICUT_BUTTON_IMPORT, "Import media"),
+                        (QICUT_BUTTON_OPENFILM_GENERATION, "Generate with OpenFilm…"),
+                    ],
+                );
+                entries.push((QICUT_BUTTON_EXPORT, "Export"));
+            }
+        }
+        1 => entries.extend([
             (QICUT_BUTTON_UNDO, "Undo"),
             (QICUT_BUTTON_REDO, "Redo"),
             (QICUT_BUTTON_SPLIT, "Split clip"),
             (QICUT_BUTTON_DELETE, "Delete clip"),
-        ],
-        2 => &[
+        ]),
+        2 => entries.extend([
             (QICUT_BUTTON_SPLIT, "Split clip"),
             (QICUT_BUTTON_DELETE, "Delete clip"),
             (QICUT_BUTTON_TRANSITIONS, "Transitions and motion"),
             (QICUT_BUTTON_LINKS, "Clip tools"),
-        ],
-        3 => &[
+        ]),
+        3 => entries.extend([
             (QICUT_BUTTON_ADD_SEQUENCE, "New sequence"),
             (QICUT_BUTTON_DELETE_SEQUENCE, "Delete current sequence"),
             (QICUT_BUTTON_SEQUENCE_SETTINGS, "Sequence settings"),
             (QICUT_BUTTON_ADD_VIDEO_TRACK, "Add video track"),
             (QICUT_BUTTON_ADD_AUDIO_TRACK, "Add audio track"),
             (QICUT_BUTTON_ADD_OVERLAY_TRACK, "Add overlay track"),
-        ],
-        4 => &[
+        ]),
+        4 => entries.extend([
             (QICUT_BUTTON_PREVIEW, "Preview frame"),
             (QICUT_BUTTON_TOGGLE_SNAP, "Toggle snapping"),
             (QICUT_BUTTON_TOGGLE_MAGNET, "Toggle magnetic timeline"),
             (QICUT_BUTTON_TOGGLE_LINKAGE, "Toggle linked clip movement"),
-        ],
-        5 => &[
+        ]),
+        5 => entries.extend([
             (QICUT_BUTTON_CANVAS, "Canvas"),
             (QICUT_BUTTON_REVIEW, "Review"),
             (QICUT_BUTTON_AI_WORKSPACE, "AI workspace"),
             (QICUT_BUTTON_LIBRARY, "Sound library"),
-        ],
+        ]),
         _ => return qicut_show_toolbar_commands(hwnd),
-    };
+    }
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
         return Err("Windows could not create the workspace menu".to_owned());
     }
     for (id, label) in entries {
         unsafe {
-            AppendMenuW(
-                menu,
-                MF_STRING,
-                usize::from(*id),
-                qicut_wide(label).as_ptr(),
-            );
+            AppendMenuW(menu, MF_STRING, usize::from(id), qicut_wide(label).as_ptr());
         }
     }
     let mut point = POINT::default();
@@ -7691,6 +7700,16 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
             unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::OpenProject) }
                 .map(qicut_editor::qicut_open_project)
                 .unwrap_or(Ok(()))
+        }
+        QICUT_BUTTON_CLOSE_PROJECT => {
+            if qicut_editor::qicut_lock_state().is_some_and(|state| state.busy) {
+                Err("Wait for the current project operation to finish before closing it".to_owned())
+            } else {
+                qicut_timeline_navigation::qicut_cancel_shuttle();
+                qicut_editor::qicut_cancel_font_preview(hwnd);
+                qicut_editor::qicut_stop_library_preview();
+                qicut_editor::qicut_close_project()
+            }
         }
         QICUT_BUTTON_PROJECT_PACKAGE => qicut_show_project_package_menu(hwnd),
         QICUT_BUTTON_IMPORT_OPENFILM => {
@@ -10116,6 +10135,9 @@ fn qicut_share_project(hwnd: HWND) -> Result<(), String> {
 }
 
 fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
+    if !qicut_editor::qicut_lock_state().is_some_and(|state| state.project.is_some()) {
+        return qicut_show_project_package_import_menu(hwnd);
+    }
     let (plugins, plugin_listing_error) = match qicut_editor::qicut_project_plugin_menu_items() {
         Ok(plugins) => (plugins, None),
         Err(error) => {
@@ -10505,6 +10527,47 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
         }
         _ => Ok(()),
     }
+}
+
+fn qicut_show_project_package_import_menu(hwnd: HWND) -> Result<(), String> {
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        return Err("Windows could not create the QiCut package import menu".to_owned());
+    }
+    let label = qicut_wide("Import package and open project…");
+    if unsafe {
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            QICUT_MENU_PROJECT_PACKAGE_IMPORT as usize,
+            label.as_ptr(),
+        )
+    } == 0
+    {
+        unsafe { DestroyMenu(menu) };
+        return Err("Windows could not populate the QiCut package import menu".to_owned());
+    }
+    let mut point = POINT::default();
+    if unsafe { GetCursorPos(&mut point) } == 0 {
+        unsafe { DestroyMenu(menu) };
+        return Err("Windows could not read the QiCut package menu position".to_owned());
+    }
+    let choice = unsafe {
+        TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            null(),
+        )
+    };
+    unsafe { DestroyMenu(menu) };
+    if choice == QICUT_MENU_PROJECT_PACKAGE_IMPORT as i32 {
+        unsafe { qicut_handle_command(hwnd, choice as u16) };
+    }
+    Ok(())
 }
 
 fn qicut_show_sound_library_menu(hwnd: HWND) -> Result<(), String> {

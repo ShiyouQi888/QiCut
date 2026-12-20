@@ -2343,6 +2343,37 @@ pub(super) fn qicut_initial_state() -> QiCutDesktopState {
     }
 }
 
+pub(super) fn qicut_close_project() -> Result<(), String> {
+    {
+        let Some(state) = qicut_lock_state() else {
+            return Err("QiCut editor state is unavailable".to_owned());
+        };
+        if state.busy {
+            return Err(
+                "Wait for the current project operation to finish before closing it".to_owned(),
+            );
+        }
+        if state.project.is_none() {
+            return Ok(());
+        }
+    }
+    let next_state = qicut_initial_state();
+    let Some(mut state) = qicut_lock_state() else {
+        return Err("QiCut editor state is unavailable".to_owned());
+    };
+    if state.busy {
+        return Err(
+            "Wait for the current project operation to finish before closing it".to_owned(),
+        );
+    }
+    if state.project.is_none() {
+        return Ok(());
+    }
+    qicut_stop_playback_locked(&mut state);
+    *state = next_state;
+    Ok(())
+}
+
 pub(super) fn qicut_lock_state() -> Option<MutexGuard<'static, QiCutDesktopState>> {
     QICUT_STATE.get()?.lock().ok()
 }
