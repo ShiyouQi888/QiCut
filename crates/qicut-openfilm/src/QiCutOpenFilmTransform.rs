@@ -311,7 +311,14 @@ fn qicut_transform_translate_length(
     reference_extent: u32,
 ) -> Result<f64, String> {
     let value = value.trim();
-    let length = if let Some(percent) = value.strip_suffix('%') {
+    let length = if value.to_ascii_lowercase().starts_with("calc(") {
+        super::qicut_openfilm_page_box::qicut_page_css_length(
+            value,
+            reference_extent,
+            stage_dimensions,
+            16.0,
+        )?
+    } else if let Some(percent) = value.strip_suffix('%') {
         let fraction = percent
             .trim()
             .parse::<f64>()

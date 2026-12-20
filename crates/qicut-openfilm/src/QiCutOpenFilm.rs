@@ -15438,7 +15438,7 @@ fn qicut_parse_css_transform_origin(
         Length(String),
     }
 
-    let mut tokens = value.split_ascii_whitespace().collect::<Vec<_>>();
+    let mut tokens = qicut_css_whitespace_tokens(value);
     if tokens.len() == 3 {
         let depth = qicut_parse_css_stage_length(tokens[2], viewport_dimensions)?;
         if depth != 0.0 {
@@ -15507,12 +15507,20 @@ fn qicut_parse_css_transform_origin(
             } else {
                 return Err("transform-origin contains more than two positions".to_owned());
             };
-            let axis_size = if axis == 0 {
-                f64::from(box_dimensions.0)
+            let axis_size_px = if axis == 0 {
+                box_dimensions.0
             } else {
-                f64::from(box_dimensions.1)
+                box_dimensions.1
             };
-            let length = if let Some(percent) = token.strip_suffix('%') {
+            let axis_size = f64::from(axis_size_px);
+            let length = if token.to_ascii_lowercase().starts_with("calc(") {
+                qicut_openfilm_page_box::qicut_page_css_length(
+                    &token,
+                    axis_size_px,
+                    viewport_dimensions,
+                    16.0,
+                )?
+            } else if let Some(percent) = token.strip_suffix('%') {
                 percent
                     .trim()
                     .parse::<f64>()
@@ -15679,14 +15687,21 @@ fn qicut_parse_css_individual_translate(
     if value.trim().eq_ignore_ascii_case("none") {
         return Ok((0.0, 0.0));
     }
-    let parts = value.split_ascii_whitespace().collect::<Vec<_>>();
+    let parts = qicut_css_whitespace_tokens(value);
     if !(1..=3).contains(&parts.len()) {
         return Err(
             "translate accepts one or two 2D lengths and an optional zero depth".to_owned(),
         );
     }
     let parse_length = |part: &str, reference_extent: u32| {
-        if let Some(percent) = part.trim().strip_suffix('%') {
+        if part.trim().to_ascii_lowercase().starts_with("calc(") {
+            qicut_openfilm_page_box::qicut_page_css_length(
+                part,
+                reference_extent,
+                stage_dimensions,
+                16.0,
+            )
+        } else if let Some(percent) = part.trim().strip_suffix('%') {
             let fraction = percent
                 .trim()
                 .parse::<f64>()
