@@ -40,6 +40,8 @@ mod qicut_library_preview;
 mod qicut_media_location_manager;
 #[path = "QiCutOpenFilmGenerationDialog.rs"]
 mod qicut_openfilm_generation_dialog;
+#[path = "QiCutOpenFilmProjectImport.rs"]
+mod qicut_openfilm_project_import;
 #[path = "QiCutPaint.rs"]
 mod qicut_paint;
 #[path = "QiCutSavedMediaNameDialog.rs"]
@@ -193,6 +195,7 @@ static QICUT_PREVIEW_FULLSCREEN_RESTORE_MAXIMIZED: AtomicBool = AtomicBool::new(
 pub(super) const QICUT_WM_REFRESH: u32 = 0x8000 + 41;
 pub(super) const QICUT_WM_CAPTION_BATCH_SELECTION: u32 = 0x8000 + 48;
 const QICUT_WM_CANVAS_GENERATION_FINISHED: u32 = 0x8000 + 42;
+pub(super) const QICUT_WM_OPENFILM_IMPORT_FINISHED: u32 = 0x8000 + 49;
 const QICUT_BUTTON_NEW: u16 = 4101;
 const QICUT_BUTTON_OPEN: u16 = 4102;
 const QICUT_BUTTON_IMPORT: u16 = 4103;
@@ -222,6 +225,7 @@ const QICUT_BUTTON_TRANSITIONS: u16 = 4123;
 const QICUT_BUTTON_LINKS: u16 = 4124;
 const QICUT_BUTTON_AI_WORKSPACE: u16 = 4125;
 const QICUT_BUTTON_PROJECT_PACKAGE: u16 = 4126;
+const QICUT_BUTTON_IMPORT_OPENFILM: u16 = 4902;
 const QICUT_BUTTON_MORE_COMMANDS: u16 = 4129;
 const QICUT_MENU_BUTTON_BASE: u16 = 4130;
 const QICUT_BUTTON_SHARE: u16 = 4137;
@@ -3020,6 +3024,22 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_layout_canvas_controls(hwnd);
                 qicut_layout_review_controls(hwnd);
                 qicut_sync_review_controls(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+                0
+            }
+            QICUT_WM_OPENFILM_IMPORT_FINISHED => {
+                qicut_editor::qicut_take_openfilm_import_result(hwnd);
+                qicut_layout_toolbar(hwnd);
+                qicut_layout_media_controls(hwnd);
+                qicut_sync_media_name_control(hwnd);
+                qicut_layout_sequence_controls(hwnd);
+                qicut_layout_preview_controls(hwnd);
+                qicut_layout_sequence_settings_controls(hwnd);
+                qicut_layout_track_state_controls(hwnd);
+                qicut_layout_caption_controls(hwnd);
+                qicut_layout_review_controls(hwnd);
+                qicut_layout_canvas_controls(hwnd);
+                qicut_layout_keyframe_controls(hwnd);
                 InvalidateRect(hwnd, null(), 0);
                 0
             }
@@ -6916,6 +6936,7 @@ fn qicut_show_toolbar_commands(hwnd: HWND) -> Result<(), String> {
     let commands = [
         (QICUT_BUTTON_NEW, "New project"),
         (QICUT_BUTTON_OPEN, "Open project"),
+        (QICUT_BUTTON_IMPORT_OPENFILM, "Import OpenFilm project"),
         (QICUT_BUTTON_PROJECT_PACKAGE, "Package"),
         (QICUT_BUTTON_IMPORT, "Import media"),
         (QICUT_BUTTON_LIBRARY, "Library"),
@@ -6983,6 +7004,7 @@ fn qicut_show_workspace_menu(hwnd: HWND, index: usize) -> Result<(), String> {
         0 => &[
             (QICUT_BUTTON_NEW, "New project"),
             (QICUT_BUTTON_OPEN, "Open project"),
+            (QICUT_BUTTON_IMPORT_OPENFILM, "Import OpenFilm project…"),
             (QICUT_BUTTON_IMPORT, "Import media"),
             (QICUT_BUTTON_OPENFILM_GENERATION, "Generate with OpenFilm…"),
             (QICUT_BUTTON_PROJECT_PACKAGE, "Project package"),
@@ -7537,6 +7559,17 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
                 .unwrap_or(Ok(()))
         }
         QICUT_BUTTON_PROJECT_PACKAGE => qicut_show_project_package_menu(hwnd),
+        QICUT_BUTTON_IMPORT_OPENFILM => {
+            unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::ImportOpenFilm) }
+                .map(|path| {
+                    if unsafe { qicut_confirm_openfilm_project_import(hwnd, &path) } {
+                        qicut_openfilm_project_import::qicut_spawn(hwnd, path)
+                    } else {
+                        Ok(())
+                    }
+                })
+                .unwrap_or(Ok(()))
+        }
         QICUT_BUTTON_IMPORT => unsafe { qicut_choose_media_files(hwnd) }
             .map(|paths| qicut_editor::qicut_spawn_import_files(hwnd, paths))
             .unwrap_or(Ok(())),
@@ -7951,6 +7984,7 @@ enum QiCutFileDialogPurpose {
     SaveProjectPackage,
     OpenProjectPackage,
     ImportMedia,
+    ImportOpenFilm,
     RelinkMedia,
     ImportProjectFont,
     ImportCanvasTemplate,
@@ -7959,6 +7993,40 @@ enum QiCutFileDialogPurpose {
     ExportCubeLut,
     ExportEdl,
     ExportEdlBundle,
+}
+
+unsafe fn qicut_confirm_openfilm_project_import(hwnd: HWND, film_path: &Path) -> bool {
+    let Some(project_root) = film_path.parent() else {
+        return true;
+    };
+    let manifest_path = project_root.join("QiCut.project.json");
+    match std::fs::symlink_metadata(&manifest_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+            let prompt = qicut_wide(
+                "A QiCut project already exists beside this film.html. Importing will replace its media, sequences, compositions, font registrations, and LUT registrations in one undoable edit. Continue?",
+            );
+            let title = qicut_wide("QiCut — Import OpenFilm Project");
+            unsafe {
+                MessageBoxW(
+                    hwnd,
+                    prompt.as_ptr(),
+                    title.as_ptr(),
+                    MB_YESNO | MB_ICONWARNING,
+                ) == IDYES
+            }
+        }
+        Ok(_) | Err(_) => {
+            let prompt = qicut_wide(
+                "The destination QiCut.project.json is not a regular project file. Choose another OpenFilm project folder.",
+            );
+            let title = qicut_wide("QiCut — OpenFilm Import Unavailable");
+            unsafe {
+                MessageBoxW(hwnd, prompt.as_ptr(), title.as_ptr(), MB_ICONWARNING);
+            }
+            false
+        }
+    }
 }
 
 unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Option<PathBuf> {
@@ -7998,6 +8066,10 @@ unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Opti
         QiCutFileDialogPurpose::ImportMedia | QiCutFileDialogPurpose::RelinkMedia => (
             "Media and SRT/WebVTT files\0*.mp4;*.mov;*.mkv;*.webm;*.wav;*.mp3;*.m4a;*.aac;*.ogg;*.flac;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.avif;*.svg;*.vtt;*.srt\0All files\0*.*\0",
             "",
+        ),
+        QiCutFileDialogPurpose::ImportOpenFilm => (
+            "OpenFilm project entry (film.html)\0film.html\0HTML files\0*.html;*.htm\0All files\0*.*\0",
+            "html",
         ),
         QiCutFileDialogPurpose::ImportProjectFont => (
             "QiCut project font (.ttf, .otf)\0*.ttf;*.otf\0All files\0*.*\0",

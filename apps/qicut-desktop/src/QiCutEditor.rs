@@ -158,6 +158,8 @@ pub(super) use qicut_motion_graph::{
 };
 
 pub(super) static QICUT_STATE: OnceLock<Mutex<QiCutDesktopState>> = OnceLock::new();
+static QICUT_OPENFILM_IMPORT_RESULT: OnceLock<Mutex<Option<Result<QiCutDesktopState, String>>>> =
+    OnceLock::new();
 pub(super) static QICUT_INSPECTOR_CONTENT_SCROLL: AtomicI32 = AtomicI32::new(0);
 static QICUT_DESKTOP_IPC: OnceLock<QiCutDesktopIpcEndpoint> = OnceLock::new();
 static QICUT_WAVEFORM_QUEUE: OnceLock<Mutex<QiCutWaveformQueue>> = OnceLock::new();
@@ -5052,7 +5054,7 @@ fn qicut_failed_async_open_preserves_selection_and_releases_busy_state() {
     assert_eq!(state.selected_sequence_id.as_deref(), Some("existing"));
 }
 
-fn qicut_install_project(next_state: QiCutDesktopState) -> Result<(), String> {
+pub(super) fn qicut_install_project(next_state: QiCutDesktopState) -> Result<(), String> {
     let recent_error = next_state
         .manifest_path
         .as_deref()
@@ -5081,7 +5083,51 @@ fn qicut_install_project(next_state: QiCutDesktopState) -> Result<(), String> {
     Ok(())
 }
 
-fn qicut_open_project_state(path: PathBuf) -> Result<QiCutDesktopState, String> {
+pub(super) fn qicut_post_openfilm_import_result(
+    hwnd: HWND,
+    result: Result<QiCutDesktopState, String>,
+) -> Result<(), String> {
+    let slot = QICUT_OPENFILM_IMPORT_RESULT.get_or_init(|| Mutex::new(None));
+    {
+        let mut pending = slot
+            .lock()
+            .map_err(|_| "QiCut OpenFilm import result queue is unavailable".to_owned())?;
+        if pending.is_some() {
+            return Err("A previous OpenFilm import result has not been handled".to_owned());
+        }
+        *pending = Some(result);
+    }
+    if unsafe {
+        PostMessageW(
+            hwnd,
+            crate::qicut_window::QICUT_WM_OPENFILM_IMPORT_FINISHED,
+            0,
+            0,
+        )
+    } == 0
+    {
+        if let Ok(mut pending) = slot.lock() {
+            pending.take();
+        }
+        return Err("Could not notify the QiCut window that OpenFilm import finished".to_owned());
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_take_openfilm_import_result(hwnd: HWND) -> Option<Result<(), String>> {
+    let slot = QICUT_OPENFILM_IMPORT_RESULT.get()?;
+    let result = match slot.lock() {
+        Ok(mut pending) => pending.take()?,
+        Err(_) => Err("QiCut OpenFilm import result queue is unavailable".to_owned()),
+    };
+    let result = result.and_then(qicut_install_project);
+    if let Err(error) = &result {
+        qicut_finish_operation_error(hwnd, error.clone());
+    }
+    Some(result)
+}
+
+pub(super) fn qicut_open_project_state(path: PathBuf) -> Result<QiCutDesktopState, String> {
     let store = QiCutProjectStore::open(&path).map_err(|error| error.to_string())?;
     let project = store.snapshot().map_err(|error| error.to_string())?;
     let manifest_path = store.manifest_path().to_path_buf();
@@ -33813,7 +33859,7 @@ pub(super) fn qicut_remove_selected_asset() -> Result<(), String> {
     Ok(())
 }
 
-fn qicut_mark_busy(status: &str) -> Result<(), String> {
+pub(super) fn qicut_mark_busy(status: &str) -> Result<(), String> {
     let mut state =
         qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
     if state.busy {
@@ -33839,6 +33885,10 @@ struct QiCutUiOperationResult {
 
 fn qicut_finish_operation(hwnd: HWND, result: Result<QiCutUiOperationResult, String>) {
     qicut_finish_operation_for_manifest(hwnd, None, result);
+}
+
+pub(super) fn qicut_finish_operation_error(hwnd: HWND, error: String) {
+    qicut_finish_operation(hwnd, Err(error));
 }
 
 fn qicut_finish_operation_for_manifest(
