@@ -13,6 +13,7 @@ use super::qicut_openfilm_mask_export::{
 };
 
 const QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT: usize = 2_048;
+const QICUT_OPENFILM_CSS_PROPERTY_TRACK_LIMIT: usize = 18;
 
 #[derive(Clone, Debug, Default)]
 pub struct QiCutOpenFilmAnimationCss {
@@ -398,7 +399,12 @@ pub(super) fn qicut_serialize_openfilm_svg_trim_animation(
     }
 }
 
-/// Serialize editable CSS background size and position keyframes.
+/// Return the reserved CSS property used for one animated gradient color stop.
+pub(super) fn qicut_openfilm_gradient_stop_css_property(index: u8) -> Option<String> {
+    (index <= 15).then(|| format!("--qicut-gradient-stop-{index:02}"))
+}
+
+/// Serialize editable CSS background geometry and gradient stop color keyframes.
 pub(super) fn qicut_serialize_openfilm_css_property_animations(
     tracks: &[QiCutAnimationTrack],
     layer_index: usize,
@@ -420,13 +426,15 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations(
                     | QiCutAnimatedProperty::TextGradientSize
                     | QiCutAnimatedProperty::TextColor
                     | QiCutAnimatedProperty::ShapeColor
+                    | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
             )
         })
         .collect::<Vec<_>>();
-    if duration_us == 0 || supported_tracks.len() > 5 {
+    let unsupported_track_count = tracks.len().saturating_sub(supported_tracks.len());
+    if duration_us == 0 || supported_tracks.len() > QICUT_OPENFILM_CSS_PROPERTY_TRACK_LIMIT {
         return QiCutOpenFilmAnimationCss {
             diagnostics: vec![format!(
-                "CSS layer {layer_index} has an invalid duration or too many supported animation tracks."
+                "CSS layer {layer_index} has an invalid duration or more than {QICUT_OPENFILM_CSS_PROPERTY_TRACK_LIMIT} supported animation tracks."
             )],
             ..QiCutOpenFilmAnimationCss::default()
         };
@@ -434,17 +442,10 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations(
 
     let mut keyframes = Vec::with_capacity(supported_tracks.len());
     let mut animations = Vec::with_capacity(supported_tracks.len());
-    let mut diagnostics = tracks
-        .iter()
-        .any(|track| {
-            matches!(
-                track.property,
-                QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
-            )
-        })
+    let mut diagnostics = (unsupported_track_count > 0)
         .then(|| {
             format!(
-                "CSS layer {layer_index} animated gradient stop-color tracks were not serialized; the static gradient colors remain."
+                "CSS layer {layer_index} has {unsupported_track_count} animated properties outside the editable CSS subset."
             )
         })
         .into_iter()
@@ -493,17 +494,43 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations(
             };
         }
         let property_name = match track.property {
-            QiCutAnimatedProperty::BackgroundGradientPosition => "background_position",
-            QiCutAnimatedProperty::BackgroundGradientSize => "background_size",
-            QiCutAnimatedProperty::BackgroundImagePosition => "background_image_position",
-            QiCutAnimatedProperty::BackgroundImageSize => "background_image_size",
-            QiCutAnimatedProperty::TextGradientPosition => "text_gradient_position",
-            QiCutAnimatedProperty::TextGradientSize => "text_gradient_size",
-            QiCutAnimatedProperty::TextColor => "text_color",
-            QiCutAnimatedProperty::ShapeColor => "shape_color",
+            QiCutAnimatedProperty::BackgroundGradientPosition => "background_position".to_owned(),
+            QiCutAnimatedProperty::BackgroundGradientSize => "background_size".to_owned(),
+            QiCutAnimatedProperty::BackgroundImagePosition => {
+                "background_image_position".to_owned()
+            }
+            QiCutAnimatedProperty::BackgroundImageSize => "background_image_size".to_owned(),
+            QiCutAnimatedProperty::TextGradientPosition => "text_gradient_position".to_owned(),
+            QiCutAnimatedProperty::TextGradientSize => "text_gradient_size".to_owned(),
+            QiCutAnimatedProperty::TextColor => "text_color".to_owned(),
+            QiCutAnimatedProperty::ShapeColor => "shape_color".to_owned(),
+            QiCutAnimatedProperty::BackgroundGradientStopColorAt { index } => {
+                if qicut_openfilm_gradient_stop_css_property(index).is_none() {
+                    return QiCutOpenFilmAnimationCss {
+                        diagnostics: vec![format!(
+                            "CSS layer {layer_index} addresses gradient stop index {index} outside 0..=15."
+                        )],
+                        ..QiCutOpenFilmAnimationCss::default()
+                    };
+                }
+                format!("background_gradient_stop_color_{}", index)
+            }
             _ => unreachable!("CSS track property was validated above"),
         };
         let name = format!("qicut_layer_{layer_index:04}_{property_name}");
+        if let QiCutAnimatedProperty::BackgroundGradientStopColorAt { index } = track.property {
+            let Some(variable) = qicut_openfilm_gradient_stop_css_property(index) else {
+                return QiCutOpenFilmAnimationCss {
+                    diagnostics: vec![format!(
+                        "CSS layer {layer_index} addresses gradient stop index {index} outside 0..=15."
+                    )],
+                    ..QiCutOpenFilmAnimationCss::default()
+                };
+            };
+            keyframes.push(format!(
+                "@property {variable} {{ syntax: '<color>'; inherits: false; initial-value: transparent; }}\n"
+            ));
+        }
         let mut definition = format!("@keyframes {name} {{\n");
         for point in &points {
             let Some(declaration) = qicut_openfilm_animation_declaration(
@@ -1605,13 +1632,21 @@ fn qicut_openfilm_animation_declaration(
             };
             format!("background-color: {value};")
         }
+        QiCutAnimatedProperty::BackgroundGradientStopColorAt { index } => {
+            let QiCutValue::Color { value } = value else {
+                return None;
+            };
+            format!(
+                "{}: {value};",
+                qicut_openfilm_gradient_stop_css_property(index)?
+            )
+        }
         QiCutAnimatedProperty::MaskPosition
         | QiCutAnimatedProperty::MaskSize
         | QiCutAnimatedProperty::MaskRotationDeg
         | QiCutAnimatedProperty::MaskFeatherPercent
         | QiCutAnimatedProperty::MaskRadiusPercent
         | QiCutAnimatedProperty::MaskCornerRadiiPercent
-        | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
         | QiCutAnimatedProperty::Text => return None,
     })
 }

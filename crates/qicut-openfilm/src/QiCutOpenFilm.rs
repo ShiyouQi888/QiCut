@@ -8284,7 +8284,10 @@ fn qicut_parse_css(
             continue;
         }
         if selector_list.starts_with('@') {
-            if qicut_css_keyframes_name(selector_list).is_some() {
+            if qicut_css_keyframes_name(selector_list).is_some()
+                || qicut_css_registered_gradient_stop_property(selector_list, declaration_text)
+                    .is_some()
+            {
                 continue;
             }
             qicut_push_diagnostic(
@@ -8880,7 +8883,8 @@ fn qicut_parse_css_keyframes(
                     && !(allow_text_color && property == "color")
                     && !(allow_background_color && property == "background-color")
                     && !(allow_background_gradient_stops
-                        && matches!(property.as_str(), "background" | "background-image"))
+                        && (matches!(property.as_str(), "background" | "background-image")
+                            || qicut_css_gradient_stop_custom_property_index(property).is_some()))
                     && qicut_openfilm_face_retouch_parameter(property).is_none()
                     && qicut_openfilm_face_retouch_pigment(property).is_none()
             }) {
@@ -9677,6 +9681,31 @@ fn qicut_parse_css_keyframe_values(
                     1,
                     format!(
                         "@keyframes {animation_name} gradient stop colors were not imported: {message}."
+                    ),
+                );
+            }
+        }
+    }
+    if allow_background_gradient_stops {
+        for (property_name, value) in keyframe_declarations {
+            let Some(stop_index) = qicut_css_gradient_stop_custom_property_index(property_name)
+            else {
+                continue;
+            };
+            let property =
+                QiCutAnimatedProperty::background_gradient_stop_color_at(usize::from(stop_index))
+                    .expect("gradient stop custom property indices are bounded to sixteen");
+            if let Some(value) = qicut_page_color_to_native(value) {
+                values.push((property, false, QiCutValue::Color { value }));
+            } else {
+                invalid.push(property);
+                qicut_push_diagnostic(
+                    diagnostics,
+                    "invalid_animated_gradient_stop_color",
+                    1,
+                    format!(
+                        "@keyframes {animation_name} has an unsupported color for gradient stop {}.",
+                        usize::from(stop_index) + 1
                     ),
                 );
             }
@@ -10484,6 +10513,33 @@ fn qicut_css_keyframes_name(header: &str) -> Option<&str> {
     }
     let name = name.trim();
     (!name.is_empty()).then_some(name)
+}
+
+fn qicut_css_gradient_stop_custom_property_index(property: &str) -> Option<u8> {
+    let index = property.strip_prefix("--qicut-gradient-stop-")?;
+    if index.len() != 2 || !index.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let index = index.parse::<u8>().ok()?;
+    (index <= 15).then_some(index)
+}
+
+fn qicut_css_registered_gradient_stop_property(header: &str, body: &str) -> Option<u8> {
+    let property = header.strip_prefix("@property")?;
+    if !property.chars().next().is_some_and(char::is_whitespace) {
+        return None;
+    }
+    let index = qicut_css_gradient_stop_custom_property_index(property.trim())?;
+    let declarations = qicut_parse_css_declarations(body);
+    let syntax = qicut_page_css_value(&declarations, "syntax")?
+        .trim()
+        .trim_matches(['\'', '"']);
+    let inherits = qicut_page_css_value(&declarations, "inherits")?;
+    let initial_value = qicut_page_css_value(&declarations, "initial-value")?;
+    (syntax == "<color>"
+        && inherits.trim().eq_ignore_ascii_case("false")
+        && qicut_page_color_to_native(initial_value).is_some())
+    .then_some(index)
 }
 
 fn qicut_parse_css_keyframe_progress(selector: &str) -> Option<f64> {
@@ -12066,7 +12122,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                     element,
                     diagnostics,
                     &format!(
-                        "animated gradient stops on background layer {} must keep the gradient kind, geometry, stop count, and stop positions unchanged",
+                        "animated gradient stops on background layer {} must keep the gradient layer count, kind, geometry, stop count, and stop positions unchanged",
                         layer_index + 1
                     ),
                 );

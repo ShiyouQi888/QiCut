@@ -1,5 +1,7 @@
 //! Serialization of bounded static QiCut compositions to editable OpenFilm pages.
 
+use std::collections::BTreeSet;
+
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutComposition, QiCutEffect, QiCutFontStyle,
     QiCutLayerContent, QiCutObjectFit, QiCutProject, QiCutShape, QiCutTextAlign,
@@ -8,7 +10,8 @@ use qicut_project::{
 };
 
 use super::qicut_openfilm_animation_export::{
-    qicut_serialize_openfilm_css_property_animations, qicut_serialize_openfilm_svg_trim_animation,
+    qicut_openfilm_gradient_stop_css_property, qicut_serialize_openfilm_css_property_animations,
+    qicut_serialize_openfilm_svg_trim_animation,
 };
 use super::qicut_openfilm_export::{qicut_openfilm_append_custom_mask_css, qicut_openfilm_number};
 use super::qicut_openfilm_svg::{
@@ -70,6 +73,7 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                     track.property,
                     QiCutAnimatedProperty::BackgroundGradientPosition
                         | QiCutAnimatedProperty::BackgroundGradientSize
+                        | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
                 )
             })
         {
@@ -312,7 +316,31 @@ pub(super) fn qicut_openfilm_static_composition_page_estimated_bytes(
                     .ok()?
                     .len();
                 if let Some(fill) = background_gradient {
-                    bytes = bytes.saturating_add(qicut_openfilm_page_gradient_image(fill)?.len());
+                    let animated_stop_indices = layer
+                        .animations
+                        .iter()
+                        .filter_map(|track| match track.property {
+                            QiCutAnimatedProperty::BackgroundGradientStopColorAt { index } => {
+                                Some(index)
+                            }
+                            _ => None,
+                        })
+                        .collect::<BTreeSet<_>>();
+                    bytes = bytes.saturating_add(
+                        qicut_openfilm_page_gradient_image_with_stop_properties(
+                            fill,
+                            &animated_stop_indices,
+                        )?
+                        .len(),
+                    );
+                    for stop_index in &animated_stop_indices {
+                        bytes = bytes
+                            .saturating_add(
+                                qicut_openfilm_gradient_stop_css_property(*stop_index)?.len(),
+                            )
+                            .saturating_add(fill.stops.get(usize::from(*stop_index))?.color.len())
+                            .saturating_add(1);
+                    }
                     let tracks = layer
                         .animations
                         .iter()
@@ -321,6 +349,7 @@ pub(super) fn qicut_openfilm_static_composition_page_estimated_bytes(
                                 track.property,
                                 QiCutAnimatedProperty::BackgroundGradientPosition
                                     | QiCutAnimatedProperty::BackgroundGradientSize
+                                    | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
                             )
                         })
                         .cloned()
@@ -509,10 +538,40 @@ pub(super) fn qicut_openfilm_static_composition_page(
         } = &layer.content
         {
             if let Some(fill) = background_gradient {
+                let gradient_tracks = layer
+                    .animations
+                    .iter()
+                    .filter(|track| {
+                        matches!(
+                            track.property,
+                            QiCutAnimatedProperty::BackgroundGradientPosition
+                                | QiCutAnimatedProperty::BackgroundGradientSize
+                                | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
+                        )
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let animated_stop_indices = gradient_tracks
+                    .iter()
+                    .filter_map(|track| match track.property {
+                        QiCutAnimatedProperty::BackgroundGradientStopColorAt { index } => {
+                            Some(index)
+                        }
+                        _ => None,
+                    })
+                    .collect::<BTreeSet<_>>();
                 styles.push(format!(
                     "background-image:{}",
-                    qicut_openfilm_page_gradient_image(fill)?
+                    qicut_openfilm_page_gradient_image_with_stop_properties(
+                        fill,
+                        &animated_stop_indices
+                    )?
                 ));
+                for stop_index in &animated_stop_indices {
+                    let stop = fill.stops.get(usize::from(*stop_index))?;
+                    let property = qicut_openfilm_gradient_stop_css_property(*stop_index)?;
+                    styles.push(format!("{property}:{}", stop.color));
+                }
                 styles.push(format!(
                     "background-size:{}% {}%",
                     qicut_openfilm_page_number(fill.size_width_percent),
@@ -523,18 +582,6 @@ pub(super) fn qicut_openfilm_static_composition_page(
                     qicut_openfilm_page_number(fill.position_x_percent),
                     qicut_openfilm_page_number(fill.position_y_percent)
                 ));
-                let gradient_tracks = layer
-                    .animations
-                    .iter()
-                    .filter(|track| {
-                        matches!(
-                            track.property,
-                            QiCutAnimatedProperty::BackgroundGradientPosition
-                                | QiCutAnimatedProperty::BackgroundGradientSize
-                        )
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
                 if !gradient_tracks.is_empty() {
                     let animation = qicut_serialize_openfilm_css_property_animations(
                         &gradient_tracks,
@@ -855,7 +902,11 @@ c.globalAlpha=1; c.filter="none"; }} }};</script>
     }
     if !animation_styles.is_empty() {
         page.push_str("<style>\n");
+        let mut registered_properties = BTreeSet::new();
         for style in animation_styles {
+            if style.starts_with("@property ") && !registered_properties.insert(style.clone()) {
+                continue;
+            }
             page.push_str(&style);
         }
         page.push_str("</style>\n");
@@ -927,24 +978,35 @@ fn qicut_openfilm_page_gradient_fill_is_supported(
 fn qicut_openfilm_page_gradient_image(
     gradient: &qicut_project::QiCutTextGradientFill,
 ) -> Option<String> {
+    qicut_openfilm_page_gradient_image_with_stop_properties(gradient, &BTreeSet::new())
+}
+
+fn qicut_openfilm_page_gradient_image_with_stop_properties(
+    gradient: &qicut_project::QiCutTextGradientFill,
+    animated_stop_indices: &BTreeSet<u8>,
+) -> Option<String> {
     if !qicut_openfilm_page_gradient_fill_is_supported(gradient) {
         return None;
     }
     let stops = gradient
         .stops
         .iter()
-        .map(|stop| {
+        .enumerate()
+        .map(|(stop_index, stop)| {
             let (offset, unit) = if gradient.kind == qicut_project::QiCutTextGradientKind::Conic {
                 (stop.offset * 360.0, "deg")
             } else {
                 (stop.offset * 100.0, "%")
             };
-            format!(
-                "{} {}{}",
-                stop.color,
-                qicut_openfilm_page_number(offset),
-                unit
-            )
+            let color = if animated_stop_indices.contains(&(stop_index as u8)) {
+                qicut_openfilm_gradient_stop_css_property(stop_index as u8).map_or_else(
+                    || stop.color.clone(),
+                    |property| format!("var({property}, {})", stop.color),
+                )
+            } else {
+                stop.color.clone()
+            };
+            format!("{} {}{}", color, qicut_openfilm_page_number(offset), unit)
         })
         .collect::<Vec<_>>()
         .join(", ");
