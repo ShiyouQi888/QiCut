@@ -427,6 +427,7 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations(
                     | QiCutAnimatedProperty::TextColor
                     | QiCutAnimatedProperty::ShapeColor
                     | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
+                    | QiCutAnimatedProperty::TextGradientStopColorAt { .. }
             )
         })
         .collect::<Vec<_>>();
@@ -515,6 +516,17 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations(
                 }
                 format!("background_gradient_stop_color_{}", index)
             }
+            QiCutAnimatedProperty::TextGradientStopColorAt { index } => {
+                if qicut_openfilm_gradient_stop_css_property(index).is_none() {
+                    return QiCutOpenFilmAnimationCss {
+                        diagnostics: vec![format!(
+                            "CSS layer {layer_index} addresses text gradient stop index {index} outside 0..=15."
+                        )],
+                        ..QiCutOpenFilmAnimationCss::default()
+                    };
+                }
+                format!("text_gradient_stop_color_{}", index)
+            }
             _ => unreachable!("CSS track property was validated above"),
         };
         let name = format!("qicut_layer_{layer_index:04}_{property_name}");
@@ -523,6 +535,19 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations(
                 return QiCutOpenFilmAnimationCss {
                     diagnostics: vec![format!(
                         "CSS layer {layer_index} addresses gradient stop index {index} outside 0..=15."
+                    )],
+                    ..QiCutOpenFilmAnimationCss::default()
+                };
+            };
+            keyframes.push(format!(
+                "@property {variable} {{ syntax: '<color>'; inherits: false; initial-value: transparent; }}\n"
+            ));
+        }
+        if let QiCutAnimatedProperty::TextGradientStopColorAt { index } = track.property {
+            let Some(variable) = qicut_openfilm_gradient_stop_css_property(index) else {
+                return QiCutOpenFilmAnimationCss {
+                    diagnostics: vec![format!(
+                        "CSS layer {layer_index} addresses text gradient stop index {index} outside 0..=15."
                     )],
                     ..QiCutOpenFilmAnimationCss::default()
                 };
@@ -1297,6 +1322,7 @@ fn qicut_openfilm_animation_property_name(property: QiCutAnimatedProperty) -> Op
         | QiCutAnimatedProperty::MaskRadiusPercent
         | QiCutAnimatedProperty::MaskCornerRadiiPercent
         | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
+        | QiCutAnimatedProperty::TextGradientStopColorAt { .. }
         | QiCutAnimatedProperty::BackgroundGradientPosition
         | QiCutAnimatedProperty::BackgroundGradientSize
         | QiCutAnimatedProperty::BackgroundImagePosition
@@ -1633,6 +1659,15 @@ fn qicut_openfilm_animation_declaration(
             format!("background-color: {value};")
         }
         QiCutAnimatedProperty::BackgroundGradientStopColorAt { index } => {
+            let QiCutValue::Color { value } = value else {
+                return None;
+            };
+            format!(
+                "{}: {value};",
+                qicut_openfilm_gradient_stop_css_property(index)?
+            )
+        }
+        QiCutAnimatedProperty::TextGradientStopColorAt { index } => {
             let QiCutValue::Color { value } = value else {
                 return None;
             };

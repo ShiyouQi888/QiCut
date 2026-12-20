@@ -8010,6 +8010,45 @@ fn qicut_text_gradient_animation_expression(
         .and_then(|animation| qicut_animation_expression(animation, "T", component))
 }
 
+fn qicut_text_gradient_stop_color_animation_channels(
+    animations: &[QiCutAnimationTrack],
+) -> Vec<(u8, [String; 4])> {
+    animations
+        .iter()
+        .filter_map(|animation| {
+            let QiCutAnimatedProperty::TextGradientStopColorAt { index } = animation.property
+            else {
+                return None;
+            };
+            Some((
+                index,
+                [
+                    qicut_animation_expression(
+                        animation,
+                        "T",
+                        QiCutAnimationComponent::ColorPremultipliedRed,
+                    )?,
+                    qicut_animation_expression(
+                        animation,
+                        "T",
+                        QiCutAnimationComponent::ColorPremultipliedGreen,
+                    )?,
+                    qicut_animation_expression(
+                        animation,
+                        "T",
+                        QiCutAnimationComponent::ColorPremultipliedBlue,
+                    )?,
+                    qicut_animation_expression(
+                        animation,
+                        "T",
+                        QiCutAnimationComponent::ColorAlpha,
+                    )?,
+                ],
+            ))
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn qicut_text_layer_filter(
     layer: &QiCutLayer,
@@ -8083,6 +8122,8 @@ fn qicut_text_layer_filter(
         QiCutAnimatedProperty::TextGradientSize,
         QiCutAnimationComponent::Y,
     );
+    let gradient_stop_color_channels =
+        qicut_text_gradient_stop_color_animation_channels(&layer.animations);
     let font_selector = qicut_text_font_selector(font_family, *font_weight, *font_style);
     let font_options =
         qicut_text_draw_font_options(&font_selector, font_file, workspace, text_files)?;
@@ -8103,6 +8144,7 @@ fn qicut_text_layer_filter(
             text_outline_color: text_outline_color.as_deref().unwrap_or(color),
             text_shadows,
             text_gradient_fill: text_gradient_fill.as_deref(),
+            gradient_stop_color_channels: &gradient_stop_color_channels,
             gradient_position_x_percent: gradient_position_x.as_deref(),
             gradient_position_y_percent: gradient_position_y.as_deref(),
             gradient_size_width_percent: gradient_size_width.as_deref(),
@@ -8342,6 +8384,7 @@ fn qicut_text_layer_filter(
                     &mut filter,
                     QiCutTextGradientFilter {
                         fill: gradient_fill,
+                        animated_stop_color_channels: &gradient_stop_color_channels,
                         base_label: shadow_base
                             .as_deref()
                             .expect("gradient text uses an explicit base label"),
@@ -8566,6 +8609,7 @@ struct QiCutTextAnimationRenderContext<'a> {
     text_outline_color: &'a str,
     text_shadows: &'a [QiCutTextShadow],
     text_gradient_fill: Option<&'a QiCutTextGradientFill>,
+    gradient_stop_color_channels: &'a [(u8, [String; 4])],
     gradient_position_x_percent: Option<&'a str>,
     gradient_position_y_percent: Option<&'a str>,
     gradient_size_width_percent: Option<&'a str>,
@@ -8637,6 +8681,7 @@ fn qicut_text_split_animation_filter(
                 text_outline_color: context.text_outline_color,
                 text_shadows: context.text_shadows,
                 text_gradient_fill: context.text_gradient_fill,
+                gradient_stop_color_channels: context.gradient_stop_color_channels,
                 gradient_position_x_percent: context.gradient_position_x_percent,
                 gradient_position_y_percent: context.gradient_position_y_percent,
                 gradient_size_width_percent: context.gradient_size_width_percent,
@@ -8701,6 +8746,7 @@ fn qicut_text_split_animation_segment_filter(
         text_outline_color,
         text_shadows,
         text_gradient_fill,
+        gradient_stop_color_channels,
         gradient_position_x_percent,
         gradient_position_y_percent,
         gradient_size_width_percent,
@@ -8888,6 +8934,7 @@ fn qicut_text_split_animation_segment_filter(
                         &mut graph,
                         QiCutTextGradientFilter {
                             fill: gradient_fill,
+                            animated_stop_color_channels: gradient_stop_color_channels,
                             base_label: &shadow_base,
                             output_label: &label,
                             stem: &format!("qicut_text_gradient_{graph_key}_{part_number}"),
@@ -8927,6 +8974,7 @@ fn qicut_text_split_animation_segment_filter(
                     &mut graph,
                     QiCutTextGradientFilter {
                         fill: gradient_fill,
+                        animated_stop_color_channels: gradient_stop_color_channels,
                         base_label: &previous,
                         output_label: &label,
                         stem: &format!("qicut_text_gradient_{graph_key}_{part_number}"),
@@ -9028,6 +9076,7 @@ fn qicut_text_split_animation_segment_filter(
                 &mut graph,
                 QiCutTextGradientFilter {
                     fill: gradient_fill,
+                    animated_stop_color_channels: gradient_stop_color_channels,
                     base_label: &local_active_label,
                     output_label: &local_text_label,
                     stem: &format!("qicut_text_gradient_{graph_key}_{part_number}"),

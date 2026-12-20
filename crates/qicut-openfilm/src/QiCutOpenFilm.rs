@@ -4868,6 +4868,28 @@ fn qicut_page_text_gradient_is_supported(declarations: &[(String, String)]) -> b
     qicut_page_text_gradient_is_supported_with_geometry(declarations, None)
 }
 
+fn qicut_page_text_gradient_fill(
+    declarations: &[(String, String)],
+) -> Option<QiCutTextGradientFill> {
+    if !qicut_page_text_gradient_is_supported(declarations) {
+        return None;
+    }
+    ["background-image", "background"]
+        .into_iter()
+        .filter_map(|property| {
+            qicut_page_css_value(declarations, property).map(|value| (property, value))
+        })
+        .find_map(|(property, value)| {
+            qicut_page_parse_background_gradient_with_geometry(
+                value,
+                declarations,
+                property == "background",
+                None,
+            )
+            .ok()
+        })
+}
+
 fn qicut_page_text_gradient_is_supported_with_geometry(
     declarations: &[(String, String)],
     geometry: Option<QiCutOpenFilmGradientParseGeometry>,
@@ -4886,7 +4908,9 @@ fn qicut_page_text_gradient_is_supported_with_geometry(
             })
             .find(|(_, value)| {
                 let value = value.to_ascii_lowercase();
-                value.contains("linear-gradient(") || value.contains("radial-gradient(")
+                value.contains("linear-gradient(")
+                    || value.contains("radial-gradient(")
+                    || value.contains("conic-gradient(")
             })
             .and_then(|(property, value)| {
                 qicut_page_parse_background_gradient_with_geometry(
@@ -12055,76 +12079,112 @@ fn qicut_parse_css_visual_animation_from_declarations(
             continue;
         }
         if let QiCutAnimatedProperty::BackgroundGradientStopColorAt { index } = css_track.property {
-            let Some(layer_index) = context.background_layer_index else {
-                if qicut_page_text_gradient_is_supported(declarations) {
+            if let Some(layer_index) = context.background_layer_index {
+                let Some(base_fill) =
+                    qicut_page_background_gradient_fill_for_layer(declarations, layer_index)
+                else {
                     qicut_css_animation_warning(
                         element,
                         diagnostics,
-                        "animated gradient stop colors on background-clip:text are not yet mapped to native text-gradient color tracks",
+                        &format!(
+                            "animated gradient stop colors require a supported gradient at background layer {}",
+                            layer_index + 1
+                        ),
+                    );
+                    continue;
+                };
+                if base_fill.stops.get(usize::from(index)).is_none() {
+                    qicut_css_animation_warning(
+                        element,
+                        diagnostics,
+                        &format!(
+                            "animated gradient stop {} does not exist on background layer {}",
+                            index + 1,
+                            layer_index + 1
+                        ),
                     );
                     continue;
                 }
-                if qicut_page_background_gradient_fill(declarations).is_some() {
+                let base_signature = qicut_page_gradient_stop_structure(&base_fill);
+                let base_gradient_layer_count = qicut_page_background_paints(declarations, false)
+                    .0
+                    .iter()
+                    .filter(|paint| {
+                        matches!(paint, QiCutOpenFilmPageBackgroundPaint::Gradient { .. })
+                    })
+                    .count();
+                let incompatible = css_track.frames.iter().any(|frame| {
+                    frame
+                        .background_gradient_signatures
+                        .as_deref()
+                        .filter(|signatures| !signatures.is_empty())
+                        .is_some_and(|signatures| {
+                            signatures.len() != base_gradient_layer_count
+                                || signatures
+                                    .get(layer_index)
+                                    .is_none_or(|signature| signature != &base_signature)
+                        })
+                });
+                if incompatible {
+                    qicut_css_animation_warning(
+                        element,
+                        diagnostics,
+                        &format!(
+                            "animated gradient stops on background layer {} must keep the gradient layer count, kind, geometry, stop count, and stop positions unchanged",
+                            layer_index + 1
+                        ),
+                    );
                     continue;
                 }
-                qicut_css_animation_warning(
-                    element,
-                    diagnostics,
-                    "animated gradient stop colors require a native gradient background layer",
-                );
+            } else if let Some(base_fill) = qicut_page_text_gradient_fill(declarations) {
+                if base_fill.stops.get(usize::from(index)).is_none() {
+                    qicut_css_animation_warning(
+                        element,
+                        diagnostics,
+                        &format!(
+                            "animated text-gradient stop {} does not exist on the static gradient",
+                            index + 1
+                        ),
+                    );
+                    continue;
+                }
+                let base_signature = qicut_page_gradient_stop_structure(&base_fill);
+                let incompatible = css_track.frames.iter().any(|frame| {
+                    frame
+                        .background_gradient_signatures
+                        .as_deref()
+                        .is_some_and(|signatures| {
+                            signatures.len() != 1 || signatures.first() != Some(&base_signature)
+                        })
+                });
+                if incompatible {
+                    qicut_css_animation_warning(
+                        element,
+                        diagnostics,
+                        "animated text-gradient stops must keep the gradient kind, geometry, stop count, and stop positions unchanged",
+                    );
+                    continue;
+                }
+                css_track.property = QiCutAnimatedProperty::TextGradientStopColorAt { index };
+                // Text gradient layers are represented by one native text fill, not by a
+                // background-image layer list. Keep the first CSS gradient's color value.
+                for frame in &mut css_track.frames {
+                    if let Some(value) = frame
+                        .background_layer_values
+                        .as_deref()
+                        .and_then(|values| values.first())
+                    {
+                        frame.value = value.clone();
+                    }
+                    frame.background_layer_values = None;
+                }
+            } else if qicut_page_background_gradient_fill(declarations).is_some() {
                 continue;
-            };
-            let Some(base_fill) =
-                qicut_page_background_gradient_fill_for_layer(declarations, layer_index)
-            else {
+            } else {
                 qicut_css_animation_warning(
                     element,
                     diagnostics,
-                    &format!(
-                        "animated gradient stop colors require a supported gradient at background layer {}",
-                        layer_index + 1
-                    ),
-                );
-                continue;
-            };
-            if base_fill.stops.get(usize::from(index)).is_none() {
-                qicut_css_animation_warning(
-                    element,
-                    diagnostics,
-                    &format!(
-                        "animated gradient stop {} does not exist on background layer {}",
-                        index + 1,
-                        layer_index + 1
-                    ),
-                );
-                continue;
-            }
-            let base_signature = qicut_page_gradient_stop_structure(&base_fill);
-            let base_gradient_layer_count = qicut_page_background_paints(declarations, false)
-                .0
-                .iter()
-                .filter(|paint| matches!(paint, QiCutOpenFilmPageBackgroundPaint::Gradient { .. }))
-                .count();
-            let incompatible = css_track.frames.iter().any(|frame| {
-                frame
-                    .background_gradient_signatures
-                    .as_deref()
-                    .filter(|signatures| !signatures.is_empty())
-                    .is_some_and(|signatures| {
-                        signatures.len() != base_gradient_layer_count
-                            || signatures
-                                .get(layer_index)
-                                .is_none_or(|signature| signature != &base_signature)
-                    })
-            });
-            if incompatible {
-                qicut_css_animation_warning(
-                    element,
-                    diagnostics,
-                    &format!(
-                        "animated gradient stops on background layer {} must keep the gradient layer count, kind, geometry, stop count, and stop positions unchanged",
-                        layer_index + 1
-                    ),
+                    "animated gradient stop colors require a supported text or box gradient",
                 );
                 continue;
             }
@@ -13896,6 +13956,12 @@ fn qicut_css_visual_animation_baseline(
                     qicut_page_background_gradient_fill_for_layer(declarations, layer_index)
                 })
                 .or_else(|| qicut_page_background_gradient_fill(declarations))
+                .and_then(|gradient| gradient.stops.get(usize::from(index)).cloned())
+                .map_or_else(|| "#00000000".to_owned(), |stop| stop.color);
+            QiCutValue::Color { value: color }
+        }
+        QiCutAnimatedProperty::TextGradientStopColorAt { index } => {
+            let color = qicut_page_text_gradient_fill(declarations)
                 .and_then(|gradient| gradient.stops.get(usize::from(index)).cloned())
                 .map_or_else(|| "#00000000".to_owned(), |stop| stop.color);
             QiCutValue::Color { value: color }

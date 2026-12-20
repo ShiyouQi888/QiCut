@@ -6,6 +6,8 @@ use qicut_project::{
 
 pub(super) struct QiCutTextGradientFilter<'a> {
     pub fill: &'a QiCutTextGradientFill,
+    /// Premultiplied RGBA expressions for animated gradient stops, keyed by stop ordinal.
+    pub animated_stop_color_channels: &'a [(u8, [String; 4])],
     pub base_label: &'a str,
     pub output_label: &'a str,
     pub stem: &'a str,
@@ -57,10 +59,30 @@ pub(super) fn qicut_append_text_gradient_fill(
     let gradient = format!("{}_gradient", filter.stem);
     let gradient_fill = format!("{}_gradient_fill", filter.stem);
     let gradient_position = qicut_text_gradient_position(&filter);
-    let red = qicut_text_gradient_channel_expression(&filter.fill.stops, 0, &gradient_position)?;
-    let green = qicut_text_gradient_channel_expression(&filter.fill.stops, 1, &gradient_position)?;
-    let blue = qicut_text_gradient_channel_expression(&filter.fill.stops, 2, &gradient_position)?;
-    let alpha = qicut_text_gradient_channel_expression(&filter.fill.stops, 3, &gradient_position)?;
+    let red = qicut_text_gradient_channel_expression(
+        &filter.fill.stops,
+        filter.animated_stop_color_channels,
+        0,
+        &gradient_position,
+    )?;
+    let green = qicut_text_gradient_channel_expression(
+        &filter.fill.stops,
+        filter.animated_stop_color_channels,
+        1,
+        &gradient_position,
+    )?;
+    let blue = qicut_text_gradient_channel_expression(
+        &filter.fill.stops,
+        filter.animated_stop_color_channels,
+        2,
+        &gradient_position,
+    )?;
+    let alpha = qicut_text_gradient_channel_expression(
+        &filter.fill.stops,
+        filter.animated_stop_color_channels,
+        3,
+        &gradient_position,
+    )?;
     let red = qicut_text_gradient_unpremultiplied_channel(&red, &alpha);
     let green = qicut_text_gradient_unpremultiplied_channel(&green, &alpha);
     let blue = qicut_text_gradient_unpremultiplied_channel(&blue, &alpha);
@@ -227,12 +249,20 @@ fn qicut_text_gradient_origin(
 
 fn qicut_text_gradient_channel_expression(
     stops: &[qicut_project::QiCutTextGradientStop],
+    animated_stop_color_channels: &[(u8, [String; 4])],
     channel: usize,
     position: &str,
 ) -> Result<String, String> {
     let colors = stops
         .iter()
-        .map(|stop| {
+        .enumerate()
+        .map(|(index, stop)| {
+            if let Some((_, channels)) = animated_stop_color_channels
+                .iter()
+                .find(|(stop_index, _)| usize::from(*stop_index) == index)
+            {
+                return Ok((stop.offset, format!("({})*255", channels[channel])));
+            }
             qicut_text_gradient_color(&stop.color)
                 .map(|color| {
                     let value = if channel == 3 {
@@ -240,36 +270,36 @@ fn qicut_text_gradient_channel_expression(
                     } else {
                         color[channel] * color[3] / 255.0
                     };
-                    (stop.offset, value)
+                    (stop.offset, value.to_string())
                 })
                 .ok_or_else(|| format!("unsupported gradient stop color `{}`", stop.color))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let Some((_, last)) = colors.last().copied() else {
+    let Some((_, last)) = colors.last() else {
         return Err("text gradient needs at least two color stops".to_owned());
     };
-    let mut expression = last.to_string();
+    let mut expression = last.clone();
     for pair in colors.windows(2).rev() {
-        let (start_offset, start_color) = pair[0];
-        let (end_offset, end_color) = pair[1];
+        let (start_offset, start_color) = &pair[0];
+        let (end_offset, end_color) = &pair[1];
         let value = if end_offset <= start_offset {
             end_color.to_string()
         } else {
             format!(
                 "({start_color}+({end_color}-{start_color})*({position}-{})/{})",
-                qicut_text_gradient_decimal(start_offset),
-                qicut_text_gradient_decimal(end_offset - start_offset)
+                qicut_text_gradient_decimal(*start_offset),
+                qicut_text_gradient_decimal(*end_offset - *start_offset)
             )
         };
         expression = format!(
             "if(lt({position},{}),{value},{expression})",
-            qicut_text_gradient_decimal(end_offset)
+            qicut_text_gradient_decimal(*end_offset)
         );
     }
-    let (first_offset, first_color) = colors[0];
+    let (first_offset, first_color) = &colors[0];
     expression = format!(
         "if(lt({position},{}),{first_color},{expression})",
-        qicut_text_gradient_decimal(first_offset)
+        qicut_text_gradient_decimal(*first_offset)
     );
     Ok(format!("max(0,min(255,{expression}))"))
 }

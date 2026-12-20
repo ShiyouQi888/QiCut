@@ -3328,6 +3328,7 @@ impl QiCutAnimationTrack {
                     QiCutAnimatedProperty::TextColor
                         | QiCutAnimatedProperty::ShapeColor
                         | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
+                        | QiCutAnimatedProperty::TextGradientStopColorAt { .. }
                 ) =>
             {
                 Some(QiCutValue::Color {
@@ -3436,6 +3437,10 @@ pub enum QiCutAnimatedProperty {
     BackgroundImageSize,
     TextGradientPosition,
     TextGradientSize,
+    /// Color of one CSS text-gradient stop, addressed by its zero-based ordinal.
+    TextGradientStopColorAt {
+        index: u8,
+    },
     TextColor,
     ShapeColor,
     CustomMaskCss,
@@ -3804,6 +3809,14 @@ impl QiCutAnimatedProperty {
     pub const fn background_gradient_stop_color_at(index: usize) -> Option<Self> {
         match index {
             0..=15 => Some(Self::BackgroundGradientStopColorAt { index: index as u8 }),
+            _ => None,
+        }
+    }
+
+    /// Address one of the at most sixteen native text-gradient stops.
+    pub const fn text_gradient_stop_color_at(index: usize) -> Option<Self> {
+        match index {
+            0..=15 => Some(Self::TextGradientStopColorAt { index: index as u8 }),
             _ => None,
         }
     }
@@ -5596,6 +5609,23 @@ impl QiCutProject {
                             "background_gradient_stop_animation_without_stop",
                             &animation_path,
                             "Background gradient stop color keyframes require an imported gradient SVG layer with the addressed stop.",
+                        );
+                    }
+                    if let QiCutAnimatedProperty::TextGradientStopColorAt { index } =
+                        animation.property
+                        && !matches!(
+                            &layer.content,
+                            QiCutLayerContent::Text {
+                                text_gradient_fill: Some(fill),
+                                ..
+                            } if usize::from(index) < fill.stops.len()
+                        )
+                    {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "text_gradient_stop_animation_without_stop",
+                            &animation_path,
+                            "Text gradient stop color keyframes require a native text layer with the addressed gradient stop.",
                         );
                     }
                     if animation.property == QiCutAnimatedProperty::BackgroundImagePosition
