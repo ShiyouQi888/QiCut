@@ -2896,6 +2896,10 @@ pub struct QiCutVolcengineVideoSubmitInput {
     #[serde(default)]
     #[schemars(length(max = 10))]
     pub reference_audio_asset_ids: Vec<String>,
+    /// Ordered Ark Asset API video IDs; use their bare IDs, not `asset://` URIs. These must already be active and visible to the selected Ark project.
+    #[serde(default)]
+    #[schemars(length(max = 10))]
+    pub reference_video_ark_asset_ids: Vec<String>,
     /// Explicitly approves charges for a new task; matching operations can be resumed with false.
     pub cost_approved_by_user: bool,
     #[serde(skip)]
@@ -7168,7 +7172,7 @@ impl QiCutMcpServer {
                 "implemented_image_providers": ["openai_compatible", "openai", "google_gemini", "fal", "openrouter", "volcengine"],
                 "remaining_image_provider_adapters": ["other OpenFilm image provider families"],
                 "image": "canvas.generate_image routes Canvas image briefs through configured OpenAI-compatible, OpenAI GPT Image, Google Gemini, Fal FLUX.2, OpenRouter, or Volcengine Seedream services; provider can be explicit or inferred from GPT Image/Gemini/Fal/OpenRouter/Seedream model IDs, notes extend the prompt, provider-supported image edges become references, and the imported output is linked back to the node. New billable submissions require cost_approved_by_user=true; completed outputs return without approval. Fal queue work resumes by reusing operation_id without resubmission; Fal unsupported reference/quality hints, Seedream quality hints, and OpenRouter model-specific size/transparency adjustments are reported in provider_notes",
-                "video": "canvas.generate_video runs a Canvas video brief through direct Google Gemini Omni, a supported OpenRouter model, Fal Seedance/Kling, or Volcengine Seedance; provider can be explicit or inferred from model ID, incoming image/audio/video edges map to provider-supported frame/reference modes, and the imported output is linked back to the node. Volcengine Seedance accepts text and registered image modes plus bounded registered WAV/MP3 audio references; Seedance 2.0 requires an image alongside audio, while Seedance 2.5 accepts audio-only references. Registered Volcengine video references need a public relay or Ark asset ID. A new billable submission requires cost_approved_by_user=true after explicit user consent; existing OpenRouter/Fal/Volcengine job recovery never resubmits. Fal Seedance `voice_reference` mode can combine one registered audio asset with image references and/or one bounded registered video reference. `video_to_video` accepts a registered source video and model-bounded reference images for Kling O3 Edit/Reference, Luma Ray 3.2 Modify, or MiniMax H3 Max Recast; OmniHuman/Kling Avatar `talking_picture` requires one registered image plus audio, and Sync-3 `lip_sync` requires one registered video plus audio. Speech-driven output duration follows the registered audio. OpenRouter, Fal, and Volcengine tasks persist their Canvas target and pre-submit reservation; repeating the same operation polls, imports, and resumes without a second billable submission.",
+                "video": "canvas.generate_video runs a Canvas video brief through direct Google Gemini Omni, a supported OpenRouter model, Fal Seedance/Kling, or Volcengine Seedance; provider can be explicit or inferred from model ID, incoming image/audio/video edges map to provider-supported frame/reference modes, and the imported output is linked back to the node. Volcengine Seedance accepts text and registered image modes plus bounded registered WAV/MP3 audio references and existing active Ark video Asset IDs; Seedance 2.0 requires an image or video alongside audio, while Seedance 2.5 accepts audio-only references. QiCut does not upload local project videos into Ark Asset storage. A new billable submission requires cost_approved_by_user=true after explicit user consent; existing OpenRouter/Fal/Volcengine job recovery never resubmits. Fal Seedance `voice_reference` mode can combine one registered audio asset with image references and/or one bounded registered video reference. `video_to_video` accepts a registered source video and model-bounded reference images for Kling O3 Edit/Reference, Luma Ray 3.2 Modify, or MiniMax H3 Max Recast; OmniHuman/Kling Avatar `talking_picture` requires one registered image plus audio, and Sync-3 `lip_sync` requires one registered video plus audio. Speech-driven output duration follows the registered audio. OpenRouter, Fal, and Volcengine tasks persist their Canvas target and pre-submit reservation; repeating the same operation polls, imports, and resumes without a second billable submission.",
                 "video_cost_approval": {"tool": "canvas.generate_video", "required_input": "cost_approved_by_user", "new_job_requires_user_consent": true, "live_price_estimate": false, "existing_job_recovery_requires_approval": false, "standalone_video_tools": ["media.google_video_generate", "media.openrouter_video_submit", "media.fal_video_submit", "media.volcengine_video_submit"], "standalone_video_new_submission_requires_user_consent": true, "standalone_video_live_price_estimate": false, "standalone_task_recovery_requires_approval": false},
                 "standalone_nonvideo_cost_approval": {"required_input": "cost_approved_by_user", "live_price_estimate": false, "explicit_user_approval_required_for_exact_provider_model_request": true, "false_blocks_new_provider_submissions": true, "completed_asset_retrieval_requires_approval": false, "canvas_tools": ["canvas.generate_image", "canvas.generate_speech", "canvas.generate_audio"], "standalone_tools": ["audio.synthesize", "audio.generate", "image.generate", "media.openai_image_generate", "media.google_image_generate", "media.volcengine_image_generate", "media.openrouter_image_generate", "media.fal_image_submit"], "matching_fal_image_audio_jobs_resume_without_resubmission": true, "matching_standalone_audio_assets_recover_without_resubmission": true},
                 "video_input_modes_by_provider": {
@@ -8526,6 +8530,16 @@ impl QiCutMcpServer {
             "transform_constraints": "Positive determinant, no reflection, translation, or skew; matrix() translation must be zero. CSS transform-origin is not modeled. Missing keyframe endpoints use identity and libass rotation follows the existing ASS cue anchor. CSS transform lists are decomposed into ASS scale and rotation; unsupported functions are ignored by the bounded CSS animation parser.",
             "animation_limits": "At most 8 matching ::cue animations, 64 keyframe stops per animation, animated outline width 0–16 px, 16 transform functions per keyframe, 512 transform characters per keyframe, and 36,000 degrees of rotation.",
             "timing": "Shared WebVTT caption animation renderer; cue-level and timestamped-run ::cue(:past)/::cue(:future) animations support finite/infinite iterations, delay, fill, direction, per-keyframe easing, and bounded ASS sampling."
+        });
+        capabilities["standalone_video_references"] = json!({
+            "volcengine": {
+                "tool": "media.volcengine_video_submit",
+                "input": "reference_video_ark_asset_ids",
+                "id_format": "bare Ark Asset ID; QiCut sends asset://<id>",
+                "model_limits_tool": "media.volcengine_video_models",
+                "asset_precondition": "Ark asset must be active and visible to the configured Ark project; QiCut does not validate Ark asset status",
+                "uploads_local_project_video_assets": false
+            }
         });
         capabilities["caption_visual_styles"] = json!({
             "tool": "caption.set_visual_style",
@@ -11477,6 +11491,9 @@ impl QiCutMcpServer {
                     last_frame_asset_id: provider_plan.last_frame_asset_id.clone(),
                     reference_image_asset_ids: provider_plan.reference_image_asset_ids.clone(),
                     reference_audio_asset_ids: provider_plan.reference_audio_asset_ids.clone(),
+                    reference_video_ark_asset_ids: provider_plan
+                        .reference_video_ark_asset_ids
+                        .clone(),
                     cost_approved_by_user: true,
                     canvas_target: Some(target.clone()),
                     operation_id: operation_id.clone(),
@@ -11800,7 +11817,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "canvas.generate_video",
-        description = "Run a Canvas video-generation brief through Google Gemini Omni, OpenRouter, Fal Seedance/Kling, or Volcengine Seedance. A new provider submission may incur charges: set cost_approved_by_user=true only after the person explicitly approves this exact provider/model/duration request; QiCut cannot query a live price estimate. Existing OpenRouter/Fal/Volcengine jobs can be polled and recovered with cost_approved_by_user=false and are never resubmitted automatically. Incoming registered image/audio/video edges map to provider-supported frames and references; Fal supports Seedance `voice_reference`, Kling O3/Luma/MiniMax `video_to_video`, OmniHuman/Kling Avatar `talking_picture` (one registered image plus audio), and Sync-3 `lip_sync` (one registered video plus audio). The speech and clip-edit modes are inferred from the selected model when `options.mode` is unset; Seedance voice-reference is inferred from a connected audio input. Volcengine supports text, first-frame, first/last-frame, registered image references, and registered WAV/MP3 audio references in bounded inline data URIs. Seedance 2.0 requires an image with audio; Seedance 2.5 supports audio-only references. Registered video references need a public media relay or Ark asset ID, which QiCut does not provide. Note edges extend the prompt. OpenRouter, Fal, and Volcengine task IDs are durably journaled and canvas.generate_video can be called again to poll, import and link the result. Reusing operation_id resumes an imported-but-unlinked result without resubmitting a provider job."
+        description = "Run a Canvas video-generation brief through Google Gemini Omni, OpenRouter, Fal Seedance/Kling, or Volcengine Seedance. A new provider submission may incur charges: set cost_approved_by_user=true only after the person explicitly approves this exact provider/model/duration request; QiCut cannot query a live price estimate. Existing OpenRouter/Fal/Volcengine jobs can be polled and recovered with cost_approved_by_user=false and are never resubmitted automatically. Incoming registered image/audio/video edges map to provider-supported frames and references; Fal supports Seedance `voice_reference`, Kling O3/Luma/MiniMax `video_to_video`, OmniHuman/Kling Avatar `talking_picture` (one registered image plus audio), and Sync-3 `lip_sync` (one registered video plus audio). The speech and clip-edit modes are inferred from the selected model when `options.mode` is unset; Seedance voice-reference is inferred from a connected audio input. Volcengine Canvas supports text, first-frame, first/last-frame, registered image references, and registered WAV/MP3 audio references in bounded inline data URIs. Seedance 2.0 requires an image or video with audio; Seedance 2.5 supports audio-only references. Canvas does not yet pass local or Ark video references to Volcengine; the standalone media.volcengine_video_submit tool accepts existing active Ark Asset IDs. Note edges extend the prompt. OpenRouter, Fal, and Volcengine task IDs are durably journaled and canvas.generate_video can be called again to poll, import and link the result. Reusing operation_id resumes an imported-but-unlinked result without resubmitting a provider job."
     )]
     async fn canvas_generate_video(
         &self,
@@ -21583,7 +21600,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.volcengine_video_models",
-        description = "List QiCut's pinned Volcengine Seedance 2.0 and 2.5 video models, duration, image/audio-reference, aspect-ratio, and resolution limits. Offline only; does not contact Ark or spend credits."
+        description = "List QiCut's pinned Volcengine Seedance 2.0 and 2.5 video models, duration, image/audio/video-reference, aspect-ratio, and resolution limits. Video references use existing Ark Asset IDs; model-specific counts and total durations are included. Offline only; does not contact Ark or spend credits."
     )]
     fn volcengine_video_models(
         &self,
@@ -21600,7 +21617,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.volcengine_video_submit",
-        description = "Submit one billable Volcengine Seedance video task using the exact protected Ark origin. Set cost_approved_by_user=true only after explicit user approval; false returns COST_APPROVAL_REQUIRED before a new reservation. A matching saved operation can be resumed with false. QiCut writes a durable operation reservation before sending, does not automatically retry, and treats a missing acknowledgement as indeterminate. Supports registered image first/last frames, model-limited image references, and registered WAV/MP3 audio references in bounded inline data URIs. Seedance 2.0 requires an image alongside audio; Seedance 2.5 supports audio-only references. Registered video references need a public relay or Ark asset ID and are not supported by this adapter.",
+        description = "Submit one billable Volcengine Seedance video task using the exact protected Ark origin. Set cost_approved_by_user=true only after explicit user approval; false returns COST_APPROVAL_REQUIRED before a new reservation. A matching saved operation can be resumed with false. QiCut writes a durable operation reservation before sending, does not automatically retry, and treats a missing acknowledgement as indeterminate. Supports registered image first/last frames, model-limited image references, and registered WAV/MP3 audio references in bounded inline data URIs. Seedance 2.0 requires an image or video alongside audio; Seedance 2.5 supports audio-only references. Pass existing active Ark video Asset IDs in reference_video_ark_asset_ids as bare IDs; QiCut does not upload project video assets into Ark's asset library.",
         annotations(read_only_hint = false)
     )]
     async fn volcengine_video_submit(
@@ -21632,6 +21649,7 @@ impl QiCutMcpServer {
                 last_frame_asset_id: input.last_frame_asset_id.as_deref(),
                 reference_image_asset_ids: &input.reference_image_asset_ids,
                 reference_audio_asset_ids: &input.reference_audio_asset_ids,
+                reference_video_ark_asset_ids: &input.reference_video_ark_asset_ids,
             },
         ) {
             Ok(plan) => plan,

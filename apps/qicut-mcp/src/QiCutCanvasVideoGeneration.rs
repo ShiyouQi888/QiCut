@@ -907,6 +907,7 @@ pub(super) fn qicut_prepare_canvas_volcengine_video_plan(
             last_frame_asset_id: last_frame_asset_id.as_deref(),
             reference_image_asset_ids: &reference_image_asset_ids,
             reference_audio_asset_ids: &reference_audio_asset_ids,
+            reference_video_ark_asset_ids: &[],
         },
     )
     .map_err(|message| qicut_error("INVALID_VOLCENGINE_VIDEO_REQUEST", message))?;
