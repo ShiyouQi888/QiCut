@@ -44,6 +44,13 @@ pub use qicut_saved_media_library::{
     QiCutSavedMediaLibraryError, QiCutSavedMediaPage,
 };
 
+#[path = "QiCutAudioRecording.rs"]
+mod qicut_audio_recording;
+pub use qicut_audio_recording::{
+    QiCutAudioInputDevice, QiCutAudioRecording, QiCutAudioRecordingError, QiCutRecordedAudio,
+    qicut_audio_input_devices, qicut_audio_recording_start,
+};
+
 const QICUT_FFPROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const QICUT_SPEECH_PREPARATION_TIMEOUT: Duration = Duration::from_secs(600);
 const QICUT_LOCAL_CATALOG_MAX_ENTRIES: usize = 20_000;

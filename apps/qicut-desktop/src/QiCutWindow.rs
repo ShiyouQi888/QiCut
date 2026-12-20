@@ -154,7 +154,7 @@ use windows_sys::Win32::{
 
 use qicut_editor::{QICUT_CANVAS_ORIGIN_X, QICUT_STATE};
 use qicut_media::{
-    qicut_browse_openfilm_library, qicut_list_openfilm_library_categories,
+    QiCutAudioInputDevice, qicut_browse_openfilm_library, qicut_list_openfilm_library_categories,
     qicut_openfilm_filter_catalog, qicut_openfilm_filter_effect,
 };
 use qicut_project::{
@@ -190,6 +190,8 @@ const QICUT_MENU_ROLL_START_LATER: u32 = 0xD513;
 const QICUT_MENU_ROLL_END_EARLIER: u32 = 0xD514;
 const QICUT_MENU_ROLL_END_LATER: u32 = 0xD515;
 const QICUT_MENU_TOGGLE_CLIPS_ENABLED: u32 = 0xD516;
+const QICUT_MENU_AUDIO_INPUT_DEVICE_BASE: u32 = 28_000;
+const QICUT_MENU_RECORD_VOICE_OVER: u32 = 28_100;
 static QICUT_MOUSE_LEAVE_TRACKED: AtomicBool = AtomicBool::new(false);
 static QICUT_MEDIA_SEARCH_PLACEHOLDER: AtomicBool = AtomicBool::new(false);
 static QICUT_EDIT_BACKGROUND_BRUSH: OnceLock<isize> = OnceLock::new();
@@ -368,6 +370,7 @@ pub(super) const QICUT_LOCAL_MEDIA_GRID_TILE_HEIGHT: i32 = 78;
 pub(super) const QICUT_LOCAL_MEDIA_GRID_GAP: i32 = 3;
 const QICUT_PLAYBACK_TIMER: usize = 1;
 const QICUT_INSPECTOR_PREVIEW_TIMER: usize = 2;
+const QICUT_AUDIO_RECORDING_TIMER: usize = 3;
 const QICUT_CONTROL_CAPTION_TEXT: u16 = 4201;
 const QICUT_CONTROL_CAPTION_START: u16 = 4202;
 const QICUT_CONTROL_CAPTION_END: u16 = 4203;
@@ -849,6 +852,13 @@ unsafe extern "system" fn qicut_window_proc(
                 if preview_needed && let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
                     qicut_set_status(format!("Preview unavailable: {error}"));
                 }
+                0
+            }
+            WM_TIMER if wparam == QICUT_AUDIO_RECORDING_TIMER => {
+                if !qicut_editor::qicut_voice_over_recording_active() {
+                    KillTimer(hwnd, QICUT_AUDIO_RECORDING_TIMER);
+                }
+                InvalidateRect(hwnd, null(), 0);
                 0
             }
             WM_TIMER if wparam == QICUT_PLAYBACK_TIMER => {
@@ -3042,6 +3052,34 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             QICUT_WM_REFRESH => {
+                if qicut_editor::qicut_voice_over_recording_active() {
+                    SetTimer(hwnd, QICUT_AUDIO_RECORDING_TIMER, 1000, None);
+                }
+                if let Some(result) = qicut_editor::qicut_take_audio_input_scan_result() {
+                    match result {
+                        Ok(devices) => {
+                            if qicut_editor::qicut_lock_state()
+                                .is_some_and(|state| state.library_tab == 4)
+                            {
+                                if let Err(error) =
+                                    qicut_show_audio_input_device_menu(hwnd, devices)
+                                {
+                                    qicut_set_status(format!(
+                                        "Could not choose a microphone input: {error}"
+                                    ));
+                                }
+                            } else {
+                                qicut_set_status(
+                                    "Microphone scan finished; open the Audio tab to choose an input"
+                                        .to_owned(),
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            qicut_set_status(format!("Could not find a microphone input: {error}"))
+                        }
+                    }
+                }
                 qicut_layout_toolbar(hwnd);
                 qicut_layout_media_controls(hwnd);
                 qicut_sync_media_name_control(hwnd);
@@ -3094,11 +3132,13 @@ unsafe extern "system" fn qicut_window_proc(
             }
             WM_DESTROY => {
                 qicut_editor::qicut_cancel_font_preview(hwnd);
+                qicut_editor::qicut_cancel_voice_over_recording_on_shutdown();
                 qicut_timeline_navigation::qicut_cancel_shuttle();
                 qicut_editor::qicut_stop_playback();
                 qicut_editor::qicut_stop_library_preview();
                 KillTimer(hwnd, QICUT_PLAYBACK_TIMER);
                 KillTimer(hwnd, QICUT_INSPECTOR_PREVIEW_TIMER);
+                KillTimer(hwnd, QICUT_AUDIO_RECORDING_TIMER);
                 PostQuitMessage(0);
                 0
             }
@@ -10653,13 +10693,35 @@ fn qicut_show_sound_library_menu(hwnd: HWND) -> Result<(), String> {
     if menu.is_null() {
         return Err("Windows could not create the media library menu".to_owned());
     }
-    let mut labels = Vec::<Vec<u16>>::with_capacity(sounds.len() + 8);
+    let mut labels = Vec::<Vec<u16>>::with_capacity(sounds.len() + 9);
     let result = (|| {
         labels.push(qicut_wide("QiCut CC0 Sound Effects"));
         if unsafe { AppendMenuW(menu, MF_GRAYED | MF_STRING, 0, labels[0].as_ptr()) } == 0
             || unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0
         {
             return Err("Windows could not add the bundled-sound heading".to_owned());
+        }
+        labels.push(qicut_wide("Record voice-over from microphone…"));
+        let record_flags =
+            if qicut_editor::qicut_lock_state().is_some_and(|state| state.project.is_some()) {
+                MF_STRING
+            } else {
+                MF_GRAYED | MF_STRING
+            };
+        let Some(record_label) = labels.last() else {
+            return Err("The voice-over menu label could not be prepared".to_owned());
+        };
+        if unsafe {
+            AppendMenuW(
+                menu,
+                record_flags,
+                QICUT_MENU_RECORD_VOICE_OVER as usize,
+                record_label.as_ptr(),
+            )
+        } == 0
+            || unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0
+        {
+            return Err("Windows could not add voice-over recording".to_owned());
         }
         let mut previous_collection = None;
         for (index, sound) in sounds.iter().enumerate() {
@@ -10810,6 +10872,9 @@ fn qicut_show_sound_library_menu(hwnd: HWND) -> Result<(), String> {
     })();
     unsafe { DestroyMenu(menu) };
     let command = result?;
+    if command == QICUT_MENU_RECORD_VOICE_OVER {
+        return qicut_editor::qicut_spawn_audio_input_device_scan(hwnd);
+    }
     if command >= QICUT_MENU_SOUND_BASE && command < QICUT_MENU_SOUND_BASE + sounds.len() as u32 {
         let index = (command - QICUT_MENU_SOUND_BASE) as usize;
         let Some(sound) = sounds.get(index) else {
@@ -11356,6 +11421,25 @@ fn qicut_show_combined_library_search_menu(
         {
             return Err("Windows could not add the media search heading".to_owned());
         }
+        labels.push(qicut_wide("Record voice-over from microphone…"));
+        let record_flags =
+            if qicut_editor::qicut_lock_state().is_some_and(|state| state.project.is_some()) {
+                MF_STRING
+            } else {
+                MF_GRAYED | MF_STRING
+            };
+        if unsafe {
+            AppendMenuW(
+                menu,
+                record_flags,
+                QICUT_MENU_RECORD_VOICE_OVER as usize,
+                qicut_last_library_menu_label(&labels)?.as_ptr(),
+            )
+        } == 0
+            || unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0
+        {
+            return Err("Windows could not add voice-over recording".to_owned());
+        }
         let local_count = local.as_ref().map_or(0, |page| page.total_matches);
         labels.push(qicut_wide(&format!(
             "Local project media · {local_count} matches"
@@ -11467,6 +11551,9 @@ fn qicut_show_combined_library_search_menu(
     })();
     unsafe { DestroyMenu(menu) };
     let command = result?;
+    if command == QICUT_MENU_RECORD_VOICE_OVER {
+        return qicut_editor::qicut_spawn_audio_input_device_scan(hwnd);
+    }
     if command == QICUT_MENU_LOCAL_INDEX_BUILD {
         if let Some(root) = unsafe { qicut_choose_local_media_directory(hwnd) } {
             qicut_editor::qicut_spawn_local_media_index_build(hwnd, root)?;
@@ -12299,15 +12386,46 @@ unsafe fn qicut_handle_library_tabs(hwnd: HWND, lparam: LPARAM) -> bool {
         return true;
     }
     if tab == 4
-        && (qicut_media_panel_width() - 158..qicut_media_panel_width() - 82).contains(&x)
         && (132..164).contains(&y)
-        && qicut_editor::qicut_lock_state().is_some_and(|state| state.project.is_some())
-        && let Some(sound_id) = qicut_editor::qicut_previewed_builtin_sound_id()
+        && ((qicut_media_panel_width() - 158..qicut_media_panel_width() - 82).contains(&x)
+            || (qicut_media_panel_width() - 76..qicut_media_panel_width() - 12).contains(&x))
     {
-        qicut_editor::qicut_stop_library_preview();
-        match qicut_editor::qicut_spawn_builtin_sound(hwnd, sound_id) {
-            Ok(()) => qicut_set_status("Adding previewed CC0 sound at the playhead".to_owned()),
-            Err(error) => qicut_set_status(format!("Could not add sound: {error}")),
+        let (recording_active, operation_pending) =
+            qicut_editor::qicut_lock_state().map_or((false, false), |state| {
+                (
+                    state.audio_recording.is_some(),
+                    state.audio_recording_starting
+                        || state.audio_recording_stopping
+                        || state.audio_input_scan_pending,
+                )
+            });
+        let primary_button =
+            (qicut_media_panel_width() - 158..qicut_media_panel_width() - 82).contains(&x);
+        let result = if recording_active {
+            if primary_button {
+                let result = qicut_editor::qicut_stop_voice_over_recording(hwnd);
+                if result.is_ok() {
+                    unsafe { KillTimer(hwnd, QICUT_AUDIO_RECORDING_TIMER) };
+                }
+                result
+            } else {
+                unsafe { KillTimer(hwnd, QICUT_AUDIO_RECORDING_TIMER) };
+                qicut_editor::qicut_discard_voice_over_recording()
+            }
+        } else if operation_pending {
+            Ok(())
+        } else if primary_button {
+            if let Some(sound_id) = qicut_editor::qicut_previewed_builtin_sound_id() {
+                qicut_editor::qicut_stop_library_preview();
+                qicut_editor::qicut_spawn_builtin_sound(hwnd, sound_id)
+            } else {
+                qicut_editor::qicut_spawn_audio_input_device_scan(hwnd)
+            }
+        } else {
+            qicut_show_sound_library_menu(hwnd)
+        };
+        if let Err(error) = result {
+            qicut_set_status(format!("Audio action failed: {error}"));
         }
         unsafe {
             qicut_layout_timeline_dependent_controls(hwnd);
@@ -12318,14 +12436,13 @@ unsafe fn qicut_handle_library_tabs(hwnd: HWND, lparam: LPARAM) -> bool {
     if tab == 3 && unsafe { qicut_handle_title_library_card(hwnd, x, y) } {
         return true;
     }
-    if matches!(tab, 1 | 2 | 4)
+    if matches!(tab, 1 | 2)
         && (12..qicut_media_panel_width() - 12).contains(&x)
         && (132..164).contains(&y)
     {
         let result = match tab {
             1 => qicut_show_library_effects(hwnd),
             2 => qicut_show_transition_menu(hwnd),
-            4 => qicut_show_sound_library_menu(hwnd),
             _ => unreachable!(),
         };
         if let Err(error) = result {
@@ -12337,16 +12454,12 @@ unsafe fn qicut_handle_library_tabs(hwnd: HWND, lparam: LPARAM) -> bool {
         }
         return true;
     }
-    if !matches!(tab, 3 | 4)
-        || !(12..qicut_media_panel_width() - 12).contains(&x)
-        || !(132..164).contains(&y)
-    {
+    if tab != 3 || !(12..qicut_media_panel_width() - 12).contains(&x) || !(132..164).contains(&y) {
         return false;
     }
     let index = tab;
     let result = match index {
         3 => qicut_add_title_at_playhead(hwnd),
-        4 => qicut_show_sound_library_menu(hwnd),
         _ => unreachable!(),
     };
     if let Err(error) = result {
@@ -12357,6 +12470,63 @@ unsafe fn qicut_handle_library_tabs(hwnd: HWND, lparam: LPARAM) -> bool {
         InvalidateRect(hwnd, null(), 0);
     }
     true
+}
+
+fn qicut_show_audio_input_device_menu(
+    hwnd: HWND,
+    devices: Vec<QiCutAudioInputDevice>,
+) -> Result<(), String> {
+    if devices.is_empty() {
+        return Err("Windows did not report any microphone inputs".to_owned());
+    }
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        return Err("Windows could not create the microphone input menu".to_owned());
+    }
+    let mut labels = Vec::<Vec<u16>>::with_capacity(devices.len() + 1);
+    labels.push(qicut_wide("Record voice-over from microphone"));
+    let result = (|| {
+        if unsafe { AppendMenuW(menu, MF_GRAYED | MF_STRING, 0, labels[0].as_ptr()) } == 0
+            || unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0
+        {
+            return Err("Windows could not add the microphone menu heading".to_owned());
+        }
+        for (index, device) in devices.iter().enumerate() {
+            labels.push(qicut_wide(&device.name));
+            let command = QICUT_MENU_AUDIO_INPUT_DEVICE_BASE + index as u32;
+            let Some(label) = labels.last() else {
+                return Err("The microphone menu item could not be prepared".to_owned());
+            };
+            if unsafe { AppendMenuW(menu, MF_STRING, command as usize, label.as_ptr()) } == 0 {
+                return Err("Windows could not add a microphone input".to_owned());
+            }
+        }
+        let mut point = POINT::default();
+        if unsafe { GetCursorPos(&mut point) } == 0 {
+            return Err("Windows could not locate the pointer for the microphone menu".to_owned());
+        }
+        Ok(unsafe {
+            TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                point.x,
+                point.y,
+                0,
+                hwnd,
+                null(),
+            )
+        })
+    })();
+    unsafe { DestroyMenu(menu) };
+    let command = result?;
+    let Some(index) = command
+        .checked_sub(QICUT_MENU_AUDIO_INPUT_DEVICE_BASE as i32)
+        .and_then(|index| usize::try_from(index).ok())
+        .filter(|index| *index < devices.len())
+    else {
+        return Ok(());
+    };
+    qicut_editor::qicut_start_voice_over_recording(hwnd, devices[index].name.clone())
 }
 
 unsafe fn qicut_handle_transition_library_card(hwnd: HWND, x: i32, y: i32) -> bool {

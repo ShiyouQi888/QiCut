@@ -2501,29 +2501,20 @@ unsafe fn qicut_draw_audio_library(
             .library_preview_asset_id
             .as_deref()
             .and_then(|asset_id| asset_id.strip_prefix("qicut://library/cc0/"));
-        qicut_draw_text(
-            hdc,
-            16,
-            136,
-            &format!("CC0 sound effects · {}", sounds.len()),
-            QICUT_TEXT,
-        );
-        qicut_draw_text(
-            hdc,
-            16,
-            156,
-            if state.project.is_some() {
-                if previewed_builtin_sound.is_some() {
-                    "Preview the sound, then add it at the playhead"
-                } else {
-                    "Click a sound to preview it"
-                }
-            } else {
-                "Preview a sound · open a project to add it"
-            },
-            QICUT_TEXT_MUTED,
-        );
-        if state.project.is_some() && previewed_builtin_sound.is_some() {
+        if let Some(recording) = state.audio_recording.as_ref() {
+            let elapsed = recording.started_at.elapsed().as_secs();
+            qicut_draw_text(hdc, 16, 136, "Voice-over recording", QICUT_TEXT);
+            qicut_draw_text(
+                hdc,
+                16,
+                156,
+                &format!(
+                    "REC · {:02}:{:02} · captured at playhead",
+                    elapsed / 60,
+                    elapsed % 60
+                ),
+                QICUT_ACCENT,
+            );
             qicut_draw_inspector_button(
                 hdc,
                 RECT {
@@ -2532,21 +2523,88 @@ unsafe fn qicut_draw_audio_library(
                     right: panel_width - 82,
                     bottom: 164,
                 },
-                "Add",
+                "Stop",
+                QICUT_ACCENT,
+            );
+            qicut_draw_inspector_button(
+                hdc,
+                RECT {
+                    left: panel_width - 76,
+                    top: 132,
+                    right: panel_width - 12,
+                    bottom: 164,
+                },
+                "Discard",
+                QICUT_PANEL_ALT,
+            );
+        } else {
+            let heading = if state.audio_recording_starting {
+                "Opening microphone…".to_owned()
+            } else if state.audio_recording_stopping {
+                "Saving voice-over…".to_owned()
+            } else if state.audio_input_scan_pending {
+                "Searching for microphone…".to_owned()
+            } else {
+                format!("CC0 sound effects · {}", sounds.len())
+            };
+            let helper = if state.audio_recording_starting {
+                "Recording will begin at the current playhead"
+            } else if state.audio_recording_stopping {
+                "Finalizing WAV and adding it to the timeline"
+            } else if state.audio_input_scan_pending {
+                "Reading Windows audio input devices"
+            } else if state.project.is_some() && previewed_builtin_sound.is_some() {
+                "Preview the sound, then add it at the playhead"
+            } else if state.project.is_some() {
+                "Preview a sound or record a voice-over"
+            } else {
+                "Preview a sound · open a project to record or add"
+            };
+            qicut_draw_text(hdc, 16, 136, &heading, QICUT_TEXT);
+            qicut_draw_text(hdc, 16, 156, helper, QICUT_TEXT_MUTED);
+
+            let primary_label = if state.audio_recording_starting {
+                "Starting…"
+            } else if state.audio_recording_stopping {
+                "Saving…"
+            } else if state.audio_input_scan_pending {
+                "Searching…"
+            } else if previewed_builtin_sound.is_some() {
+                "Add"
+            } else {
+                "Record"
+            };
+            let primary_color = if state.audio_recording_starting
+                || state.audio_recording_stopping
+                || state.audio_input_scan_pending
+            {
+                QICUT_PANEL_ALT
+            } else {
+                QICUT_ACCENT
+            };
+            qicut_draw_inspector_button(
+                hdc,
+                RECT {
+                    left: panel_width - 154,
+                    top: 132,
+                    right: panel_width - 82,
+                    bottom: 164,
+                },
+                primary_label,
+                primary_color,
+            );
+            qicut_draw_inspector_button(
+                hdc,
+                RECT {
+                    left: panel_width - 76,
+                    top: 132,
+                    right: panel_width - 12,
+                    bottom: 164,
+                },
+                "More…",
                 QICUT_ACCENT,
             );
         }
-        qicut_draw_inspector_button(
-            hdc,
-            RECT {
-                left: panel_width - 76,
-                top: 132,
-                right: panel_width - 12,
-                bottom: 164,
-            },
-            "More…",
-            QICUT_ACCENT,
-        );
 
         if preview_visible && let Some(title) = state.library_preview_title.as_deref() {
             let preview_card = RECT {
