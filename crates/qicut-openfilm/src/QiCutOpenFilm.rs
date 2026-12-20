@@ -994,6 +994,7 @@ impl QiCutOpenFilmImporter {
                     clip_css_keyframes,
                     clip_duration_us,
                     visual_dimensions,
+                    (composition.width, composition.height),
                     &mut visual.crop,
                     &mut visual.mask,
                 );
@@ -1313,6 +1314,7 @@ impl QiCutOpenFilmImporter {
                 clip_css_keyframes,
                 clip_duration_us,
                 base_visual_dimensions,
+                (sequence_width, sequence_height),
                 &mut visual.crop,
                 &mut visual.mask,
             );
@@ -2207,6 +2209,7 @@ impl QiCutOpenFilmImporter {
                 node_css_keyframes,
                 page_duration_us,
                 clip_path_base_dimensions,
+                (page_width, page_height),
                 &mut clip_visual.crop,
                 &mut clip_visual.mask,
             );
@@ -5886,6 +5889,7 @@ fn qicut_parse_page_layer_visual(
         match qicut_apply_static_css_clip_path(
             value,
             (width_px, height_px),
+            stage_dimensions,
             &mut visual.crop,
             &mut visual.mask,
         ) {
@@ -8286,6 +8290,7 @@ fn qicut_parse_css_keyframes(
                     match qicut_parse_openfilm_rect_clip_path_animation_value(
                         &value,
                         (stage_width.max(1), stage_height.max(1)),
+                        (stage_width.max(1), stage_height.max(1)),
                     ) {
                         Ok(_) => Some(value),
                         Err(message) => {
@@ -8317,6 +8322,7 @@ fn qicut_parse_css_keyframes(
                     .and_then(|(_, value)| {
                         match qicut_parse_openfilm_clip_path(
                             value,
+                            (stage_width.max(1), stage_height.max(1)),
                             (stage_width.max(1), stage_height.max(1)),
                         )
                         .ok()?
@@ -10335,6 +10341,7 @@ fn qicut_prepare_css_clip_path_mask(
     keyframes: &[QiCutCssKeyframes],
     clip_duration_us: u64,
     base_dimensions: (u32, u32),
+    viewport_dimensions: (u32, u32),
     crop: &mut QiCutCrop,
     mask: &mut Option<QiCutMask>,
 ) -> Option<QiCutOpenFilmClipPathRectGeometry> {
@@ -10353,7 +10360,13 @@ fn qicut_prepare_css_clip_path_mask(
     let frame_geometries = definition
         .clip_path_keyframes
         .iter()
-        .map(|frame| qicut_parse_openfilm_rect_clip_path_animation_value(&frame.value, dimensions))
+        .map(|frame| {
+            qicut_parse_openfilm_rect_clip_path_animation_value(
+                &frame.value,
+                dimensions,
+                viewport_dimensions,
+            )
+        })
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
     if has_mask_animation
@@ -10366,7 +10379,12 @@ fn qicut_prepare_css_clip_path_mask(
     }
     let initial_geometry = qicut_page_css_value(declarations, "clip-path")
         .and_then(|value| {
-            qicut_parse_openfilm_rect_clip_path_animation_value(value, dimensions).ok()
+            qicut_parse_openfilm_rect_clip_path_animation_value(
+                value,
+                dimensions,
+                viewport_dimensions,
+            )
+            .ok()
         })
         .or_else(|| QiCutOpenFilmClipPathRectGeometry::from_crop(*crop).ok())?;
     if frame_geometries
@@ -10490,6 +10508,7 @@ fn qicut_css_animation_expansion_cycles(iteration_count: f64, fill_mode: &str) -
 fn qicut_css_clip_path_visual_tracks(
     frames: &[QiCutCssClipPathKeyframe],
     box_dimensions: (u32, u32),
+    viewport_dimensions: (u32, u32),
     base_geometry: QiCutOpenFilmClipPathRectGeometry,
 ) -> Result<Vec<QiCutCssPropertyKeyframes>, String> {
     let mut position_frames = Vec::with_capacity(frames.len());
@@ -10507,6 +10526,7 @@ fn qicut_css_clip_path_visual_tracks(
         } = qicut_parse_openfilm_rect_clip_path_animation_value(
             &frame.value,
             (box_dimensions.0.max(1), box_dimensions.1.max(1)),
+            viewport_dimensions,
         )?;
         if shape != base_geometry.shape {
             return Err(
@@ -10982,6 +11002,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
         match qicut_css_clip_path_visual_tracks(
             &definition.clip_path_keyframes,
             context.base_dimensions,
+            context.stage_dimensions,
             base_geometry,
         ) {
             Ok(tracks) => tracks,
@@ -13966,8 +13987,13 @@ fn qicut_parse_clip_visual(
         Err(message) => qicut_css_warning(diagnostics, element, "mask-image", &message),
     }
     if let Some(value) = css_clip_path {
-        match qicut_apply_static_css_clip_path(&value, mask_box, &mut visual.crop, &mut visual.mask)
-        {
+        match qicut_apply_static_css_clip_path(
+            &value,
+            mask_box,
+            fallback_dimensions,
+            &mut visual.crop,
+            &mut visual.mask,
+        ) {
             Ok(Some(message)) => {
                 qicut_css_approximation_warning(diagnostics, element, "clip-path", message)
             }
@@ -15444,10 +15470,15 @@ fn qicut_css_page_node_local_declarations(
 fn qicut_apply_static_css_clip_path(
     value: &str,
     box_dimensions: (u32, u32),
+    viewport_dimensions: (u32, u32),
     crop: &mut QiCutCrop,
     mask: &mut Option<QiCutMask>,
 ) -> Result<Option<&'static str>, String> {
-    let approximated_path = match qicut_parse_openfilm_clip_path(value, box_dimensions)? {
+    let approximated_path = match qicut_parse_openfilm_clip_path(
+        value,
+        box_dimensions,
+        viewport_dimensions,
+    )? {
         QiCutOpenFilmClipPath::None => {
             *crop = QiCutCrop::default();
             return Ok(None);

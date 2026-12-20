@@ -62,8 +62,12 @@ impl QiCutOpenFilmClipPathRectGeometry {
         }
     }
 
-    pub(super) fn from_clip_path(value: &str, box_dimensions: (u32, u32)) -> Result<Self, String> {
-        match qicut_parse_openfilm_clip_path(value, box_dimensions)? {
+    pub(super) fn from_clip_path(
+        value: &str,
+        box_dimensions: (u32, u32),
+        viewport_dimensions: (u32, u32),
+    ) -> Result<Self, String> {
+        match qicut_parse_openfilm_clip_path(value, box_dimensions, viewport_dimensions)? {
             QiCutOpenFilmClipPath::None => Self::from_crop(QiCutCrop::default()),
             QiCutOpenFilmClipPath::Crop(crop) => Self::from_crop(crop),
             QiCutOpenFilmClipPath::RoundedCrop(crop, mask) if mask.shape == QiCutMaskShape::Rect => {
@@ -92,8 +96,9 @@ impl QiCutOpenFilmClipPathRectGeometry {
 pub(super) fn qicut_parse_openfilm_rect_clip_path_animation_value(
     value: &str,
     box_dimensions: (u32, u32),
+    viewport_dimensions: (u32, u32),
 ) -> Result<QiCutOpenFilmClipPathRectGeometry, String> {
-    QiCutOpenFilmClipPathRectGeometry::from_clip_path(value, box_dimensions)
+    QiCutOpenFilmClipPathRectGeometry::from_clip_path(value, box_dimensions, viewport_dimensions)
 }
 
 #[derive(Clone, Copy)]
@@ -106,13 +111,14 @@ enum QiCutOpenFilmInsetLength {
 pub(super) fn qicut_parse_openfilm_clip_path(
     value: &str,
     box_dimensions: (u32, u32),
+    viewport_dimensions: (u32, u32),
 ) -> Result<QiCutOpenFilmClipPath, String> {
     let value = value.trim();
     if value.eq_ignore_ascii_case("none") {
         return Ok(QiCutOpenFilmClipPath::None);
     }
     if let Some(body) = qicut_css_function_body(value, "inset") {
-        return qicut_parse_css_inset(body, box_dimensions);
+        return qicut_parse_css_inset(body, box_dimensions, viewport_dimensions);
     }
     if let Some(body) = qicut_css_function_body(value, "polygon") {
         return qicut_parse_css_polygon(body, box_dimensions);
@@ -1117,6 +1123,7 @@ fn qicut_parse_px(value: &str) -> Result<f64, String> {
 fn qicut_parse_css_inset(
     body: &str,
     box_dimensions: (u32, u32),
+    viewport_dimensions: (u32, u32),
 ) -> Result<QiCutOpenFilmClipPath, String> {
     let tokens = body.split_ascii_whitespace().collect::<Vec<_>>();
     let round_positions = tokens
@@ -1145,9 +1152,12 @@ fn qicut_parse_css_inset(
     if sides.next().is_some() {
         return Err("inset() round accepts at most one slash for elliptical radii".to_owned());
     }
-    let horizontal = qicut_parse_inset_radius_list(horizontal_tokens, box_dimensions.0)?;
+    let horizontal =
+        qicut_parse_inset_radius_list(horizontal_tokens, box_dimensions.0, viewport_dimensions)?;
     let vertical = match vertical_tokens {
-        Some(tokens) => qicut_parse_inset_radius_list(tokens, box_dimensions.1)?,
+        Some(tokens) => {
+            qicut_parse_inset_radius_list(tokens, box_dimensions.1, viewport_dimensions)?
+        }
         None => horizontal.clone(),
     };
     let mut x_radii = qicut_expand_inset_radius_list(&horizontal)?;
@@ -1237,9 +1247,10 @@ fn qicut_parse_css_inset(
 fn qicut_parse_inset_radius_list<'a>(
     tokens: impl Iterator<Item = &'a str>,
     reference_px: u32,
+    viewport_dimensions: (u32, u32),
 ) -> Result<Vec<f64>, String> {
     let values = tokens
-        .map(|token| qicut_parse_inset_radius(token, reference_px))
+        .map(|token| qicut_parse_inset_radius(token, reference_px, viewport_dimensions))
         .collect::<Result<Vec<_>, _>>()?;
     if !(1..=4).contains(&values.len()) {
         return Err("inset() round needs one to four radii on each axis".to_owned());
@@ -1247,7 +1258,11 @@ fn qicut_parse_inset_radius_list<'a>(
     Ok(values)
 }
 
-fn qicut_parse_inset_radius(value: &str, reference_px: u32) -> Result<f64, String> {
+fn qicut_parse_inset_radius(
+    value: &str,
+    reference_px: u32,
+    viewport_dimensions: (u32, u32),
+) -> Result<f64, String> {
     let value = value.trim().to_ascii_lowercase();
     if let Some(percent) = value.strip_suffix('%') {
         let percent = percent
@@ -1259,8 +1274,41 @@ fn qicut_parse_inset_radius(value: &str, reference_px: u32) -> Result<f64, Strin
         }
         return Ok(f64::from(reference_px) * percent / 100.0);
     }
-    let pixels = qicut_parse_px(&value)?;
-    if pixels < 0.0 || (!value.ends_with("px") && pixels != 0.0) {
+    let (number, unit) = ["vmin", "vmax", "vw", "vh", "px"]
+        .into_iter()
+        .find_map(|unit| value.strip_suffix(unit).map(|number| (number.trim(), unit)))
+        .unwrap_or((value.as_str(), ""));
+    let number = number
+        .parse::<f64>()
+        .map_err(|_| format!("invalid inset() round radius '{value}'"))?;
+    if !number.is_finite() || number.abs() > 65_536.0 {
+        return Err("inset() round radius exceeds the supported 65536 px bound".to_owned());
+    }
+    let viewport_width = f64::from(viewport_dimensions.0);
+    let viewport_height = f64::from(viewport_dimensions.1);
+    let viewport_basis = match unit {
+        "vw" => Some(viewport_width),
+        "vh" => Some(viewport_height),
+        "vmin" => Some(viewport_width.min(viewport_height)),
+        "vmax" => Some(viewport_width.max(viewport_height)),
+        _ => None,
+    };
+    if unit.is_empty() && number != 0.0 {
+        return Err(
+            "inset() round radii must use px, percent, viewport units, or unitless zero".to_owned(),
+        );
+    }
+    if viewport_basis.is_some_and(|basis| basis <= 0.0) {
+        return Err("viewport-relative inset() round radii need a non-empty viewport".to_owned());
+    }
+    let pixels = match unit {
+        "vw" | "vh" | "vmin" | "vmax" => number * viewport_basis.unwrap_or_default() / 100.0,
+        _ => number,
+    };
+    if !pixels.is_finite() || pixels > 65_536.0 {
+        return Err("inset() round radius exceeds the supported 65536 px bound".to_owned());
+    }
+    if pixels < 0.0 {
         return Err("inset() round radii must use px, percent, or unitless zero".to_owned());
     }
     Ok(pixels)
