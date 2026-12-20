@@ -116,7 +116,11 @@ pub use qicut_color_scopes::{
     QiCutWhiteEstimateSource,
 };
 use qicut_core::{QiCutCoreError, QiCutProjectStore};
-use qicut_custom_mask_css::{qicut_custom_mask_css_animation_filter, qicut_custom_mask_css_filter};
+use qicut_custom_mask_css::{
+    QiCutCustomMaskCssImageRequest, qicut_custom_mask_css_animation_filter,
+    qicut_custom_mask_css_filter, qicut_custom_mask_css_image_asset_id,
+    qicut_render_custom_mask_css_image,
+};
 use qicut_hue_curves::qicut_hue_curves_cube;
 use qicut_loudness::{QiCutAudioPlaybackBus, qicut_process_f32le_file};
 use qicut_mask::{
@@ -1241,6 +1245,7 @@ struct QiCutRenderPlan {
     _composition_temp_dir: Option<TempDir>,
     _svg_temp_dir: Option<TempDir>,
     _lut_temp_dir: Option<TempDir>,
+    _custom_mask_temp_dir: Option<TempDir>,
     _video_cutout_frame_previews: Vec<NamedTempFile>,
 }
 
@@ -1379,6 +1384,20 @@ struct QiCutRenderLutPaths<'a> {
     hue_curves: &'a HashMap<String, PathBuf>,
     openfilm_filter_curves: &'a HashMap<String, PathBuf>,
     color_grade_layers: &'a [QiCutColorGradeLayer],
+    custom_mask_images: &'a HashMap<String, QiCutRenderCustomMaskImageAsset>,
+    custom_mask_temp_dir: Option<&'a Path>,
+}
+
+#[derive(Clone)]
+struct QiCutRenderCustomMaskImageAsset {
+    path: PathBuf,
+    width: u32,
+    height: u32,
+}
+
+struct QiCutRenderCustomMaskContext<'a> {
+    images: &'a HashMap<String, QiCutRenderCustomMaskImageAsset>,
+    temp_dir: &'a Path,
 }
 
 #[derive(Debug)]
@@ -1421,6 +1440,9 @@ struct QiCutAnimatedDropShadowContext<'a> {
 
 enum QiCutVisualFilter {
     Chain(String),
+    CustomMaskImage {
+        path: PathBuf,
+    },
     OpenFilmChromaKey {
         color: String,
         tolerance: f64,
@@ -4988,6 +5010,51 @@ impl QiCutRenderEngine {
             lut_paths.insert(lut.id.clone(), cached_path);
         }
 
+        let mut custom_mask_asset_ids = sequence
+            .tracks
+            .iter()
+            .filter(|track| {
+                track.enabled
+                    && matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
+            })
+            .flat_map(|track| &track.clips)
+            .filter(|clip| clip.enabled)
+            .filter_map(|clip| clip.visual.custom_mask_css.as_ref())
+            .flat_map(|mask| mask.image_asset_ids.iter().cloned())
+            .collect::<HashSet<_>>();
+        for composition_id in qicut_composition_order(project, &composition_roots)? {
+            if let Some(composition) = project
+                .compositions
+                .iter()
+                .find(|composition| composition.id == composition_id)
+            {
+                custom_mask_asset_ids.extend(
+                    composition
+                        .layers
+                        .iter()
+                        .filter_map(|layer| {
+                            layer
+                                .visual
+                                .custom_mask_css
+                                .as_ref()
+                                .map(|mask| mask.image_asset_ids.iter().cloned())
+                        })
+                        .flatten(),
+                );
+            }
+        }
+        let custom_mask_images = self
+            .qicut_resolve_custom_mask_images(store, project, custom_mask_asset_ids)
+            .await?;
+        let custom_mask_temp_dir = if custom_mask_images.is_empty() {
+            None
+        } else {
+            Some(
+                Builder::new()
+                    .prefix("QiCut-custom-mask-images-")
+                    .tempdir()?,
+            )
+        };
         let render_lut_paths = QiCutRenderLutPaths {
             lut3d: &lut_paths,
             default_input_transform: default_input_transform_path,
@@ -4999,6 +5066,8 @@ impl QiCutRenderEngine {
             hue_curves: &hue_curve_paths,
             openfilm_filter_curves: &openfilm_filter_curve_paths,
             color_grade_layers: &project.color_grade_layers,
+            custom_mask_images: &custom_mask_images,
+            custom_mask_temp_dir: custom_mask_temp_dir.as_ref().map(TempDir::path),
         };
         let rate = qicut_rate(sequence.frame_rate);
         let sampling_rate = qicut_rate(sampling_frame_rate);
@@ -5387,8 +5456,61 @@ impl QiCutRenderEngine {
             _composition_temp_dir: composition_temp_dir,
             _svg_temp_dir: svg_temp_dir,
             _lut_temp_dir: lut_temp_dir,
+            _custom_mask_temp_dir: custom_mask_temp_dir,
             _video_cutout_frame_previews: cutout_preview_files,
         })
+    }
+
+    async fn qicut_resolve_custom_mask_images(
+        &self,
+        store: &QiCutProjectStore,
+        project: &QiCutProject,
+        asset_ids: HashSet<String>,
+    ) -> Result<HashMap<String, QiCutRenderCustomMaskImageAsset>, QiCutRenderError> {
+        let mut resolved = HashMap::with_capacity(asset_ids.len());
+        for asset_id in asset_ids {
+            let asset = project
+                .assets
+                .iter()
+                .find(|asset| asset.id == asset_id)
+                .ok_or_else(|| QiCutRenderError::AssetNotFound(asset_id.clone()))?;
+            if asset.kind != QiCutAssetKind::Image {
+                return Err(QiCutRenderError::InvalidEffect {
+                    clip_id: asset_id,
+                    message: "custom CSS mask URL must reference a registered image asset"
+                        .to_owned(),
+                });
+            }
+            let path = store.resolve_asset_path(&asset.relative_path)?;
+            let media = self
+                .media_probe
+                .probe_file(&path)
+                .await
+                .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+            let stream =
+                media
+                    .video_streams
+                    .first()
+                    .ok_or_else(|| QiCutRenderError::InvalidEffect {
+                        clip_id: asset.id.clone(),
+                        message: "custom CSS mask image has no visual stream".to_owned(),
+                    })?;
+            let (Some(width), Some(height)) = (stream.width, stream.height) else {
+                return Err(QiCutRenderError::InvalidEffect {
+                    clip_id: asset.id.clone(),
+                    message: "custom CSS mask image dimensions are unavailable".to_owned(),
+                });
+            };
+            resolved.insert(
+                asset.id.clone(),
+                QiCutRenderCustomMaskImageAsset {
+                    path,
+                    width,
+                    height,
+                },
+            );
+        }
+        Ok(resolved)
     }
 
     async fn qicut_prepare_compositions(
@@ -5471,6 +5593,23 @@ impl QiCutRenderEngine {
         let workspace = output.parent().ok_or_else(|| {
             QiCutRenderError::Media("composition output has no parent directory".to_owned())
         })?;
+        let composition_order =
+            qicut_composition_order(project, std::slice::from_ref(&composition.id))?;
+        let custom_mask_asset_ids = composition_order
+            .iter()
+            .filter_map(|composition_id| {
+                project
+                    .compositions
+                    .iter()
+                    .find(|candidate| candidate.id == *composition_id)
+            })
+            .flat_map(|composition| &composition.layers)
+            .filter_map(|layer| layer.visual.custom_mask_css.as_ref())
+            .flat_map(|mask| mask.image_asset_ids.iter().cloned())
+            .collect::<HashSet<_>>();
+        let custom_mask_images = self
+            .qicut_resolve_custom_mask_images(store, project, custom_mask_asset_ids)
+            .await?;
         let rate = qicut_rate(frame_rate);
         let duration = qicut_seconds(composition.duration_us);
         let mut input_args = Vec::new();
@@ -5998,12 +6137,15 @@ impl QiCutRenderEngine {
             let source_dimensions = (source_width, source_height);
             let layer_geometry = qicut_layer_visual_geometry(
                 layer,
-                source_dimensions.0,
-                source_dimensions.1,
+                source_dimensions,
                 composition.duration_us,
                 frame_rate,
                 animated_filter_stage_count,
                 (composition.width, composition.height),
+                QiCutRenderCustomMaskContext {
+                    images: &custom_mask_images,
+                    temp_dir: workspace,
+                },
             )?;
             filter_graph.push_str(&source_filter);
             filter_graph.push(';');
@@ -10042,13 +10184,16 @@ fn qicut_append_blend_composite(
 
 fn qicut_layer_visual_geometry(
     layer: &QiCutLayer,
-    width: u32,
-    height: u32,
+    source_dimensions: (u32, u32),
     duration_us: u64,
     frame_rate: QiCutRational,
     filter_stage_count: u128,
     stage_size: (u32, u32),
+    custom_mask_context: QiCutRenderCustomMaskContext<'_>,
 ) -> Result<QiCutVisualGeometry, QiCutRenderError> {
+    let (width, height) = source_dimensions;
+    let custom_mask_images = custom_mask_context.images;
+    let custom_mask_temp_dir = custom_mask_context.temp_dir;
     let (stage_width, stage_height) = stage_size;
     let visual = &layer.visual;
     let time = "t";
@@ -10366,14 +10511,20 @@ fn qicut_layer_visual_geometry(
     if let Some(filter) = animated_custom_mask {
         filters.push(QiCutVisualFilter::Chain(filter));
     } else if let Some(mask) = visual.custom_mask_css.as_ref() {
-        let filter =
-            qicut_custom_mask_css_filter(mask, width, height, glow_padding).map_err(|message| {
-                QiCutRenderError::InvalidEffect {
-                    clip_id: layer.id.clone(),
-                    message,
-                }
-            })?;
-        filters.push(QiCutVisualFilter::Chain(filter));
+        let filter = qicut_custom_mask_visual_filter(
+            mask,
+            &layer.id,
+            width,
+            height,
+            glow_padding,
+            custom_mask_images,
+            Some(custom_mask_temp_dir),
+        )
+        .map_err(|message| QiCutRenderError::InvalidEffect {
+            clip_id: layer.id.clone(),
+            message,
+        })?;
+        filters.push(filter);
     }
     let (transform_filters, offset_x, offset_y) = if let Some((filters, offset_x, offset_y)) =
         qicut_animated_visual_transform(
@@ -11436,6 +11587,56 @@ fn qicut_hdr_sdr_input_filter(video: &QiCutVideoStream) -> Option<String> {
     ))
 }
 
+fn qicut_custom_mask_visual_filter(
+    mask: &qicut_project::QiCutCustomMaskCss,
+    object_id: &str,
+    width: u32,
+    height: u32,
+    padding: u32,
+    assets: &HashMap<String, QiCutRenderCustomMaskImageAsset>,
+    temp_dir: Option<&Path>,
+) -> Result<QiCutVisualFilter, String> {
+    let Some(asset_id) = qicut_custom_mask_css_image_asset_id(mask)? else {
+        return qicut_custom_mask_css_filter(mask, width, height, padding)
+            .map(QiCutVisualFilter::Chain);
+    };
+    let asset = assets
+        .get(asset_id)
+        .ok_or_else(|| format!("custom CSS mask image asset {asset_id} is unavailable"))?;
+    let temp_dir = temp_dir.ok_or_else(|| {
+        "custom CSS mask image workspace is unavailable during native rendering".to_owned()
+    })?;
+    let cache_key = format!("{object_id}:{asset_id}:{width}x{height}:{padding}");
+    let mask_path = temp_dir.join(format!(
+        "QiCut-mask-image-{:016x}.png",
+        qicut_cache_digest(cache_key.as_bytes())
+    ));
+    if !mask_path.is_file() {
+        let (source_path, source_width, source_height) = if qicut_render_path_is_svg(&asset.path) {
+            let source_raster_path = temp_dir.join(format!(
+                "QiCut-mask-source-{:016x}.png",
+                qicut_cache_digest(asset_id.as_bytes())
+            ));
+            let (source_width, source_height) =
+                qicut_render_static_svg_file_png(&asset.path, &source_raster_path)?;
+            (source_raster_path, source_width, source_height)
+        } else {
+            (asset.path.clone(), asset.width, asset.height)
+        };
+        qicut_render_custom_mask_css_image(QiCutCustomMaskCssImageRequest {
+            mask,
+            source_path: &source_path,
+            source_width,
+            source_height,
+            width,
+            height,
+            padding,
+            output_path: &mask_path,
+        })?;
+    }
+    Ok(QiCutVisualFilter::CustomMaskImage { path: mask_path })
+}
+
 fn qicut_visual_geometry(
     clip: &QiCutClip,
     sequence: &QiCutSequence,
@@ -12104,14 +12305,20 @@ fn qicut_visual_geometry(
     if let Some(filter) = animated_custom_mask {
         filters.push(QiCutVisualFilter::Chain(filter));
     } else if let Some(mask) = visual.custom_mask_css.as_ref() {
-        let filter =
-            qicut_custom_mask_css_filter(mask, width, height, glow_padding).map_err(|message| {
-                QiCutRenderError::InvalidEffect {
-                    clip_id: clip.id.clone(),
-                    message,
-                }
-            })?;
-        filters.push(QiCutVisualFilter::Chain(filter));
+        let filter = qicut_custom_mask_visual_filter(
+            mask,
+            &clip.id,
+            width,
+            height,
+            glow_padding,
+            lut_paths.custom_mask_images,
+            lut_paths.custom_mask_temp_dir,
+        )
+        .map_err(|message| QiCutRenderError::InvalidEffect {
+            clip_id: clip.id.clone(),
+            message,
+        })?;
+        filters.push(filter);
     }
     if [
         visual.crop.top_percent,
@@ -12577,6 +12784,26 @@ fn qicut_visual_filter_graph(
                     graph.push(',');
                     graph.push_str(filter);
                 }
+            }
+            QiCutVisualFilter::CustomMaskImage { path } => {
+                let id = format!("{graph_id}_mask_image_{step_index}");
+                let source = format!("{id}_source");
+                let source_alpha = format!("{id}_source_alpha");
+                let image_alpha = format!("{id}_image_alpha");
+                let combined_alpha = format!("{id}_combined_alpha");
+                let output = format!("{id}_out");
+                if let Some(label) = active_label.take() {
+                    graph.push_str(&format!(
+                        ";[{label}]format=rgba,split=2[{source}][{source_alpha}]"
+                    ));
+                } else {
+                    graph.push_str(&format!(",format=rgba,split=2[{source}][{source_alpha}]"));
+                }
+                graph.push_str(&format!(
+                    ";movie=filename='{}':loop=2147483647,setpts=PTS-STARTPTS,fps={frame_rate},format=gray[{image_alpha}];[{source_alpha}]alphaextract,format=gray[{source_alpha}_gray];[{source_alpha}_gray][{image_alpha}]blend=all_mode=multiply:all_opacity=1,format=gray[{combined_alpha}];[{source}][{combined_alpha}]alphamerge,format=rgba[{output}]",
+                    qicut_escape_filter_option(&path.to_string_lossy())
+                ));
+                active_label = Some(output);
             }
             QiCutVisualFilter::OpenFilmChromaKey {
                 color,

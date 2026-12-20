@@ -742,7 +742,11 @@ pub(super) fn qicut_openfilm_static_composition_page(
         }
         if let Some(custom_mask_css) = visual.custom_mask_css.as_ref() {
             let mut mask_declarations = Vec::new();
-            qicut_openfilm_append_custom_mask_css(&mut mask_declarations, custom_mask_css);
+            qicut_openfilm_append_custom_mask_css(
+                &mut mask_declarations,
+                custom_mask_css,
+                asset_paths,
+            );
             styles.extend(mask_declarations);
         }
         if let QiCutLayerContent::Svg {
@@ -822,7 +826,11 @@ pub(super) fn qicut_openfilm_static_composition_page(
         }
         if let Some(custom_mask_css) = visual.custom_mask_css.as_ref() {
             let mut mask_declarations = Vec::new();
-            qicut_openfilm_append_custom_mask_css(&mut mask_declarations, custom_mask_css);
+            qicut_openfilm_append_custom_mask_css(
+                &mut mask_declarations,
+                custom_mask_css,
+                asset_paths,
+            );
             styles.extend(mask_declarations);
         }
 

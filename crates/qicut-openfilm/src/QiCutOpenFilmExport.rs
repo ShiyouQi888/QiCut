@@ -183,6 +183,7 @@ pub struct QiCutOpenFilmExportDraft {
 }
 
 struct QiCutOpenFilmClipStyleColorContext<'a> {
+    asset_paths: &'a BTreeMap<String, String>,
     lut_paths: &'a BTreeMap<String, String>,
     output_transform_lut_id: Option<&'a str>,
     clip_color_grade_path: Option<&'a str>,
@@ -205,6 +206,9 @@ pub fn qicut_openfilm_export_asset_ids(
             if let QiCutClipSource::Asset { asset_id } = &clip.source {
                 asset_ids.insert(asset_id.clone());
             }
+            if let Some(mask) = &clip.visual.custom_mask_css {
+                asset_ids.extend(mask.image_asset_ids.iter().cloned());
+            }
         }
     }
     for composition_id in qicut_openfilm_export_editable_composition_ids(project, sequence_id)? {
@@ -212,6 +216,25 @@ pub fn qicut_openfilm_export_asset_ids(
             qicut_openfilm_static_composition_asset_ids(project, &composition_id)
         {
             asset_ids.extend(layer_assets);
+            if let Some(composition) = project
+                .compositions
+                .iter()
+                .find(|composition| composition.id == composition_id)
+            {
+                asset_ids.extend(
+                    composition
+                        .layers
+                        .iter()
+                        .filter_map(|layer| {
+                            layer
+                                .visual
+                                .custom_mask_css
+                                .as_ref()
+                                .map(|mask| mask.image_asset_ids.iter().cloned())
+                        })
+                        .flatten(),
+                );
+            }
         }
     }
     Ok(asset_ids.into_iter().collect())
@@ -934,6 +957,7 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
                     asset_kind == QiCutAssetKind::Video && !is_composition_page,
                     box_dimensions,
                     QiCutOpenFilmClipStyleColorContext {
+                        asset_paths,
                         lut_paths,
                         output_transform_lut_id,
                         clip_color_grade_path: clip_color_grade_paths
@@ -1270,6 +1294,7 @@ fn qicut_openfilm_clip_style(
     color_context: QiCutOpenFilmClipStyleColorContext<'_>,
 ) -> String {
     let QiCutOpenFilmClipStyleColorContext {
+        asset_paths,
         lut_paths,
         output_transform_lut_id,
         clip_color_grade_path,
@@ -1344,7 +1369,7 @@ fn qicut_openfilm_clip_style(
         ));
     }
     if let Some(custom_mask_css) = visual.custom_mask_css.as_ref() {
-        qicut_openfilm_append_custom_mask_css(&mut declarations, custom_mask_css);
+        qicut_openfilm_append_custom_mask_css(&mut declarations, custom_mask_css, asset_paths);
     } else if let Some(mask_stroke) = &mask_stroke_css {
         declarations.push(format!("mask-image: {}", mask_stroke.mask_image));
         if let Some(composite) = &mask_stroke.mask_composite {
@@ -1503,8 +1528,11 @@ fn qicut_openfilm_clip_style(
 pub(super) fn qicut_openfilm_append_custom_mask_css(
     declarations: &mut Vec<String>,
     mask: &QiCutCustomMaskCss,
+    asset_paths: &BTreeMap<String, String>,
 ) {
-    declarations.push(format!("mask-image: {}", mask.image));
+    let image = qicut_openfilm_custom_mask_image_url(mask, asset_paths)
+        .unwrap_or_else(|| mask.image.clone());
+    declarations.push(format!("mask-image: {image}"));
     for (property, value) in [
         ("mask-composite", mask.composite.as_deref()),
         ("mask-mode", mask.mode.as_deref()),
@@ -1518,6 +1546,20 @@ pub(super) fn qicut_openfilm_append_custom_mask_css(
             declarations.push(format!("{property}: {value}"));
         }
     }
+}
+
+fn qicut_openfilm_custom_mask_image_url(
+    mask: &QiCutCustomMaskCss,
+    asset_paths: &BTreeMap<String, String>,
+) -> Option<String> {
+    let [asset_id] = mask.image_asset_ids.as_slice() else {
+        return None;
+    };
+    let image = mask.image.trim();
+    super::qicut_parse_static_css_url(image).ok().flatten()?;
+    let path = asset_paths.get(asset_id)?;
+    let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
+    Some(format!("url(\"{escaped}\")"))
 }
 
 fn qicut_openfilm_crop_is_empty(crop: qicut_project::QiCutCrop) -> bool {

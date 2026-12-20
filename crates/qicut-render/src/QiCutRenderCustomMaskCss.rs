@@ -1,12 +1,15 @@
+use image::{ImageFormat, ImageReader, imageops::FilterType};
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutCustomMaskCss, QiCutValue,
     qicut_css_color_srgb_rgba,
 };
+use std::path::Path;
 
 pub const QICUT_CSS_MASK_MAX_LAYERS: usize = 8;
 pub const QICUT_CSS_MASK_MAX_STOPS: usize = 32;
 pub const QICUT_CSS_MASK_MAX_EXPRESSION_BYTES: usize = 2 << 20;
 const QICUT_CSS_MASK_MAX_REPEAT_TILES: f64 = 1_048_576.0;
+const QICUT_CSS_MASK_MAX_IMAGE_PIXELS: u64 = 64_000_000;
 
 enum QiCutCssMaskLayer {
     Linear {
@@ -164,6 +167,250 @@ pub(super) fn qicut_custom_mask_css_filter(
 ) -> Result<String, String> {
     let coverage = qicut_custom_mask_css_coverage(mask, width, height, padding)?;
     Ok(qicut_alpha_mask_filter(&coverage))
+}
+
+pub(super) fn qicut_custom_mask_css_image_asset_id(
+    mask: &QiCutCustomMaskCss,
+) -> Result<Option<&str>, String> {
+    let layers = qicut_split_css_layers(&mask.image);
+    if !layers
+        .iter()
+        .any(|layer| qicut_css_mask_is_url_image(layer))
+    {
+        return Ok(None);
+    }
+    if layers.len() != 1 {
+        return Err(
+            "URL-backed custom CSS masks currently require exactly one image layer".to_owned(),
+        );
+    }
+    if mask.image_asset_ids.len() != 1 {
+        return Err(
+            "a URL-backed custom CSS mask needs one registered QiCut image asset".to_owned(),
+        );
+    }
+    Ok(mask.image_asset_ids.first().map(String::as_str))
+}
+
+pub(super) struct QiCutCustomMaskCssImageRequest<'a> {
+    pub mask: &'a QiCutCustomMaskCss,
+    pub source_path: &'a Path,
+    pub source_width: u32,
+    pub source_height: u32,
+    pub width: u32,
+    pub height: u32,
+    pub padding: u32,
+    pub output_path: &'a Path,
+}
+
+pub(super) fn qicut_render_custom_mask_css_image(
+    request: QiCutCustomMaskCssImageRequest<'_>,
+) -> Result<bool, String> {
+    let QiCutCustomMaskCssImageRequest {
+        mask,
+        source_path,
+        source_width,
+        source_height,
+        width,
+        height,
+        padding,
+        output_path,
+    } = request;
+    let Some(_) = qicut_custom_mask_css_image_asset_id(mask)? else {
+        return Ok(false);
+    };
+    let source_pixels = u64::from(source_width) * u64::from(source_height);
+    if source_width == 0
+        || source_height == 0
+        || source_width > 16_384
+        || source_height > 16_384
+        || source_pixels > QICUT_CSS_MASK_MAX_IMAGE_PIXELS
+        || width == 0
+        || height == 0
+    {
+        return Err("custom CSS mask image or target dimensions are invalid".to_owned());
+    }
+    let output_width = width
+        .checked_add(padding.saturating_mul(2))
+        .filter(|dimension| *dimension <= 16_384)
+        .ok_or_else(|| "custom CSS mask image exceeds the 16384-pixel render bound".to_owned())?;
+    let output_height = height
+        .checked_add(padding.saturating_mul(2))
+        .filter(|dimension| *dimension <= 16_384)
+        .ok_or_else(|| "custom CSS mask image exceeds the 16384-pixel render bound".to_owned())?;
+    if u64::from(output_width) * u64::from(output_height) > QICUT_CSS_MASK_MAX_IMAGE_PIXELS {
+        return Err("custom CSS mask image exceeds QiCut's 64-megapixel render bound".to_owned());
+    }
+    let image = ImageReader::open(source_path)
+        .map_err(|error| format!("custom CSS mask image could not be opened: {error}"))?
+        .decode()
+        .map_err(|error| format!("custom CSS mask image could not be decoded: {error}"))?
+        .to_rgba8();
+    if image.width() != source_width || image.height() != source_height {
+        return Err("custom CSS mask image dimensions changed after import".to_owned());
+    }
+    let intrinsic_width = f64::from(source_width);
+    let intrinsic_height = f64::from(source_height);
+    let box_width = f64::from(width);
+    let box_height = f64::from(height);
+    let size = qicut_css_mask_property_layers(mask.size.as_deref(), "auto auto", 1, "mask-size")?
+        [0]
+    .trim();
+    let size_tokens = qicut_split_css_components(size);
+    let (mut tile_width, mut tile_height) = match size_tokens.as_slice() {
+        [keyword] if keyword.eq_ignore_ascii_case("cover") => {
+            let scale = (box_width / intrinsic_width).max(box_height / intrinsic_height);
+            (intrinsic_width * scale, intrinsic_height * scale)
+        }
+        [keyword] if keyword.eq_ignore_ascii_case("contain") => {
+            let scale = (box_width / intrinsic_width).min(box_height / intrinsic_height);
+            (intrinsic_width * scale, intrinsic_height * scale)
+        }
+        [one] if one.eq_ignore_ascii_case("auto") => (intrinsic_width, intrinsic_height),
+        [one] => {
+            let tile_width = qicut_css_mask_dimension(one, box_width)?;
+            (tile_width, tile_width * intrinsic_height / intrinsic_width)
+        }
+        [x, y] => match (
+            x.eq_ignore_ascii_case("auto"),
+            y.eq_ignore_ascii_case("auto"),
+        ) {
+            (true, true) => (intrinsic_width, intrinsic_height),
+            (false, true) => {
+                let tile_width = qicut_css_mask_dimension(x, box_width)?;
+                (tile_width, tile_width * intrinsic_height / intrinsic_width)
+            }
+            (true, false) => {
+                let tile_height = qicut_css_mask_dimension(y, box_height)?;
+                (
+                    tile_height * intrinsic_width / intrinsic_height,
+                    tile_height,
+                )
+            }
+            (false, false) => (
+                qicut_css_mask_dimension(x, box_width)?,
+                qicut_css_mask_dimension(y, box_height)?,
+            ),
+        },
+        _ => return Err(format!("custom CSS mask-size is unsupported: {size}")),
+    };
+    if !tile_width.is_finite()
+        || !tile_height.is_finite()
+        || tile_width < 0.0
+        || tile_height < 0.0
+        || tile_width > 1_048_576.0
+        || tile_height > 1_048_576.0
+    {
+        return Err("custom CSS mask image size exceeds QiCut's pixel bounds".to_owned());
+    }
+    tile_width = tile_width.max(1.0);
+    tile_height = tile_height.max(1.0);
+    let size_px = format!(
+        "{}px {}px",
+        qicut_css_mask_number(tile_width),
+        qicut_css_mask_number(tile_height)
+    );
+    let position =
+        qicut_css_mask_property_layers(mask.position.as_deref(), "0% 0%", 1, "mask-position")?[0];
+    let repeat =
+        qicut_css_mask_property_layers(mask.repeat.as_deref(), "repeat", 1, "mask-repeat")?[0];
+    let origin =
+        qicut_css_mask_property_layers(mask.origin.as_deref(), "border-box", 1, "mask-origin")?[0];
+    let clip =
+        qicut_css_mask_property_layers(mask.clip.as_deref(), "border-box", 1, "mask-clip")?[0];
+    let layout = qicut_css_mask_layout(
+        &size_px, position, repeat, origin, clip, box_width, box_height,
+    )?;
+    let mode = qicut_css_mask_modes(mask.mode.as_deref(), 1)?[0];
+    let resized = image::imageops::resize(
+        &image,
+        layout.width_px.round().clamp(1.0, 16_384.0) as u32,
+        layout.height_px.round().clamp(1.0, 16_384.0) as u32,
+        FilterType::Lanczos3,
+    );
+    let mut output = image::GrayImage::new(output_width, output_height);
+    let offset_x = layout.offset_x_px + f64::from(padding);
+    let offset_y = layout.offset_y_px + f64::from(padding);
+    for y in 0..output_height {
+        for x in 0..output_width {
+            let local_x = f64::from(x) - offset_x;
+            let local_y = f64::from(y) - offset_y;
+            if layout.clip_to_box
+                && (f64::from(x) < f64::from(padding)
+                    || f64::from(y) < f64::from(padding)
+                    || f64::from(x) >= f64::from(padding + width)
+                    || f64::from(y) >= f64::from(padding + height))
+            {
+                continue;
+            }
+            let tile_x =
+                qicut_css_mask_image_tile_coordinate(local_x, layout.repeat_x, resized.width());
+            let tile_y =
+                qicut_css_mask_image_tile_coordinate(local_y, layout.repeat_y, resized.height());
+            let (Some(tile_x), Some(tile_y)) = (tile_x, tile_y) else {
+                continue;
+            };
+            let pixel = resized.get_pixel(tile_x, tile_y).0;
+            let alpha = f64::from(pixel[3]) / 255.0;
+            let coverage = match mode {
+                QiCutCssMaskMode::Alpha => alpha,
+                QiCutCssMaskMode::Luminance => {
+                    let linear = [pixel[0], pixel[1], pixel[2]].map(|channel| {
+                        let encoded = f64::from(channel) / 255.0;
+                        if encoded <= 0.04045 {
+                            encoded / 12.92
+                        } else {
+                            ((encoded + 0.055) / 1.055).powf(2.4)
+                        }
+                    });
+                    (0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]) * alpha
+                }
+            };
+            output.put_pixel(
+                x,
+                y,
+                image::Luma([(coverage.clamp(0.0, 1.0) * 255.0).round() as u8]),
+            );
+        }
+    }
+    output
+        .save_with_format(output_path, ImageFormat::Png)
+        .map_err(|error| format!("custom CSS mask image could not be cached: {error}"))?;
+    Ok(true)
+}
+
+fn qicut_css_mask_image_tile_coordinate(
+    coordinate: f64,
+    repeat: QiCutCssMaskAxisRepeat,
+    size: u32,
+) -> Option<u32> {
+    if size == 0 || !coordinate.is_finite() {
+        return None;
+    }
+    let size_f64 = f64::from(size);
+    let tile_coordinate = match repeat {
+        QiCutCssMaskAxisRepeat::NoRepeat => {
+            if !(0.0..size_f64).contains(&coordinate) {
+                return None;
+            }
+            coordinate
+        }
+        QiCutCssMaskAxisRepeat::Repeat => coordinate.rem_euclid(size_f64),
+        QiCutCssMaskAxisRepeat::Space { period_px } => coordinate.rem_euclid(period_px),
+    };
+    if tile_coordinate >= size_f64 {
+        None
+    } else {
+        Some(tile_coordinate.floor().max(0.0) as u32)
+    }
+}
+
+fn qicut_css_mask_is_url_image(value: &str) -> bool {
+    let value = value.trim();
+    value
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("url("))
+        && value.ends_with(')')
 }
 
 pub(super) fn qicut_custom_mask_css_animation_filter(

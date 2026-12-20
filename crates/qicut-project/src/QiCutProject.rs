@@ -2017,6 +2017,10 @@ impl Default for QiCutMask {
 pub struct QiCutCustomMaskCss {
     #[schemars(length(max = 8_192))]
     pub image: String,
+    /// Registered project image assets referenced by `url()` layers, in CSS layer order.
+    #[schemars(length(max = 8))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_asset_ids: Vec<String>,
     #[schemars(length(max = 512))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composite: Option<String>,
@@ -4973,11 +4977,10 @@ impl QiCutProject {
                         || !qicut_object_position_is_valid(clip.visual.object_position)
                         || !qicut_crop_is_valid(clip.visual.crop)
                         || !clip.visual.mask.as_ref().is_none_or(qicut_mask_is_valid)
-                        || !clip
-                            .visual
-                            .custom_mask_css
-                            .as_ref()
-                            .is_none_or(qicut_custom_mask_css_is_valid)
+                        || !clip.visual.custom_mask_css.as_ref().is_none_or(|mask| {
+                            qicut_custom_mask_css_is_valid(mask)
+                                && qicut_custom_mask_image_assets_are_valid(mask, &self.assets)
+                        })
                         || !clip
                             .visual
                             .border_radius_percent
@@ -5507,7 +5510,11 @@ impl QiCutProject {
                     &mut diagnostics,
                 );
                 validate_layer_content(&layer.content, &layer_path, self, &mut diagnostics);
-                if !qicut_layer_visual_is_valid(&layer.visual) {
+                if !qicut_layer_visual_is_valid(&layer.visual)
+                    || layer.visual.custom_mask_css.as_ref().is_some_and(|mask| {
+                        !qicut_custom_mask_image_assets_are_valid(mask, &self.assets)
+                    })
+                {
                     push_diagnostic(
                         &mut diagnostics,
                         "invalid_layer_visual",
@@ -6645,6 +6652,11 @@ fn qicut_custom_mask_css_is_valid(mask: &QiCutCustomMaskCss) -> bool {
                 .all(|character| !character.is_control() || matches!(character, '\n' | '\r' | '\t'))
     };
     valid_value(&mask.image, 8_192)
+        && mask.image_asset_ids.len() <= 8
+        && mask
+            .image_asset_ids
+            .iter()
+            .all(|asset_id| valid_value(asset_id, 128))
         && mask
             .composite
             .as_ref()
@@ -6660,6 +6672,17 @@ fn qicut_custom_mask_css_is_valid(mask: &QiCutCustomMaskCss) -> bool {
         .into_iter()
         .flatten()
         .all(|value| valid_value(value, 256))
+}
+
+fn qicut_custom_mask_image_assets_are_valid(
+    mask: &QiCutCustomMaskCss,
+    assets: &[QiCutAsset],
+) -> bool {
+    mask.image_asset_ids.iter().all(|asset_id| {
+        assets
+            .iter()
+            .any(|asset| asset.id == *asset_id && asset.kind == QiCutAssetKind::Image)
+    })
 }
 
 fn qicut_mask_stroke_is_valid(stroke: &QiCutMaskStroke) -> bool {

@@ -1806,6 +1806,9 @@ fn qicut_openfilm_custom_mask_css_declaration(value: &QiCutValue) -> Option<Stri
         return None;
     };
     let mask = value.as_ref();
+    if mask.is_some_and(|mask| !mask.image_asset_ids.is_empty()) {
+        return None;
+    }
     let css_value = |property: &str, value: Option<&str>, default: &str| {
         format!("{property}: {}", value.unwrap_or(default))
     };
