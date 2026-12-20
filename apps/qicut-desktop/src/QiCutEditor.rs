@@ -33853,6 +33853,82 @@ pub(super) fn qicut_spawn_export(hwnd: HWND) -> Result<(), String> {
     qicut_spawn_export_mode(hwnd, QiCutRenderOptions::default())
 }
 
+pub(super) fn qicut_spawn_project_version_save(hwnd: HWND, name: String) -> Result<(), String> {
+    let (store, project) = qicut_project_store_context()?;
+    let manifest_path = store.manifest_path().to_path_buf();
+    let expected_revision = project.revision;
+    let operation_id = format!("desktop_project_version_save_{:x}", qicut_timestamp());
+    qicut_mark_busy("Saving whole-project version and verifying media…")?;
+    let hwnd_token = hwnd as usize;
+    let worker = thread::Builder::new()
+        .name("qicut-project-version-save".to_owned())
+        .spawn(move || {
+            let result = store
+                .save_project_version(&name, expected_revision, &operation_id)
+                .map(|version| QiCutUiOperationResult {
+                    status: format!(
+                        "Saved project version ‘{}’ at revision {} ({} files)",
+                        version.name, version.project_revision, version.file_count
+                    ),
+                    project: None,
+                    selected_track_id: None,
+                    selected_clip_id: None,
+                    playhead_us: None,
+                    preview: None,
+                })
+                .map_err(|error| error.to_string());
+            qicut_finish_operation_for_manifest(hwnd_token as HWND, Some(&manifest_path), result);
+        });
+    if let Err(error) = worker {
+        let message = format!("Could not start the QiCut version saver: {error}");
+        qicut_finish_operation(hwnd, Err(message.clone()));
+        return Err(message);
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_spawn_project_version_restore(
+    hwnd: HWND,
+    version_id: String,
+) -> Result<(), String> {
+    let (store, project) = qicut_project_store_context()?;
+    let manifest_path = store.manifest_path().to_path_buf();
+    let expected_revision = project.revision;
+    let operation_id = format!("desktop_project_version_restore_{:x}", qicut_timestamp());
+    qicut_mark_busy("Verifying and restoring whole-project version…")?;
+    let hwnd_token = hwnd as usize;
+    let worker = thread::Builder::new()
+        .name("qicut-project-version-restore".to_owned())
+        .spawn(move || {
+            let result = store
+                .restore_project_version(&version_id, expected_revision, &operation_id)
+                .map_err(|error| error.to_string())
+                .and_then(|_| store.snapshot().map_err(|error| error.to_string()))
+                .map(|project| QiCutUiOperationResult {
+                    status: format!(
+                        "Restored whole-project version ‘{version_id}’ at revision {}",
+                        project.revision
+                    ),
+                    project: Some(project),
+                    selected_track_id: None,
+                    selected_clip_id: None,
+                    playhead_us: Some(0),
+                    preview: None,
+                });
+            let restored = result.is_ok();
+            qicut_finish_operation_for_manifest(hwnd_token as HWND, Some(&manifest_path), result);
+            if restored {
+                qicut_reset_selection_after_history();
+            }
+        });
+    if let Err(error) = worker {
+        let message = format!("Could not start the QiCut version restorer: {error}");
+        qicut_finish_operation(hwnd, Err(message.clone()));
+        return Err(message);
+    }
+    Ok(())
+}
+
 pub(super) fn qicut_spawn_project_package_export(
     hwnd: HWND,
     package_path: PathBuf,

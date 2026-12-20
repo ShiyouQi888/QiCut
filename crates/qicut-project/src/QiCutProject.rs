@@ -4544,9 +4544,23 @@ impl QiCutProject {
         for (index, font) in self.fonts.iter().enumerate() {
             let path = format!("fonts[{index}]");
             claim_id(&font.id, &format!("{path}.id"), &mut ids, &mut diagnostics);
-            let valid_path = is_safe_relative_path(&font.relative_path)
-                && (font.relative_path == format!("media/fonts/{}.ttf", font.id)
-                    || font.relative_path == format!("media/fonts/{}.otf", font.id));
+            let standard_path = font.relative_path == format!("media/fonts/{}.ttf", font.id)
+                || font.relative_path == format!("media/fonts/{}.otf", font.id);
+            let versioned_path = font
+                .relative_path
+                .strip_prefix("media/fonts/versions/")
+                .and_then(|relative| relative.split_once('/'))
+                .is_some_and(|(version_id, filename)| {
+                    !version_id.is_empty()
+                        && version_id
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+                        && !filename.contains('/')
+                        && (filename == format!("{}.ttf", font.id)
+                            || filename == format!("{}.otf", font.id))
+                });
+            let valid_path =
+                is_safe_relative_path(&font.relative_path) && (standard_path || versioned_path);
             if !valid_path {
                 push_diagnostic(
                     &mut diagnostics,

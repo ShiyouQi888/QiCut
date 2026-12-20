@@ -46,6 +46,8 @@ mod qicut_openfilm_project_import;
 mod qicut_paint;
 #[path = "QiCutProjectHub.rs"]
 mod qicut_project_hub;
+#[path = "QiCutProjectVersionHistoryDialog.rs"]
+mod qicut_project_version_history_dialog;
 #[path = "QiCutSavedMediaNameDialog.rs"]
 mod qicut_saved_media_name_dialog;
 #[path = "QiCutServiceSettings.rs"]
@@ -230,6 +232,7 @@ const QICUT_BUTTON_LINKS: u16 = 4124;
 const QICUT_BUTTON_AI_WORKSPACE: u16 = 4125;
 const QICUT_BUTTON_PROJECT_PACKAGE: u16 = 4126;
 const QICUT_BUTTON_IMPORT_OPENFILM: u16 = 4902;
+const QICUT_BUTTON_PROJECT_VERSION_HISTORY: u16 = 4903;
 const QICUT_BUTTON_MORE_COMMANDS: u16 = 4129;
 const QICUT_MENU_BUTTON_BASE: u16 = 4130;
 const QICUT_BUTTON_SHARE: u16 = 4137;
@@ -7251,6 +7254,10 @@ fn qicut_show_workspace_menu(hwnd: HWND, index: usize) -> Result<(), String> {
                     2..2,
                     [
                         (QICUT_BUTTON_CLOSE_PROJECT, "Close project"),
+                        (
+                            QICUT_BUTTON_PROJECT_VERSION_HISTORY,
+                            "Project version history…",
+                        ),
                         (QICUT_BUTTON_IMPORT, "Import media"),
                         (QICUT_BUTTON_OPENFILM_GENERATION, "Generate with OpenFilm…"),
                     ],
@@ -7812,6 +7819,9 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
             }
         }
         QICUT_BUTTON_PROJECT_PACKAGE => qicut_show_project_package_menu(hwnd),
+        QICUT_BUTTON_PROJECT_VERSION_HISTORY => {
+            qicut_project_version_history_dialog::qicut_open(hwnd)
+        }
         QICUT_BUTTON_IMPORT_OPENFILM => {
             unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::ImportOpenFilm) }
                 .map(|path| qicut_openfilm_project_import::qicut_spawn(hwnd, path))

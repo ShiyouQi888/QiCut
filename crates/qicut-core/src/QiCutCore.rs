@@ -1,7 +1,7 @@
 //! QiCut project store and transactional editing operations.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Component, Path, PathBuf},
@@ -48,6 +48,8 @@ mod qicut_media_links;
 mod qicut_project_create;
 #[path = "QiCutProjectPackage.rs"]
 mod qicut_project_package;
+#[path = "QiCutProjectVersions.rs"]
+mod qicut_project_versions;
 #[path = "QiCutSavedTimeline.rs"]
 mod qicut_saved_timeline;
 pub use qicut_project_create::{QiCutProjectCreateReport, qicut_create_project_directory};
@@ -92,6 +94,7 @@ pub use qicut_media_links::{
 pub use qicut_project_package::{
     QiCutProjectPackageError, QiCutProjectPackageExport, QiCutProjectPackageImport,
 };
+pub use qicut_project_versions::QiCutProjectVersionInfo;
 pub use qicut_timeline_clipboard::{
     qicut_timeline_clipboard, qicut_timeline_clipboard_with_captions,
 };
@@ -426,6 +429,10 @@ pub enum QiCutTimelineKeyframeMutation {
 pub enum QiCutEditCommand {
     Undo,
     Redo,
+    /// Restore every field from an immutable QiCut project version as one undoable edit.
+    ReplaceProjectSnapshot {
+        snapshot: Box<QiCutProject>,
+    },
     ReplaceProjectContent {
         assets: Vec<QiCutAsset>,
         #[serde(default)]
@@ -1572,6 +1579,133 @@ impl QiCutProjectStore {
             undo_depth: state.undo_stack.len(),
             redo_depth: state.redo_stack.len(),
         })
+    }
+
+    /// Save a whole-project version, including managed and explicitly linked media bytes.
+    /// This does not change the project revision; the expected revision pins the captured state.
+    pub fn save_project_version(
+        &self,
+        name: &str,
+        expected_revision: u64,
+        operation_id: &str,
+    ) -> Result<QiCutProjectVersionInfo, QiCutCoreError> {
+        let mut state = self.state.lock().map_err(|_| QiCutCoreError::Poisoned)?;
+        let _project_lock = qicut_acquire_project_lock(self.project_root()?)?;
+        self.refresh_state_from_disk(&mut state)?;
+        if let Some(existing) = qicut_project_versions::qicut_find_project_version_operation(
+            self.project_root()?,
+            &state.project.project_id,
+            name,
+            expected_revision,
+            operation_id,
+        )? {
+            return Ok(existing);
+        }
+        if state.project.revision != expected_revision {
+            return Err(QiCutCoreError::RevisionConflict {
+                expected: expected_revision,
+                actual: state.project.revision,
+            });
+        }
+        let mut asset_sources = BTreeMap::new();
+        for asset in &state.project.assets {
+            let source = if let Some(linked_source) = &asset.linked_source_path {
+                qicut_media_links::QiCutUserMediaLocationStore::for_current_user()
+                    .and_then(|locations| locations.resolve_authorized_file(linked_source))
+                    .map_err(|_| QiCutCoreError::InvalidAssetPath(asset.relative_path.clone()))?
+            } else {
+                qicut_resolve_asset_path(&self.manifest_path, &asset.relative_path)?
+            };
+            asset_sources.insert(asset.id.clone(), source);
+        }
+        qicut_project_versions::qicut_save_project_version(
+            self.project_root()?,
+            &state.project,
+            &asset_sources,
+            name,
+            operation_id,
+        )
+    }
+
+    /// List saved whole-project versions. Deleted versions are hidden unless requested.
+    pub fn list_project_versions(
+        &self,
+        include_deleted: bool,
+    ) -> Result<Vec<QiCutProjectVersionInfo>, QiCutCoreError> {
+        let mut state = self.state.lock().map_err(|_| QiCutCoreError::Poisoned)?;
+        let _project_lock = qicut_acquire_project_lock(self.project_root()?)?;
+        self.refresh_state_from_disk(&mut state)?;
+        qicut_project_versions::qicut_list_project_versions(
+            self.project_root()?,
+            &state.project.project_id,
+            include_deleted,
+        )
+    }
+
+    /// Restore one saved version through the normal revision-checked undo transaction.
+    pub fn restore_project_version(
+        &self,
+        version_id: &str,
+        expected_revision: u64,
+        operation_id: &str,
+    ) -> Result<QiCutMutationResult, QiCutCoreError> {
+        let snapshot = {
+            let mut state = self.state.lock().map_err(|_| QiCutCoreError::Poisoned)?;
+            let _project_lock = qicut_acquire_project_lock(self.project_root()?)?;
+            self.refresh_state_from_disk(&mut state)?;
+            if state.project.revision != expected_revision {
+                return Err(QiCutCoreError::RevisionConflict {
+                    expected: expected_revision,
+                    actual: state.project.revision,
+                });
+            }
+            let snapshot = qicut_project_versions::qicut_read_project_version(
+                self.project_root()?,
+                &state.project.project_id,
+                version_id,
+            )?;
+            validate_project(&snapshot)?;
+            snapshot
+        };
+        self.apply(
+            operation_id,
+            expected_revision,
+            QiCutEditCommand::ReplaceProjectSnapshot {
+                snapshot: Box::new(snapshot),
+            },
+        )
+    }
+
+    /// Soft-delete a saved version while retaining its manifest and media for recovery.
+    pub fn delete_project_version(
+        &self,
+        version_id: &str,
+    ) -> Result<QiCutProjectVersionInfo, QiCutCoreError> {
+        self.set_project_version_deleted(version_id, true)
+    }
+
+    /// Recover a soft-deleted version without changing the current project revision.
+    pub fn recover_project_version(
+        &self,
+        version_id: &str,
+    ) -> Result<QiCutProjectVersionInfo, QiCutCoreError> {
+        self.set_project_version_deleted(version_id, false)
+    }
+
+    fn set_project_version_deleted(
+        &self,
+        version_id: &str,
+        deleted: bool,
+    ) -> Result<QiCutProjectVersionInfo, QiCutCoreError> {
+        let mut state = self.state.lock().map_err(|_| QiCutCoreError::Poisoned)?;
+        let _project_lock = qicut_acquire_project_lock(self.project_root()?)?;
+        self.refresh_state_from_disk(&mut state)?;
+        qicut_project_versions::qicut_set_project_version_deleted(
+            self.project_root()?,
+            &state.project.project_id,
+            version_id,
+            deleted,
+        )
     }
 
     fn project_root(&self) -> Result<&Path, QiCutCoreError> {
@@ -3096,6 +3230,28 @@ impl QiCutProjectStore {
             }
         }
         match &command {
+            QiCutEditCommand::ReplaceProjectSnapshot { snapshot } => {
+                if snapshot.project_id != state.project.project_id {
+                    return Err(QiCutCoreError::InvalidOperation(
+                        "a project version can only restore into its original project".to_owned(),
+                    ));
+                }
+                validate_project(snapshot)?;
+                for asset in &snapshot.assets {
+                    if asset.linked_source_path.is_some() {
+                        return Err(QiCutCoreError::InvalidOperation(
+                            "project version snapshots must contain managed media".to_owned(),
+                        ));
+                    }
+                    qicut_resolve_asset_path(&self.manifest_path, &asset.relative_path)?;
+                }
+                for lut in &snapshot.luts {
+                    qicut_resolve_asset_path(&self.manifest_path, &lut.relative_path)?;
+                }
+                for font in &snapshot.fonts {
+                    qicut_resolve_asset_path(&self.manifest_path, &font.relative_path)?;
+                }
+            }
             QiCutEditCommand::RegisterAsset { asset } => {
                 if let Some(source) = &asset.linked_source_path {
                     qicut_media_links::QiCutUserMediaLocationStore::for_current_user()
@@ -4945,6 +5101,19 @@ fn apply_command(
         QiCutEditCommand::Undo | QiCutEditCommand::Redo => Err(QiCutCoreError::InvalidOperation(
             "history commands must run through the project store".to_owned(),
         )),
+        QiCutEditCommand::ReplaceProjectSnapshot { snapshot } => {
+            if snapshot.project_id != project.project_id {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "a project version can only restore into its original project".to_owned(),
+                ));
+            }
+            let project_id = project.project_id.clone();
+            let revision = project.revision;
+            *project = *snapshot;
+            project.project_id = project_id.clone();
+            project.revision = revision;
+            Ok(vec![project_id])
+        }
         QiCutEditCommand::ReplaceProjectContent {
             assets,
             fonts,

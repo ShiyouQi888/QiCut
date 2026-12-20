@@ -139,6 +139,14 @@ Packages are capped at 20,000 files, 256 GiB total payload, a 64 MiB project man
 
 The native **Package…** toolbar menu provides the same package format. Desktop export writes to the path selected in the save dialog. Desktop import creates a unique `QiCut-Imported-*` sibling directory beside the selected package, then opens the imported manifest in the editor; it also works when no project is currently open. The operation runs on a worker thread so large media copies do not block the UI.
 
+## Whole-project version history
+
+`project.version_save` captures the exact requested project revision and stores the complete QiCut manifest, including sequences, tracks, clips, compositions, Canvas boards, captions, transitions, color settings, review annotations, folder assignments, and project fonts/LUTs. Authorized linked media is copied into QiCut-managed content-addressed storage under `media/versions/assets/`; fonts and LUTs use version-specific managed paths. Each saved manifest and media file is verified by SHA-256 before the version appears in the catalog. Version saves do not increment the editable project revision; `expected_revision` prevents a stale capture, and `operation_id` makes retries idempotent.
+
+`project.version_list` returns saved versions newest first; `include_deleted: true` also returns recoverable soft-deleted versions. `project.version_restore` validates the snapshot and every referenced file, then restores the complete project through one revision-checked undo transaction. The active project ID is retained, the revision advances, and `history.undo` can reverse the restore. `project.version_delete` and `project.version_recover` only update the version catalog; they retain the snapshot and media bytes so a deleted version remains recoverable.
+
+The catalog is capped at 1,024 versions per project, each version manifest at 128 MiB, and each snapshot at 20,000 referenced media files. Content-addressed assets deduplicate unchanged media across versions. The native File → Project version history window connects these operations to the editor. Per-file version diffs, history branches, and physical garbage collection are not implemented.
+
 ## Initial tools
 
 | Tool | Effect |
@@ -187,6 +195,10 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | image.generate | Generate a raster image or edit registered image references through an OpenAI-compatible service, then import and retain prompt/provider/model/options provenance. |
 | project.inspect | Read project identity, revision, sequences, registered media assets, 3D LUTs, shared color-grade layer definitions, summary, and any automatic legacy-schema migration report. |
 | project.create | Atomically create a blank QiCut project in the configured project's `projects/` directory and return the new manifest path for a separately scoped MCP session. |
+| project.version_save | Save a whole-project version at an exact revision, including managed copies of authorized linked media; operation IDs make save retries idempotent. |
+| project.version_list | List project versions newest first, optionally including recoverable deleted versions. |
+| project.version_restore | Restore a whole-project version through one revision-checked undoable edit. |
+| project.version_delete / project.version_recover | Soft-delete or recover a version while retaining its snapshot and media. |
 | asset.list | Read project assets in stable order with bounded pagination, logical media-folder IDs, relative paths, metadata, dimensions, cached stream counts, and provenance source; absolute linked paths are omitted. |
 | media.folder.list | Read hierarchical project media-bin folders and direct/recursive asset counts with bounded pagination. |
 | media.folder.create | Create a project media-bin folder through an undoable, revision-checked edit. |

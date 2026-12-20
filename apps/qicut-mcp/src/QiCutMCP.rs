@@ -780,6 +780,48 @@ pub struct QiCutProjectPackageImportInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectVersionSaveInput {
+    pub project_id: String,
+    /// Human-readable version label, from 1 through 128 visible characters.
+    #[schemars(length(min = 1, max = 128))]
+    pub name: String,
+    /// Current project revision that the immutable version must capture.
+    pub expected_revision: u64,
+    /// Stable retry key for this save request.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectVersionListInput {
+    pub project_id: String,
+    /// Include versions moved to the recoverable deleted state.
+    #[serde(default)]
+    pub include_deleted: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectVersionRestoreInput {
+    pub project_id: String,
+    /// Version identifier returned by project.version_list or project.version_save.
+    #[schemars(length(min = 46, max = 46))]
+    pub version_id: String,
+    /// Current project revision the restore is allowed to replace.
+    pub expected_revision: u64,
+    /// Stable retry key for the undoable restore operation.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectVersionInput {
+    pub project_id: String,
+    /// Version identifier returned by project.version_list or project.version_save.
+    #[schemars(length(min = 46, max = 46))]
+    pub version_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutProjectCreateInput {
     /// Project ID authorized by the current MCP process.
     pub project_id: String,
@@ -7594,6 +7636,11 @@ impl QiCutMcpServer {
                 "project.create",
                 "project.package_export",
                 "project.package_import",
+                "project.version_save",
+                "project.version_list",
+                "project.version_restore",
+                "project.version_delete",
+                "project.version_recover",
                 "desktop.selection_context",
                 "project.validate",
                 "canvas.inspect",
@@ -9231,6 +9278,121 @@ impl QiCutMcpServer {
                 "open_with": format!("qicut open projects/{imported_project_directory_name}"),
                 "active_mcp_project_changed": false
             })),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "project.version_save",
+        description = "Save an immutable whole-project version at the requested revision. The snapshot includes sequences, tracks, clips, compositions, Canvas boards, captions, color settings, review notes, project media, LUTs, and fonts; external linked media is copied into QiCut-managed content-addressed storage. Saving a version does not change the project revision. Repeating the same operation_id, name, and revision returns the original version."
+    )]
+    async fn project_version_save(
+        &self,
+        Parameters(input): Parameters<QiCutProjectVersionSaveInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.save_project_version(&input.name, input.expected_revision, &input.operation_id)
+        })
+        .await
+        {
+            Ok(Ok(version)) => Self::response_ok(version),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "project.version_list",
+        description = "List immutable whole-project versions newest first. Set include_deleted=true to include versions in the recoverable deleted state. This operation does not change the project revision."
+    )]
+    async fn project_version_list(
+        &self,
+        Parameters(input): Parameters<QiCutProjectVersionListInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.list_project_versions(input.include_deleted)
+        })
+        .await
+        {
+            Ok(Ok(versions)) => Self::response_ok(versions),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "project.version_restore",
+        description = "Verify and restore one active whole-project version using a revision-checked undoable project transaction. Every field in the saved project snapshot is restored, including Canvas boards and review data; the active project's ID is preserved and its revision advances. The restore can be undone with history.undo."
+    )]
+    async fn project_version_restore(
+        &self,
+        Parameters(input): Parameters<QiCutProjectVersionRestoreInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.restore_project_version(
+                &input.version_id,
+                input.expected_revision,
+                &input.operation_id,
+            )
+        })
+        .await
+        {
+            Ok(Ok(mutation)) => Self::response_ok(mutation),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "project.version_delete",
+        description = "Move one saved project version into the recoverable deleted state. Its snapshot and media remain on disk so it can be recovered or restored after recovery. The current project revision is unchanged."
+    )]
+    async fn project_version_delete(
+        &self,
+        Parameters(input): Parameters<QiCutProjectVersionInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || store.delete_project_version(&input.version_id))
+            .await
+        {
+            Ok(Ok(version)) => Self::response_ok(version),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "project.version_recover",
+        description = "Recover one soft-deleted project version so it appears in normal history and can be restored. The current project revision is unchanged."
+    )]
+    async fn project_version_recover(
+        &self,
+        Parameters(input): Parameters<QiCutProjectVersionInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || store.recover_project_version(&input.version_id))
+            .await
+        {
+            Ok(Ok(version)) => Self::response_ok(version),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
