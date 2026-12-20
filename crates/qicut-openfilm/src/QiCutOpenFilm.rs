@@ -2384,6 +2384,9 @@ impl QiCutOpenFilmImporter {
                             root,
                             page_dir,
                             url_base_directories: &url_base_directories,
+                            inline_url_base_directory:
+                                qicut_static_page_inline_background_image_declared(element)
+                                    .then_some(page_dir),
                             media_probe: &self.media_probe,
                             assets,
                             asset_indices,
@@ -3164,6 +3167,7 @@ impl QiCutOpenFilmImporter {
                 root,
                 page_dir,
                 url_base_directories: &url_base_directories,
+                inline_url_base_directory: None,
                 media_probe: &self.media_probe,
                 assets,
                 asset_indices,
@@ -14894,6 +14898,7 @@ struct QiCutStaticPageImageAssetContext<'a> {
     root: &'a Path,
     page_dir: &'a Path,
     url_base_directories: &'a HashMap<String, BTreeSet<PathBuf>>,
+    inline_url_base_directory: Option<&'a Path>,
     media_probe: &'a QiCutMediaProbe,
     assets: &'a mut Vec<QiCutAsset>,
     asset_indices: &'a mut HashMap<String, usize>,
@@ -15779,6 +15784,13 @@ fn qicut_static_page_background_image_source(declarations: &[(String, String)]) 
     qicut_parse_static_css_url(image).ok().flatten()
 }
 
+fn qicut_static_page_inline_background_image_declared(element: &QiCutOpenFilmElement) -> bool {
+    element.attrs.get("style").is_some_and(|style| {
+        let declarations = qicut_parse_css_declarations(style);
+        qicut_page_css_value(&declarations, "background-image").is_some()
+    })
+}
+
 fn qicut_static_page_background_image_visual(
     declarations: &[(String, String)],
     visual: &QiCutLayerVisual,
@@ -15799,10 +15811,11 @@ fn qicut_static_page_background_image_visual(
         "local CSS background images require background-size: cover, contain, or 100% 100%"
             .to_owned()
     })?;
-    let fit = match size.trim().to_ascii_lowercase().as_str() {
-        "cover" => QiCutObjectFit::Cover,
-        "contain" => QiCutObjectFit::Contain,
-        "100% 100%" => QiCutObjectFit::Fill,
+    let size_tokens = qicut_page_css_space_tokens(size);
+    let fit = match size_tokens.as_slice() {
+        [keyword] if keyword.eq_ignore_ascii_case("cover") => QiCutObjectFit::Cover,
+        [keyword] if keyword.eq_ignore_ascii_case("contain") => QiCutObjectFit::Contain,
+        [width, height] if *width == "100%" && *height == "100%" => QiCutObjectFit::Fill,
         _ => {
             return Err(
                 "local CSS background-size supports cover, contain, or 100% 100%".to_owned(),
@@ -15897,6 +15910,9 @@ fn qicut_static_page_image_path(
     context: &QiCutStaticPageImageAssetContext<'_>,
     image_source: &str,
 ) -> Result<(String, PathBuf), String> {
+    if let Some(directory) = context.inline_url_base_directory {
+        return qicut_resolve_openfilm_page_media(context.root, directory, image_source);
+    }
     let Some(stylesheet_directories) = context.url_base_directories.get(image_source) else {
         return qicut_resolve_openfilm_page_media(context.root, context.page_dir, image_source);
     };
