@@ -55,6 +55,7 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
     unsafe { GetClientRect(hwnd, &mut client) };
     let right = client.right;
     let left = (right - super::qicut_editor::qicut_inspector_panel_width(right)).max(390);
+    let timeline_top = super::qicut_timeline::qicut_timeline_top(client.bottom);
     let (mut visible, scroll) =
         super::qicut_editor::qicut_lock_state().map_or((false, 0), |state| {
             let visible = state.inspector_mode
@@ -69,14 +70,18 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             {
                 super::qicut_editor::QICUT_INSPECTOR_CONTENT_SCROLL
                     .load(Ordering::Relaxed)
-                    .clamp(0, 900)
+                    .clamp(
+                        0,
+                        super::qicut_workspace_layout::qicut_transform_inspector_scroll_limit(
+                            timeline_top,
+                        ),
+                    )
             } else {
                 0
             };
             (visible, scroll)
         });
     visible &= super::qicut_editor::qicut_selected_clip_transform_fields().is_some();
-    let timeline_top = super::qicut_timeline::qicut_timeline_top(client.bottom);
     let values = qicut_transform_field_values();
     unsafe {
         for (index, id) in QICUT_TRANSFORM_FIELD_CONTROLS.into_iter().enumerate() {

@@ -15787,26 +15787,17 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             .map_or(0, |_| {
                 qicut_editor::QICUT_INSPECTOR_CONTENT_SCROLL
                     .load(std::sync::atomic::Ordering::Relaxed)
+                    .clamp(
+                        0,
+                        qicut_workspace_layout::qicut_transform_inspector_scroll_limit(
+                            timeline_top,
+                        ),
+                    )
             }),
     );
     let inspector_mode = qicut_editor::qicut_lock_state()
         .map(|state| state.inspector_mode)
         .unwrap_or_default();
-    if visual_properties && inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Transform {
-        let bounds = qicut_workspace_layout::qicut_transform_projection_bounds(left, right);
-        if (bounds.left..bounds.right).contains(&x) && (bounds.top..bounds.bottom).contains(&y) {
-            let current = qicut_editor::qicut_selected_clip_transform_projection();
-            let projection = unsafe { qicut_choose_transform_projection(hwnd, bounds, current) };
-            if let Some(projection) = projection
-                && let Err(error) =
-                    qicut_editor::qicut_set_selected_clip_transform_projection(projection)
-            {
-                qicut_set_status(format!("3D projection edit failed: {error}"));
-            }
-            unsafe { InvalidateRect(hwnd, null(), 0) };
-            return true;
-        }
-    }
     if inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Animation
         && qicut_editor::qicut_selected_composition_layer_animation_target()
     {
@@ -15944,6 +15935,47 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
                 let flags = MF_STRING | if current == Some(*mode) { 8 } else { 0 };
                 unsafe { AppendMenuW(menu, flags, index + 1, qicut_wide(label).as_ptr()) };
             }
+            const QICUT_MENU_PROJECTION_PERSPECTIVE: u32 = 0xD541;
+            const QICUT_MENU_PROJECTION_ORTHOGRAPHIC: u32 = 0xD542;
+            let current_projection = if current
+                == Some(qicut_editor::QiCutDesktopInspectorMode::Transform)
+                && visual_properties
+            {
+                qicut_editor::qicut_selected_clip_transform_projection()
+            } else {
+                None
+            };
+            if let Some(current_projection) = current_projection {
+                unsafe {
+                    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                    AppendMenuW(
+                        menu,
+                        MF_STRING
+                            | if current_projection
+                                == qicut_project::QiCutTransformProjection::Perspective
+                            {
+                                MF_CHECKED
+                            } else {
+                                0
+                            },
+                        QICUT_MENU_PROJECTION_PERSPECTIVE as usize,
+                        qicut_wide("3D Projection · Perspective").as_ptr(),
+                    );
+                    AppendMenuW(
+                        menu,
+                        MF_STRING
+                            | if current_projection
+                                == qicut_project::QiCutTransformProjection::Orthographic
+                            {
+                                MF_CHECKED
+                            } else {
+                                0
+                            },
+                        QICUT_MENU_PROJECTION_ORTHOGRAPHIC as usize,
+                        qicut_wide("3D Projection · Orthographic").as_ptr(),
+                    );
+                }
+            }
             let mut point = POINT {
                 x: left + 12,
                 y: y + 20,
@@ -15961,6 +15993,24 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
                 )
             };
             unsafe { DestroyMenu(menu) };
+            let selected_projection = match selected as u32 {
+                QICUT_MENU_PROJECTION_PERSPECTIVE => {
+                    Some(qicut_project::QiCutTransformProjection::Perspective)
+                }
+                QICUT_MENU_PROJECTION_ORTHOGRAPHIC => {
+                    Some(qicut_project::QiCutTransformProjection::Orthographic)
+                }
+                _ => None,
+            };
+            if let Some(projection) = selected_projection {
+                if let Err(error) =
+                    qicut_editor::qicut_set_selected_clip_transform_projection(projection)
+                {
+                    qicut_set_status(format!("3D projection edit failed: {error}"));
+                }
+                unsafe { InvalidateRect(hwnd, null(), 0) };
+                return true;
+            }
             if let Some((mode, _)) = selected
                 .checked_sub(1)
                 .and_then(|index| modes.get(index as usize))
@@ -16515,10 +16565,14 @@ fn qicut_handle_anchor_inspector_click(x: i32, y: i32, right: i32, client_height
         QICUT_INSPECTOR_ANCHOR_SECTION_TOP,
     };
 
+    let viewport_bottom = qicut_timeline::qicut_timeline_top(client_height);
     let scroll = qicut_editor::QICUT_INSPECTOR_CONTENT_SCROLL
         .load(std::sync::atomic::Ordering::Relaxed)
-        .clamp(0, 900);
-    let timeline_top = qicut_timeline::qicut_timeline_top(client_height).saturating_add(scroll);
+        .clamp(
+            0,
+            qicut_workspace_layout::qicut_transform_inspector_scroll_limit(viewport_bottom),
+        );
+    let timeline_top = viewport_bottom.saturating_add(scroll);
     if (QICUT_INSPECTOR_ANCHOR_SECTION_TOP - 3..QICUT_INSPECTOR_ANCHOR_SECTION_TOP + 18)
         .contains(&y)
     {
@@ -18856,11 +18910,13 @@ unsafe fn qicut_handle_inspector_wheel(
         let delta = ((wparam >> 16) as i16) as i32;
         let steps = qicut_editor::qicut_inspector_effect_wheel_steps(delta);
         if steps != 0 {
-            let visible = timeline_top.saturating_sub(96).max(1);
             let current = qicut_editor::QICUT_INSPECTOR_CONTENT_SCROLL
                 .load(std::sync::atomic::Ordering::Relaxed);
             qicut_editor::QICUT_INSPECTOR_CONTENT_SCROLL.store(
-                (current - steps * 48).clamp(0, (900 - visible).max(0)),
+                (current - steps * 48).clamp(
+                    0,
+                    qicut_workspace_layout::qicut_transform_inspector_scroll_limit(timeline_top),
+                ),
                 std::sync::atomic::Ordering::Relaxed,
             );
         }

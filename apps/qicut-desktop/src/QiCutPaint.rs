@@ -1678,6 +1678,11 @@ unsafe fn qicut_draw_media_panel(
             .enumerate()
         {
             let rect = super::qicut_workspace_layout::qicut_library_tab_bounds(panel_width, index);
+            let label = if panel_width < 360 {
+                super::qicut_workspace_layout::QICUT_LIBRARY_COMPACT_TABS[index]
+            } else {
+                label
+            };
             qicut_draw_text(
                 hdc,
                 rect.left + 2,
@@ -3575,7 +3580,10 @@ unsafe fn qicut_draw_inspector(
     let scroll = if state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Transform {
         qicut_editor::QICUT_INSPECTOR_CONTENT_SCROLL
             .load(std::sync::atomic::Ordering::Relaxed)
-            .clamp(0, 900)
+            .clamp(
+                0,
+                super::qicut_workspace_layout::qicut_transform_inspector_scroll_limit(bottom),
+            )
     } else {
         0
     };
@@ -3587,6 +3595,34 @@ unsafe fn qicut_draw_inspector(
     unsafe { qicut_draw_inspector_content(hdc, state, left, right, bottom) };
     if saved != 0 {
         unsafe { RestoreDC(hdc, saved) };
+    }
+    let scroll_limit =
+        super::qicut_workspace_layout::qicut_transform_inspector_scroll_limit(bottom);
+    if state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Transform
+        && scroll_limit > 0
+    {
+        let track_top = 94;
+        let track_bottom = (bottom - 8).max(track_top + 1);
+        let track_height = track_bottom - track_top;
+        let content_height = track_height + scroll_limit;
+        let thumb_height = (track_height * track_height / content_height).clamp(22, track_height);
+        let thumb_top = track_top + scroll * (track_height - thumb_height) / scroll_limit;
+        unsafe {
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: right - 5,
+                    top: thumb_top,
+                    right: right - 3,
+                    bottom: thumb_top + thumb_height,
+                },
+                if scroll == 0 {
+                    QICUT_BORDER
+                } else {
+                    QICUT_TEXT_MUTED
+                },
+            );
+        }
     }
     if !state.canvas_panel_open && !state.sequence_settings_open && !state.review_panel_open {
         unsafe {
@@ -3943,23 +3979,6 @@ unsafe fn qicut_draw_inspector_content(
                 clip.visual.opacity,
                 (0.0, 1.0),
                 &format!("{:.0}%", clip.visual.opacity * 100.0),
-            );
-            qicut_draw_text(
-                hdc,
-                left + 16,
-                super::qicut_workspace_layout::QICUT_TRANSFORM_PROJECTION_TOP + 5,
-                "3D Projection",
-                QICUT_TEXT_MUTED,
-            );
-            let projection_label = match clip.visual.transform_3d.projection {
-                QiCutTransformProjection::Perspective => "Perspective",
-                QiCutTransformProjection::Orthographic => "Orthographic",
-            };
-            qicut_draw_inspector_button(
-                hdc,
-                super::qicut_workspace_layout::qicut_transform_projection_bounds(left, right),
-                projection_label,
-                QICUT_ACCENT,
             );
             qicut_fill_rect(
                 hdc,
@@ -5556,14 +5575,22 @@ unsafe fn qicut_draw_inspector_anchor(
     };
     let scroll = qicut_editor::QICUT_INSPECTOR_CONTENT_SCROLL
         .load(std::sync::atomic::Ordering::Relaxed)
-        .clamp(0, 900);
+        .clamp(
+            0,
+            super::qicut_workspace_layout::qicut_transform_inspector_scroll_limit(timeline_top),
+        );
 
     unsafe {
+        let heading = if right - left < 360 {
+            "Anchor offset"
+        } else {
+            "ANCHOR OFFSET · BOX CENTER (PX)"
+        };
         qicut_draw_text(
             hdc,
             left + 16,
             QICUT_INSPECTOR_ANCHOR_SECTION_TOP,
-            "ANCHOR OFFSET · BOX CENTER (PX)",
+            heading,
             QICUT_TEXT,
         );
         qicut_draw_inspector_button(

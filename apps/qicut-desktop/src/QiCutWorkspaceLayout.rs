@@ -62,6 +62,8 @@ pub(super) const QICUT_INSPECTOR_TABS: &[(&str, QiCutDesktopInspectorMode)] = &[
 
 pub(super) const QICUT_LIBRARY_TABS: [&str; 5] =
     ["Media", "Effects", "Transitions", "Titles", "Audio"];
+pub(super) const QICUT_LIBRARY_COMPACT_TABS: [&str; 5] =
+    ["Media", "Effects", "Trans.", "Titles", "Audio"];
 pub(super) const QICUT_LIBRARY_CARD_TOP: i32 = 176;
 pub(super) const QICUT_LIBRARY_CARD_HEIGHT: i32 = 66;
 pub(super) const QICUT_LIBRARY_CARD_GAP: i32 = 8;
@@ -71,10 +73,14 @@ pub(super) const QICUT_AUDIO_LIBRARY_CARD_RECORDING_TOP: i32 = 214;
 pub(super) const QICUT_MEDIA_BOTTOM_RESERVE: i32 = 36;
 pub(super) const QICUT_TRANSFORM_COLOR_SLIDER_TOP: i32 = 326;
 pub(super) const QICUT_TRANSFORM_COLOR_SLIDER_ROW_HEIGHT: i32 = 31;
-pub(super) const QICUT_TRANSFORM_PROJECTION_TOP: i32 = 256;
 pub(super) const QICUT_LAYER_PROJECTION_TOP: i32 = 552;
 pub(super) const QICUT_SPEED_PRESET_TOP: i32 = 216;
 pub(super) const QICUT_SPEED_PRESET_HEIGHT: i32 = 28;
+pub(super) const QICUT_TRANSFORM_INSPECTOR_CONTENT_BOTTOM: i32 = 636;
+
+pub(super) fn qicut_transform_inspector_scroll_limit(timeline_top: i32) -> i32 {
+    (QICUT_TRANSFORM_INSPECTOR_CONTENT_BOTTOM - timeline_top).max(0)
+}
 
 pub(super) fn qicut_library_tab_bounds(right: i32, index: usize) -> RECT {
     let width = (right - 16).max(0);
@@ -201,10 +207,6 @@ pub(super) fn qicut_transform_field_value_bounds(field: RECT) -> RECT {
         right: field.right - 8,
         bottom: field.bottom - 3,
     }
-}
-
-pub(super) fn qicut_transform_projection_bounds(left: i32, right: i32) -> RECT {
-    qicut_transform_projection_bounds_at(left, right, QICUT_TRANSFORM_PROJECTION_TOP)
 }
 
 pub(super) fn qicut_transform_projection_bounds_at(left: i32, right: i32, top: i32) -> RECT {
