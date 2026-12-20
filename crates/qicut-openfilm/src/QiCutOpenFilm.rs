@@ -10670,8 +10670,20 @@ fn qicut_parse_css_stage_length(value: &str, stage_dimensions: (u32, u32)) -> Re
         (number, f64::from(stage_dimensions.0) / 100.0)
     } else if let Some(number) = value.strip_suffix("vh") {
         (number, f64::from(stage_dimensions.1) / 100.0)
+    } else if let Some(number) = value.strip_suffix("vmin") {
+        (
+            number,
+            f64::from(stage_dimensions.0.min(stage_dimensions.1)) / 100.0,
+        )
+    } else if let Some(number) = value.strip_suffix("vmax") {
+        (
+            number,
+            f64::from(stage_dimensions.0.max(stage_dimensions.1)) / 100.0,
+        )
     } else {
-        return Err("translate lengths must use px, vw, vh, or unitless zero".to_owned());
+        return Err(
+            "stage-space lengths must use px, vw, vh, vmin, vmax, or unitless zero".to_owned(),
+        );
     };
     let length = number
         .trim()
@@ -10686,6 +10698,22 @@ fn qicut_parse_css_stage_length(value: &str, stage_dimensions: (u32, u32)) -> Re
 
 fn qicut_parse_css_scale(value: &str) -> Result<(f64, f64), String> {
     qicut_parse_css_individual_scale(value)
+}
+
+fn qicut_parse_css_fixed_canvas_length(
+    value: &str,
+    stage_dimensions: (u32, u32),
+) -> Result<f64, String> {
+    let trimmed = value.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if ["px", "vw", "vh", "vmin", "vmax"]
+        .iter()
+        .any(|unit| lower.ends_with(unit))
+    {
+        qicut_parse_css_stage_length(trimmed, stage_dimensions)
+    } else {
+        qicut_parse_css_length(trimmed)
+    }
 }
 
 fn qicut_css_split_top_level(value: &str, delimiter: char) -> Vec<&str> {
@@ -14926,19 +14954,19 @@ fn qicut_parse_clip_visual(
     let mut visual = QiCutClipVisual::default();
     for (property, value) in declarations {
         match property.as_str() {
-            "left" => match qicut_parse_css_length(value) {
+            "left" => match qicut_parse_css_fixed_canvas_length(value, fallback_dimensions) {
                 Ok(length) => visual.x_px = length,
                 Err(message) => qicut_css_warning(diagnostics, element, property, &message),
             },
-            "top" => match qicut_parse_css_length(value) {
+            "top" => match qicut_parse_css_fixed_canvas_length(value, fallback_dimensions) {
                 Ok(length) => visual.y_px = length,
                 Err(message) => qicut_css_warning(diagnostics, element, property, &message),
             },
-            "width" => match qicut_parse_css_dimension(value) {
+            "width" => match qicut_parse_css_stage_dimension(value, fallback_dimensions) {
                 Ok(dimension) => visual.width_px = Some(dimension),
                 Err(message) => qicut_css_warning(diagnostics, element, property, &message),
             },
-            "height" => match qicut_parse_css_dimension(value) {
+            "height" => match qicut_parse_css_stage_dimension(value, fallback_dimensions) {
                 Ok(dimension) => visual.height_px = Some(dimension),
                 Err(message) => qicut_css_warning(diagnostics, element, property, &message),
             },
@@ -17413,7 +17441,18 @@ fn qicut_parse_css_length(value: &str) -> Result<f64, String> {
 }
 
 fn qicut_parse_css_dimension(value: &str) -> Result<u32, String> {
-    let dimension = qicut_parse_css_length(value)?;
+    qicut_css_dimension_from_length(qicut_parse_css_length(value)?)
+}
+
+fn qicut_parse_css_stage_dimension(
+    value: &str,
+    stage_dimensions: (u32, u32),
+) -> Result<u32, String> {
+    let dimension = qicut_parse_css_fixed_canvas_length(value, stage_dimensions)?;
+    qicut_css_dimension_from_length(dimension)
+}
+
+fn qicut_css_dimension_from_length(dimension: f64) -> Result<u32, String> {
     if !(1.0..=16_384.0).contains(&dimension) {
         return Err("dimension must be between 1 and 16384 px".to_owned());
     }
