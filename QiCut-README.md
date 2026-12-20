@@ -137,6 +137,8 @@ Inspect the local runtime and a project:
     cargo run -p qicut-mcp --bin qicut -- render --project .\QiCut.project.json --sequence-id sequence_main --4k
     cargo run -p qicut-mcp --bin qicut -- render --project .\QiCut.project.json --sequence-id sequence_main --alpha
 
+OpenFilm image clips use an explicit media fragment such as `still.jpg#t=0,3` to set how long the still appears. QiCut treats image files as having no intrinsic source duration, so each timeline clip keeps its own fragment duration.
+
 `analyze-audio` prints EBU R128 integrated loudness, loudness range, and true peak as JSON without changing the project. Add both `--from-us` and `--to-us` to analyze a timeline interval.
 
 `package-export` creates a checksummed QiCut package containing the manifest, registered media, and LUTs; linked media is copied after user authorization. `package-import` verifies the package and creates a new project with a fresh project ID while preserving sequence, asset, and object IDs. Undo history, render jobs, proxies, caches, and desktop-local settings are omitted. Existing outputs are never overwritten.

@@ -1188,7 +1188,13 @@ impl QiCutOpenFilmImporter {
                     id: asset_id,
                     relative_path: relative_path.clone(),
                     kind: asset_kind,
-                    duration_us: media.duration_us.filter(|duration| *duration > 0),
+                    // A still image has no intrinsic playback duration. OpenFilm's media
+                    // fragment supplies the duration of each timeline use instead.
+                    duration_us: if asset_kind == QiCutAssetKind::Image {
+                        None
+                    } else {
+                        media.duration_us.filter(|duration| *duration > 0)
+                    },
                     folder_id: None,
                     metadata: Default::default(),
                     linked_source_path: None,
@@ -1211,7 +1217,8 @@ impl QiCutOpenFilmImporter {
                 .expect("media info is stored with each new asset");
             let (source_in_us, source_out_us) = match qicut_parse_media_range(
                 source,
-                info.duration_us.filter(|duration| *duration > 0),
+                info.duration_us
+                    .filter(|duration| *duration > 0 && asset_kind != QiCutAssetKind::Image),
                 asset_kind == QiCutAssetKind::Image,
             ) {
                 Ok(range) => range,
