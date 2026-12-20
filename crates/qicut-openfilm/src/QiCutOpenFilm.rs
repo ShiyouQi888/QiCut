@@ -131,7 +131,7 @@ use qicut_openfilm_vision::{
 };
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
@@ -459,7 +459,7 @@ struct QiCutCssResolvedAnimationKeyframe {
 struct QiCutCssAnimationSpec {
     name: String,
     duration_us: u64,
-    delay_us: u64,
+    delay_us: i64,
     timing: QiCutCssAnimationTiming,
     fill_mode: String,
     iteration_count: f64,
@@ -472,6 +472,7 @@ struct QiCutCssAnimationSpec {
 struct QiCutCssAnimationExpansion<'a> {
     duration_us: u64,
     delay_us: u64,
+    phase_offset_us: u64,
     iteration_count: f64,
     active_duration_us: u64,
     direction: QiCutCssAnimationDirection,
@@ -1764,6 +1765,7 @@ impl QiCutOpenFilmImporter {
             .filter(|(property, _)| property.starts_with("--"))
             .cloned()
             .collect();
+        let css_keyframes_use_element_variables = qicut_css_keyframes_use_var_functions(&css_text);
         let css_keyframes = qicut_parse_css_keyframes(
             &css_text,
             page_width,
@@ -1776,6 +1778,20 @@ impl QiCutOpenFilmImporter {
             },
             &mut page.diagnostics,
         );
+        let mut css_keyframes_by_variable_scope =
+            HashMap::<Vec<(String, String)>, Vec<QiCutCssKeyframes>>::new();
+        let mut css_keyframe_variable_scope_limit_reported = false;
+        let mut scoped_keyframe_diagnostic_signatures = page
+            .diagnostics
+            .iter()
+            .map(|diagnostic| {
+                (
+                    diagnostic.code.clone(),
+                    diagnostic.path.clone(),
+                    diagnostic.message.clone(),
+                )
+            })
+            .collect::<HashSet<_>>();
         let mut layers = Vec::new();
         let mut layer_node_indexes = Vec::new();
         let mut pending_page_borders = Vec::new();
@@ -1837,6 +1853,54 @@ impl QiCutOpenFilmImporter {
                 continue;
             }
             let declarations = &css_node_styles[node_index];
+            let node_css_keyframes = if css_keyframes_use_element_variables {
+                let variable_scope = qicut_css_custom_property_scope(declarations);
+                if !css_keyframes_by_variable_scope.contains_key(&variable_scope) {
+                    if css_keyframes_by_variable_scope.len()
+                        < QICUT_OPENFILM_MAX_CSS_KEYFRAME_VARIABLE_SCOPES
+                    {
+                        let mut scoped_diagnostics = Vec::new();
+                        let scoped_keyframes = qicut_parse_css_keyframes(
+                            &css_text,
+                            page_width,
+                            page_height,
+                            &variable_scope,
+                            QiCutCssKeyframeOptions {
+                                allow_stroke_trim: true,
+                                allow_background_gradient_geometry: true,
+                                allow_text_color: true,
+                            },
+                            &mut scoped_diagnostics,
+                        );
+                        for diagnostic in scoped_diagnostics {
+                            if scoped_keyframe_diagnostic_signatures.insert((
+                                diagnostic.code.clone(),
+                                diagnostic.path.clone(),
+                                diagnostic.message.clone(),
+                            )) {
+                                page.diagnostics.push(diagnostic);
+                            }
+                        }
+                        css_keyframes_by_variable_scope
+                            .insert(variable_scope.clone(), scoped_keyframes);
+                    } else if !css_keyframe_variable_scope_limit_reported {
+                        qicut_push_diagnostic(
+                            &mut page.diagnostics,
+                            "css_keyframe_variable_scope_limit_reached",
+                            element.line,
+                            format!(
+                                "Static page keyframe conversion is limited to {QICUT_OPENFILM_MAX_CSS_KEYFRAME_VARIABLE_SCOPES} distinct custom property scopes. Additional unique scopes keep static styling but do not import their CSS animations."
+                            ),
+                        );
+                        css_keyframe_variable_scope_limit_reported = true;
+                    }
+                }
+                css_keyframes_by_variable_scope
+                    .get(&variable_scope)
+                    .map_or(&[][..], Vec::as_slice)
+            } else {
+                &css_keyframes
+            };
             let display = qicut_page_css_value(declarations, "display");
             let visibility = qicut_page_css_value(declarations, "visibility");
             if display.is_some_and(|value| value.eq_ignore_ascii_case("none"))
@@ -2055,7 +2119,7 @@ impl QiCutOpenFilmImporter {
             );
             let clip_path_base_geometry = qicut_prepare_css_clip_path_mask(
                 declarations,
-                &css_keyframes,
+                node_css_keyframes,
                 page_duration_us,
                 clip_path_base_dimensions,
                 &mut clip_visual.crop,
@@ -2081,7 +2145,7 @@ impl QiCutOpenFilmImporter {
                 element,
                 declarations,
                 QiCutCssAnimationContext {
-                    keyframes: &css_keyframes,
+                    keyframes: node_css_keyframes,
                     clip_duration_us: page_duration_us,
                     stage_dimensions: (page_width, page_height),
                     base_dimensions: clip_path_base_dimensions,
@@ -2100,7 +2164,7 @@ impl QiCutOpenFilmImporter {
             }
             if let Some(crop) = qicut_css_visible_clip_path_animation_end_crop(
                 declarations,
-                &css_keyframes,
+                node_css_keyframes,
                 clip_visual.crop,
             ) {
                 layer_visual.crop = crop;
@@ -2274,7 +2338,7 @@ impl QiCutOpenFilmImporter {
                     &page.nodes,
                     &css_node_styles,
                     QiCutCssAnimationContext {
-                        keyframes: &css_keyframes,
+                        keyframes: node_css_keyframes,
                         clip_duration_us: page_duration_us,
                         stage_dimensions: (page_width, page_height),
                         base_dimensions: clip_path_base_dimensions,
@@ -10239,7 +10303,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
     let declarations = effective_declarations.as_slice();
     let mut animation_name = None;
     let mut duration_us = None;
-    let mut delay_us = Some(0_u64);
+    let mut delay_us = Some(0_i64);
     let mut timing = None;
     let mut fill_mode = None;
     let mut iteration_count = 1.0_f64;
@@ -10396,7 +10460,27 @@ fn qicut_parse_css_visual_animation_from_declarations(
         );
         return Vec::new();
     };
-    let delay_us = delay_us.unwrap_or(0);
+    if duration_us == 0 {
+        unsupported.get_or_insert_with(|| {
+            "animation duration must be positive after applying CSS longhand declarations"
+                .to_owned()
+        });
+    }
+    let parsed_delay_us = delay_us.unwrap_or(0);
+    let phase_offset_us = if parsed_delay_us < 0 {
+        parsed_delay_us.unsigned_abs()
+    } else {
+        0
+    };
+    let delay_us = parsed_delay_us.max(0) as u64;
+    if phase_offset_us > 0
+        && (!iteration_count_infinite || direction != QiCutCssAnimationDirection::Normal || paused)
+    {
+        unsupported.get_or_insert_with(|| {
+            "negative CSS animation delay currently requires a running infinite normal animation"
+                .to_owned()
+        });
+    }
     let timing = timing.unwrap_or_else(|| {
         qicut_parse_css_animation_timing("ease").expect("CSS ease is a built-in timing curve")
     });
@@ -10405,6 +10489,29 @@ fn qicut_parse_css_visual_animation_from_declarations(
             (1.0, Some(duration_us))
         } else {
             (0.0, Some(0))
+        }
+    } else if phase_offset_us > 0 {
+        match phase_offset_us.checked_add(context.clip_duration_us) {
+            Some(elapsed_us) => {
+                let cycle_count =
+                    elapsed_us / duration_us + u64::from(!elapsed_us.is_multiple_of(duration_us));
+                if cycle_count > QICUT_OPENFILM_MAX_EXPANDED_ANIMATION_KEYFRAMES as u64 {
+                    unsupported.get_or_insert_with(|| {
+                        format!(
+                            "negative-delay infinite CSS animation exceeds the {QICUT_OPENFILM_MAX_EXPANDED_ANIMATION_KEYFRAMES}-cycle conversion bound"
+                        )
+                    });
+                    (0.0, None)
+                } else {
+                    (1.0, Some(context.clip_duration_us))
+                }
+            }
+            None => {
+                unsupported.get_or_insert_with(|| {
+                    "negative CSS animation delay exceeds the native timeline range".to_owned()
+                });
+                (0.0, None)
+            }
         }
     } else if iteration_count_infinite {
         match context.clip_duration_us.checked_sub(delay_us) {
@@ -10547,6 +10654,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
     let expansion = QiCutCssAnimationExpansion {
         duration_us,
         delay_us,
+        phase_offset_us,
         iteration_count,
         active_duration_us,
         direction,
@@ -11205,6 +11313,15 @@ fn qicut_expand_css_animation_keyframes(
     expansion: &QiCutCssAnimationExpansion<'_>,
     baseline: &QiCutValue,
 ) -> Option<Vec<QiCutKeyframe>> {
+    if expansion.phase_offset_us > 0 {
+        return qicut_expand_css_negative_delay_infinite_animation(
+            property,
+            frames,
+            expansion.duration_us,
+            expansion.phase_offset_us,
+            expansion.clip_duration_us,
+        );
+    }
     let QiCutCssAnimationExpansion {
         duration_us,
         delay_us,
@@ -11422,6 +11539,160 @@ fn qicut_expand_css_animation_keyframes(
         }
     }
     Some(expanded)
+}
+
+fn qicut_expand_css_negative_delay_infinite_animation(
+    property: QiCutAnimatedProperty,
+    frames: &[QiCutCssResolvedAnimationKeyframe],
+    duration_us: u64,
+    phase_offset_us: u64,
+    clip_duration_us: u64,
+) -> Option<Vec<QiCutKeyframe>> {
+    if frames.len() < 2 || duration_us == 0 || clip_duration_us == 0 {
+        return None;
+    }
+    if frames.iter().any(|frame| frame.timing.steps.is_some()) {
+        return None;
+    }
+    let phase_us = phase_offset_us % duration_us;
+    let cycle_count = clip_duration_us / duration_us
+        + u64::from(!clip_duration_us.is_multiple_of(duration_us))
+        + 1;
+    let expected_keyframes = frames
+        .len()
+        .checked_mul(usize::try_from(cycle_count).ok()?)?
+        .checked_add(2)?;
+    if expected_keyframes > QICUT_OPENFILM_MAX_EXPANDED_ANIMATION_KEYFRAMES {
+        return None;
+    }
+
+    let (initial_value, initial_timing, next_frame_index) =
+        qicut_css_animation_value_at_time(property, frames, duration_us, phase_us)?;
+    if initial_timing.steps.is_some() {
+        return None;
+    }
+    let first_cycle_end_us = duration_us.checked_sub(phase_us)?;
+    let mut expanded = Vec::with_capacity(expected_keyframes);
+    qicut_push_css_animation_keyframe(
+        &mut expanded,
+        0,
+        initial_value,
+        initial_timing.easing,
+        initial_timing.bezier,
+        clip_duration_us,
+    )?;
+
+    for frame in frames.iter().skip(next_frame_index) {
+        let source_at_us = (frame.progress * duration_us as f64).round() as u64;
+        if source_at_us <= phase_us {
+            continue;
+        }
+        let at_us = source_at_us - phase_us;
+        if at_us >= clip_duration_us {
+            break;
+        }
+        if frame.timing.steps.is_some() {
+            return None;
+        }
+        qicut_push_css_animation_keyframe(
+            &mut expanded,
+            at_us,
+            frame.value.clone(),
+            frame.timing.easing,
+            frame.timing.bezier,
+            clip_duration_us,
+        )?;
+    }
+
+    let mut cycle_start_us = first_cycle_end_us;
+    while cycle_start_us <= clip_duration_us {
+        for frame in frames {
+            if frame.timing.steps.is_some() {
+                return None;
+            }
+            let offset_us = (frame.progress * duration_us as f64).round() as u64;
+            let at_us = cycle_start_us.checked_add(offset_us)?;
+            if at_us >= clip_duration_us {
+                break;
+            }
+            qicut_push_css_animation_keyframe(
+                &mut expanded,
+                at_us,
+                frame.value.clone(),
+                frame.timing.easing,
+                frame.timing.bezier,
+                clip_duration_us,
+            )?;
+        }
+        cycle_start_us = cycle_start_us.checked_add(duration_us)?;
+    }
+
+    let end_elapsed_us = phase_us.checked_add(clip_duration_us)? % duration_us;
+    let (end_value, _, _) =
+        qicut_css_animation_value_at_time(property, frames, duration_us, end_elapsed_us)?;
+    qicut_push_css_animation_keyframe(
+        &mut expanded,
+        clip_duration_us,
+        end_value,
+        QiCutEasing::Hold,
+        None,
+        clip_duration_us,
+    )?;
+    Some(expanded)
+}
+
+fn qicut_css_animation_value_at_time(
+    property: QiCutAnimatedProperty,
+    frames: &[QiCutCssResolvedAnimationKeyframe],
+    duration_us: u64,
+    elapsed_us: u64,
+) -> Option<(QiCutValue, QiCutCssAnimationTiming, usize)> {
+    let mut previous = frames.first()?;
+    let mut previous_at_us = (previous.progress * duration_us as f64).round() as u64;
+    if elapsed_us <= previous_at_us {
+        return Some((previous.value.clone(), previous.timing, 1));
+    }
+    for (index, next) in frames.iter().enumerate().skip(1) {
+        let next_at_us = (next.progress * duration_us as f64).round() as u64;
+        if elapsed_us <= next_at_us {
+            if elapsed_us == next_at_us {
+                return Some((next.value.clone(), next.timing, index + 1));
+            }
+            let segment_duration_us = next_at_us.checked_sub(previous_at_us)?;
+            if segment_duration_us == 0 {
+                previous = next;
+                previous_at_us = next_at_us;
+                continue;
+            }
+            let segment_progress =
+                (elapsed_us - previous_at_us) as f64 / segment_duration_us as f64;
+            let eased_progress =
+                qicut_css_animation_timing_value(previous.timing, segment_progress);
+            let value = qicut_interpolate_css_animation_value(
+                property,
+                &previous.value,
+                &next.value,
+                eased_progress,
+            )?;
+            let (easing, bezier) = qicut_css_animation_truncated_timing(
+                previous.timing,
+                segment_progress,
+                eased_progress,
+            )?;
+            return Some((
+                value,
+                QiCutCssAnimationTiming {
+                    easing,
+                    bezier,
+                    steps: None,
+                },
+                index,
+            ));
+        }
+        previous = next;
+        previous_at_us = next_at_us;
+    }
+    Some((previous.value.clone(), previous.timing, frames.len()))
 }
 
 fn qicut_freeze_css_animation_keyframes(
@@ -12479,7 +12750,7 @@ fn qicut_parse_css_animation_shorthand(
 ) -> Result<QiCutCssAnimationSpec, String> {
     let mut name = None;
     let mut duration = None;
-    let mut delay = None;
+    let mut delay: Option<i64> = None;
     let mut timing = None;
     let mut fill = None;
     let mut iteration_count = None;
@@ -12509,9 +12780,9 @@ fn qicut_parse_css_animation_shorthand(
             && !iteration_count_infinite
         {
             iteration_count = Some(0.0);
-        } else if let Some(time) = qicut_parse_css_time_allow_zero(token) {
+        } else if let Some(time) = qicut_parse_css_signed_time_allow_zero(token) {
             if duration.is_none() && time > 0 {
-                duration = Some(time);
+                duration = Some(time as u64);
             } else if duration.is_some() && delay.is_none() {
                 delay = Some(time);
             } else {
@@ -12590,7 +12861,7 @@ fn qicut_parse_css_animation_shorthand(
     if name.eq_ignore_ascii_case("none") {
         return Err("animation shorthand has no keyframe name".to_owned());
     }
-    let duration = duration.ok_or_else(|| "animation shorthand has no duration".to_owned())?;
+    let duration = duration.unwrap_or(0);
     let timing = timing.unwrap_or_else(|| {
         qicut_parse_css_animation_timing("ease").expect("CSS ease is a built-in timing curve")
     });
@@ -12607,7 +12878,7 @@ fn qicut_parse_css_animation_shorthand(
     })
 }
 
-fn qicut_parse_css_animation_delay(value: &str, clip_duration_us: u64) -> Option<u64> {
+fn qicut_parse_css_animation_delay(value: &str, clip_duration_us: u64) -> Option<i64> {
     let value = value.trim();
     if value.len() >= 6
         && value
@@ -12621,9 +12892,24 @@ fn qicut_parse_css_animation_delay(value: &str, clip_duration_us: u64) -> Option
             return None;
         }
         let offset = qicut_parse_css_time_allow_zero(offset.trim())?;
-        return clip_duration_us.checked_sub(offset);
+        return i64::try_from(clip_duration_us.checked_sub(offset)?).ok();
     }
-    qicut_parse_css_time_allow_zero(value)
+    qicut_parse_css_signed_time_allow_zero(value)
+}
+
+fn qicut_parse_css_signed_time_allow_zero(value: &str) -> Option<i64> {
+    let value = value.trim().to_ascii_lowercase();
+    if value == "0" {
+        return Some(0);
+    }
+    let (number, multiplier) = if let Some(number) = value.strip_suffix("ms") {
+        (number, 1_000.0_f64)
+    } else {
+        (value.strip_suffix('s')?, 1_000_000.0_f64)
+    };
+    let micros = number.trim().parse::<f64>().ok()? * multiplier;
+    (micros.is_finite() && (-86_400_000_000.0..=86_400_000_000.0).contains(&micros))
+        .then_some(micros.round() as i64)
 }
 
 fn qicut_parse_css_time(value: &str) -> Option<u64> {
