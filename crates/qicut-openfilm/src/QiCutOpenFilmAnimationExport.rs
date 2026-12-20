@@ -424,6 +424,15 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
                     | QiCutAnimatedProperty::Scale
                     | QiCutAnimatedProperty::RotationDeg
                     | QiCutAnimatedProperty::Opacity
+                    | QiCutAnimatedProperty::FilterBrightness
+                    | QiCutAnimatedProperty::FilterContrast
+                    | QiCutAnimatedProperty::FilterSaturation
+                    | QiCutAnimatedProperty::FilterHueDeg
+                    | QiCutAnimatedProperty::FilterGrayscale
+                    | QiCutAnimatedProperty::FilterSepia
+                    | QiCutAnimatedProperty::FilterInvert
+                    | QiCutAnimatedProperty::FilterBlurPx
+                    | QiCutAnimatedProperty::FilterGlowPx
                     | QiCutAnimatedProperty::BackgroundGradientPosition
                     | QiCutAnimatedProperty::BackgroundGradientSize
                     | QiCutAnimatedProperty::BackgroundImagePosition
@@ -505,6 +514,15 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
             QiCutAnimatedProperty::Scale => "scale".to_owned(),
             QiCutAnimatedProperty::RotationDeg => "rotation".to_owned(),
             QiCutAnimatedProperty::Opacity => "opacity".to_owned(),
+            QiCutAnimatedProperty::FilterBrightness => "filter_brightness".to_owned(),
+            QiCutAnimatedProperty::FilterContrast => "filter_contrast".to_owned(),
+            QiCutAnimatedProperty::FilterSaturation => "filter_saturation".to_owned(),
+            QiCutAnimatedProperty::FilterHueDeg => "filter_hue".to_owned(),
+            QiCutAnimatedProperty::FilterGrayscale => "filter_grayscale".to_owned(),
+            QiCutAnimatedProperty::FilterSepia => "filter_sepia".to_owned(),
+            QiCutAnimatedProperty::FilterInvert => "filter_invert".to_owned(),
+            QiCutAnimatedProperty::FilterBlurPx => "filter_blur".to_owned(),
+            QiCutAnimatedProperty::FilterGlowPx => "filter_glow".to_owned(),
             QiCutAnimatedProperty::BackgroundGradientPosition => "background_position".to_owned(),
             QiCutAnimatedProperty::BackgroundGradientSize => "background_size".to_owned(),
             QiCutAnimatedProperty::BackgroundImagePosition => {
@@ -564,6 +582,13 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
             };
             keyframes.push(format!(
                 "@property {variable} {{ syntax: '<color>'; inherits: false; initial-value: transparent; }}\n"
+            ));
+        }
+        if let Some((property, syntax, initial_value)) =
+            qicut_openfilm_filter_property_registration(track.property)
+        {
+            keyframes.push(format!(
+                "@property {property} {{ syntax: '{syntax}'; inherits: false; initial-value: {initial_value}; }}\n"
             ));
         }
         let mut definition = format!("@keyframes {name} {{\n");
@@ -1342,6 +1367,23 @@ fn qicut_openfilm_animation_property_name(property: QiCutAnimatedProperty) -> Op
         | QiCutAnimatedProperty::TextColor
         | QiCutAnimatedProperty::ShapeColor
         | QiCutAnimatedProperty::Text => return None,
+    })
+}
+
+fn qicut_openfilm_filter_property_registration(
+    property: QiCutAnimatedProperty,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    Some(match property {
+        QiCutAnimatedProperty::FilterBrightness => ("--fx-brightness", "<percentage>", "100%"),
+        QiCutAnimatedProperty::FilterContrast => ("--fx-contrast", "<percentage>", "100%"),
+        QiCutAnimatedProperty::FilterSaturation => ("--fx-saturate", "<percentage>", "100%"),
+        QiCutAnimatedProperty::FilterHueDeg => ("--fx-hue", "<angle>", "0deg"),
+        QiCutAnimatedProperty::FilterGrayscale => ("--fx-grayscale", "<percentage>", "0%"),
+        QiCutAnimatedProperty::FilterSepia => ("--fx-sepia", "<percentage>", "0%"),
+        QiCutAnimatedProperty::FilterInvert => ("--fx-invert", "<percentage>", "0%"),
+        QiCutAnimatedProperty::FilterBlurPx => ("--fx-blur", "<length>", "0px"),
+        QiCutAnimatedProperty::FilterGlowPx => ("--fx-glow", "<length>", "0px"),
+        _ => return None,
     })
 }
 

@@ -33,6 +33,23 @@ fn qicut_openfilm_composition_transform_animation_is_supported(
     )
 }
 
+fn qicut_openfilm_composition_filter_animation_is_supported(
+    property: QiCutAnimatedProperty,
+) -> bool {
+    matches!(
+        property,
+        QiCutAnimatedProperty::FilterBrightness
+            | QiCutAnimatedProperty::FilterContrast
+            | QiCutAnimatedProperty::FilterSaturation
+            | QiCutAnimatedProperty::FilterHueDeg
+            | QiCutAnimatedProperty::FilterGrayscale
+            | QiCutAnimatedProperty::FilterSepia
+            | QiCutAnimatedProperty::FilterInvert
+            | QiCutAnimatedProperty::FilterBlurPx
+            | QiCutAnimatedProperty::FilterGlowPx
+    )
+}
+
 fn qicut_openfilm_composition_layer_animations_are_supported(
     layer: &QiCutLayer,
     duration_us: u64,
@@ -41,8 +58,29 @@ fn qicut_openfilm_composition_layer_animations_are_supported(
         return true;
     }
 
+    let has_lut_effect = layer
+        .visual
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, QiCutEffect::Lut3d { .. }));
+    if has_lut_effect
+        && layer.animations.iter().any(|track| {
+            qicut_openfilm_composition_filter_animation_is_supported(track.property)
+                && (matches!(
+                    track.property,
+                    QiCutAnimatedProperty::FilterBlurPx | QiCutAnimatedProperty::FilterGlowPx
+                ) || !layer.visual.effects.iter().any(|effect| {
+                    qicut_openfilm_page_filter_animation_property_for_effect(effect)
+                        == Some(track.property)
+                }))
+        })
+    {
+        return false;
+    }
+
     let css_properties_supported = layer.animations.iter().all(|track| {
         qicut_openfilm_composition_transform_animation_is_supported(track.property)
+            || qicut_openfilm_composition_filter_animation_is_supported(track.property)
             || match &layer.content {
                 QiCutLayerContent::Text {
                     text_gradient_fill: Some(_),
@@ -545,11 +583,9 @@ pub(super) fn qicut_openfilm_static_composition_page(
             .filter(|effect| !matches!(effect, QiCutEffect::Lut3d { .. }))
             .cloned()
             .collect::<Vec<_>>();
-        if !css_effects.is_empty() {
-            styles.push(format!(
-                "filter:{}",
-                qicut_openfilm_page_filter(&css_effects)?
-            ));
+        let css_filter = qicut_openfilm_page_filter(&css_effects, &layer.animations)?;
+        if !css_filter.is_empty() {
+            styles.push(format!("filter:{css_filter}"));
         }
         let layer_css_animation_tracks = layer
             .animations
@@ -1121,6 +1157,7 @@ fn qicut_openfilm_page_effects_supported(effects: &[QiCutEffect]) -> bool {
                 | QiCutEffect::FilterContrast { .. }
                 | QiCutEffect::FilterSaturation { .. }
                 | QiCutEffect::FilterGrayscale { .. }
+                | QiCutEffect::FilterSepia { .. }
                 | QiCutEffect::FilterInvert { .. }
         ) {
             return false;
@@ -1159,62 +1196,195 @@ fn qicut_openfilm_page_lut_path_is_safe(path: &str) -> bool {
         })
 }
 
-fn qicut_openfilm_page_filter(effects: &[QiCutEffect]) -> Option<String> {
-    effects
-        .iter()
-        .map(|effect| {
-            Some(match effect {
-                QiCutEffect::GaussianBlur { sigma_px } => {
-                    format!("blur({}px)", qicut_openfilm_page_number(*sigma_px))
-                }
-                QiCutEffect::CssGlow { sigma_px } => format!(
-                    "drop-shadow(0px 0px {}px rgba(255, 255, 255, 0.85))",
-                    qicut_openfilm_page_number(*sigma_px)
-                ),
-                QiCutEffect::CssDropShadow {
-                    offset_x_px,
-                    offset_y_px,
-                    sigma_px,
-                    color,
-                    alpha,
-                } => {
-                    let red = u8::from_str_radix(color.get(0..2)?, 16).ok()?;
-                    let green = u8::from_str_radix(color.get(2..4)?, 16).ok()?;
-                    let blue = u8::from_str_radix(color.get(4..6)?, 16).ok()?;
-                    format!(
-                        "drop-shadow({}px {}px {}px rgba({red}, {green}, {blue}, {}))",
-                        qicut_openfilm_page_number(*offset_x_px),
-                        qicut_openfilm_page_number(*offset_y_px),
-                        qicut_openfilm_page_number(*sigma_px),
-                        qicut_openfilm_page_number(*alpha)
-                    )
-                }
-                QiCutEffect::Hue { degrees } => {
-                    format!("hue-rotate({}deg)", qicut_openfilm_page_number(*degrees))
-                }
-                QiCutEffect::FilterBrightness { factor } => {
-                    format!("brightness({})", qicut_openfilm_page_number(*factor))
-                }
-                QiCutEffect::FilterContrast { factor } => {
-                    format!("contrast({})", qicut_openfilm_page_number(*factor))
-                }
-                QiCutEffect::FilterSaturation { factor } => {
-                    format!("saturate({})", qicut_openfilm_page_number(*factor))
-                }
-                QiCutEffect::FilterGrayscale { amount } => {
-                    format!("grayscale({})", qicut_openfilm_page_number(*amount))
-                }
-                QiCutEffect::FilterSepia { amount } => {
-                    format!("sepia({})", qicut_openfilm_page_number(*amount))
-                }
-                QiCutEffect::FilterInvert { amount } => {
-                    format!("invert({})", qicut_openfilm_page_number(*amount))
-                }
-                _ => return None,
-            })
+fn qicut_openfilm_page_filter_animation_property_for_effect(
+    effect: &QiCutEffect,
+) -> Option<QiCutAnimatedProperty> {
+    Some(match effect {
+        QiCutEffect::GaussianBlur { .. } => QiCutAnimatedProperty::FilterBlurPx,
+        QiCutEffect::CssGlow { .. } => QiCutAnimatedProperty::FilterGlowPx,
+        QiCutEffect::Hue { .. } => QiCutAnimatedProperty::FilterHueDeg,
+        QiCutEffect::FilterBrightness { .. } => QiCutAnimatedProperty::FilterBrightness,
+        QiCutEffect::FilterContrast { .. } => QiCutAnimatedProperty::FilterContrast,
+        QiCutEffect::FilterSaturation { .. } => QiCutAnimatedProperty::FilterSaturation,
+        QiCutEffect::FilterGrayscale { .. } => QiCutAnimatedProperty::FilterGrayscale,
+        QiCutEffect::FilterSepia { .. } => QiCutAnimatedProperty::FilterSepia,
+        QiCutEffect::FilterInvert { .. } => QiCutAnimatedProperty::FilterInvert,
+        _ => return None,
+    })
+}
+
+fn qicut_openfilm_page_filter_animation_function(
+    property: QiCutAnimatedProperty,
+    fallback: &str,
+) -> Option<String> {
+    Some(match property {
+        QiCutAnimatedProperty::FilterBrightness => {
+            format!("brightness(var(--fx-brightness, {fallback}))")
+        }
+        QiCutAnimatedProperty::FilterContrast => {
+            format!("contrast(var(--fx-contrast, {fallback}))")
+        }
+        QiCutAnimatedProperty::FilterSaturation => {
+            format!("saturate(var(--fx-saturate, {fallback}))")
+        }
+        QiCutAnimatedProperty::FilterHueDeg => {
+            format!("hue-rotate(var(--fx-hue, {fallback}))")
+        }
+        QiCutAnimatedProperty::FilterGrayscale => {
+            format!("grayscale(var(--fx-grayscale, {fallback}))")
+        }
+        QiCutAnimatedProperty::FilterSepia => {
+            format!("sepia(var(--fx-sepia, {fallback}))")
+        }
+        QiCutAnimatedProperty::FilterInvert => {
+            format!("invert(var(--fx-invert, {fallback}))")
+        }
+        QiCutAnimatedProperty::FilterBlurPx => {
+            format!("blur(var(--fx-blur, {fallback}))")
+        }
+        QiCutAnimatedProperty::FilterGlowPx => {
+            format!("drop-shadow(0px 0px var(--fx-glow, {fallback}) rgba(255, 255, 255, 0.85))")
+        }
+        _ => return None,
+    })
+}
+
+fn qicut_openfilm_page_filter(
+    effects: &[QiCutEffect],
+    animations: &[qicut_project::QiCutAnimationTrack],
+) -> Option<String> {
+    let has_animation = |property| animations.iter().any(|track| track.property == property);
+    let effect_has_animation = |property| {
+        effects.iter().any(|effect| {
+            qicut_openfilm_page_filter_animation_property_for_effect(effect) == Some(property)
         })
-        .collect::<Option<Vec<_>>>()
-        .map(|filters| filters.join(" "))
+    };
+    let mut filters = Vec::new();
+
+    for (property, fallback) in [
+        (QiCutAnimatedProperty::FilterBlurPx, "0px"),
+        (QiCutAnimatedProperty::FilterGlowPx, "0px"),
+    ] {
+        if has_animation(property) {
+            let effect_fallback = effects.iter().find_map(|effect| match (property, effect) {
+                (QiCutAnimatedProperty::FilterBlurPx, QiCutEffect::GaussianBlur { sigma_px })
+                | (QiCutAnimatedProperty::FilterGlowPx, QiCutEffect::CssGlow { sigma_px }) => {
+                    Some(format!("{}px", qicut_openfilm_page_number(*sigma_px)))
+                }
+                _ => None,
+            });
+            filters.push(qicut_openfilm_page_filter_animation_function(
+                property,
+                effect_fallback.as_deref().unwrap_or(fallback),
+            )?);
+        }
+    }
+
+    for track in animations.iter().filter(|track| {
+        qicut_openfilm_composition_filter_animation_is_supported(track.property)
+            && !matches!(
+                track.property,
+                QiCutAnimatedProperty::FilterBlurPx | QiCutAnimatedProperty::FilterGlowPx
+            )
+            && !effect_has_animation(track.property)
+    }) {
+        let fallback = match track.property {
+            QiCutAnimatedProperty::FilterBrightness
+            | QiCutAnimatedProperty::FilterContrast
+            | QiCutAnimatedProperty::FilterSaturation => "100%",
+            QiCutAnimatedProperty::FilterHueDeg => "0deg",
+            _ => "0%",
+        };
+        filters.push(qicut_openfilm_page_filter_animation_function(
+            track.property,
+            fallback,
+        )?);
+    }
+
+    for effect in effects {
+        let property = qicut_openfilm_page_filter_animation_property_for_effect(effect);
+        if let Some(property) = property
+            && has_animation(property)
+        {
+            if matches!(
+                property,
+                QiCutAnimatedProperty::FilterBlurPx | QiCutAnimatedProperty::FilterGlowPx
+            ) {
+                continue;
+            }
+            let fallback = match effect {
+                QiCutEffect::Hue { degrees } => {
+                    format!("{}deg", qicut_openfilm_page_number(*degrees))
+                }
+                QiCutEffect::FilterBrightness { factor }
+                | QiCutEffect::FilterContrast { factor }
+                | QiCutEffect::FilterSaturation { factor } => {
+                    format!("{}%", qicut_openfilm_page_number(*factor * 100.0))
+                }
+                QiCutEffect::FilterGrayscale { amount }
+                | QiCutEffect::FilterSepia { amount }
+                | QiCutEffect::FilterInvert { amount } => {
+                    format!("{}%", qicut_openfilm_page_number(*amount * 100.0))
+                }
+                _ => continue,
+            };
+            filters.push(qicut_openfilm_page_filter_animation_function(
+                property, &fallback,
+            )?);
+            continue;
+        }
+
+        filters.push(match effect {
+            QiCutEffect::GaussianBlur { sigma_px } => {
+                format!("blur({}px)", qicut_openfilm_page_number(*sigma_px))
+            }
+            QiCutEffect::CssGlow { sigma_px } => format!(
+                "drop-shadow(0px 0px {}px rgba(255, 255, 255, 0.85))",
+                qicut_openfilm_page_number(*sigma_px)
+            ),
+            QiCutEffect::CssDropShadow {
+                offset_x_px,
+                offset_y_px,
+                sigma_px,
+                color,
+                alpha,
+            } => {
+                let red = u8::from_str_radix(color.get(0..2)?, 16).ok()?;
+                let green = u8::from_str_radix(color.get(2..4)?, 16).ok()?;
+                let blue = u8::from_str_radix(color.get(4..6)?, 16).ok()?;
+                format!(
+                    "drop-shadow({}px {}px {}px rgba({red}, {green}, {blue}, {}))",
+                    qicut_openfilm_page_number(*offset_x_px),
+                    qicut_openfilm_page_number(*offset_y_px),
+                    qicut_openfilm_page_number(*sigma_px),
+                    qicut_openfilm_page_number(*alpha)
+                )
+            }
+            QiCutEffect::Hue { degrees } => {
+                format!("hue-rotate({}deg)", qicut_openfilm_page_number(*degrees))
+            }
+            QiCutEffect::FilterBrightness { factor } => {
+                format!("brightness({})", qicut_openfilm_page_number(*factor))
+            }
+            QiCutEffect::FilterContrast { factor } => {
+                format!("contrast({})", qicut_openfilm_page_number(*factor))
+            }
+            QiCutEffect::FilterSaturation { factor } => {
+                format!("saturate({})", qicut_openfilm_page_number(*factor))
+            }
+            QiCutEffect::FilterGrayscale { amount } => {
+                format!("grayscale({})", qicut_openfilm_page_number(*amount))
+            }
+            QiCutEffect::FilterSepia { amount } => {
+                format!("sepia({})", qicut_openfilm_page_number(*amount))
+            }
+            QiCutEffect::FilterInvert { amount } => {
+                format!("invert({})", qicut_openfilm_page_number(*amount))
+            }
+            _ => return None,
+        });
+    }
+    Some(filters.join(" "))
 }
 
 fn qicut_openfilm_page_number(value: f64) -> String {
