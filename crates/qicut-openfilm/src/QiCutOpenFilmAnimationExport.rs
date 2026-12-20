@@ -408,13 +408,14 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations(
         return QiCutOpenFilmAnimationCss::default();
     }
     if duration_us == 0
-        || tracks.len() > 3
+        || tracks.len() > 5
         || tracks.iter().any(|track| {
             !matches!(
                 track.property,
                 QiCutAnimatedProperty::BackgroundGradientPosition
                     | QiCutAnimatedProperty::BackgroundGradientSize
                     | QiCutAnimatedProperty::BackgroundImagePosition
+                    | QiCutAnimatedProperty::BackgroundImageSize
                     | QiCutAnimatedProperty::TextGradientPosition
                     | QiCutAnimatedProperty::TextGradientSize
                     | QiCutAnimatedProperty::TextColor
@@ -479,6 +480,7 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations(
             QiCutAnimatedProperty::BackgroundGradientPosition => "background_position",
             QiCutAnimatedProperty::BackgroundGradientSize => "background_size",
             QiCutAnimatedProperty::BackgroundImagePosition => "background_image_position",
+            QiCutAnimatedProperty::BackgroundImageSize => "background_image_size",
             QiCutAnimatedProperty::TextGradientPosition => "text_gradient_position",
             QiCutAnimatedProperty::TextGradientSize => "text_gradient_size",
             QiCutAnimatedProperty::TextColor => "text_color",
@@ -1253,6 +1255,7 @@ fn qicut_openfilm_animation_property_name(property: QiCutAnimatedProperty) -> Op
         | QiCutAnimatedProperty::BackgroundGradientPosition
         | QiCutAnimatedProperty::BackgroundGradientSize
         | QiCutAnimatedProperty::BackgroundImagePosition
+        | QiCutAnimatedProperty::BackgroundImageSize
         | QiCutAnimatedProperty::TextGradientPosition
         | QiCutAnimatedProperty::TextGradientSize
         | QiCutAnimatedProperty::TextColor
@@ -1534,7 +1537,15 @@ fn qicut_openfilm_animation_declaration(
         QiCutAnimatedProperty::BackgroundImagePosition => {
             let (x, y) = vector?;
             format!(
-                "object-position: {}% {}%;",
+                "background-position: {}% {}%;",
+                qicut_openfilm_animation_number(x),
+                qicut_openfilm_animation_number(y)
+            )
+        }
+        QiCutAnimatedProperty::BackgroundImageSize => {
+            let (x, y) = vector?;
+            format!(
+                "background-size: {}% {}%;",
                 qicut_openfilm_animation_number(x),
                 qicut_openfilm_animation_number(y)
             )

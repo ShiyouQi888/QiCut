@@ -20391,6 +20391,7 @@ pub(super) fn qicut_selected_clip_animation_value(
             | QiCutAnimatedProperty::BackgroundGradientPosition
             | QiCutAnimatedProperty::BackgroundGradientSize
             | QiCutAnimatedProperty::BackgroundImagePosition
+            | QiCutAnimatedProperty::BackgroundImageSize
             | QiCutAnimatedProperty::TextColor => None,
             QiCutAnimatedProperty::MaskRotationDeg => Some(QiCutValue::Scalar {
                 value: clip.visual.mask.unwrap_or_default().rotation_deg,
@@ -20564,6 +20565,7 @@ pub(super) fn qicut_selected_clip_static_transform_value(
         | QiCutAnimatedProperty::BackgroundGradientPosition
         | QiCutAnimatedProperty::BackgroundGradientSize
         | QiCutAnimatedProperty::BackgroundImagePosition
+        | QiCutAnimatedProperty::BackgroundImageSize
         | QiCutAnimatedProperty::TextColor => None,
         QiCutAnimatedProperty::MaskRotationDeg => {
             Some(format!("{:.3}", clip.visual.mask?.rotation_deg))
@@ -21555,7 +21557,8 @@ fn qicut_parse_clip_keyframe_value(
         | QiCutAnimatedProperty::TextGradientSize
         | QiCutAnimatedProperty::BackgroundGradientPosition
         | QiCutAnimatedProperty::BackgroundGradientSize
-        | QiCutAnimatedProperty::BackgroundImagePosition => {
+        | QiCutAnimatedProperty::BackgroundImagePosition
+        | QiCutAnimatedProperty::BackgroundImageSize => {
             let mut parts = value_text.split(',');
             let x = parse_number(parts.next().unwrap_or_default())?;
             let y = parse_number(parts.next().unwrap_or_default())?;
@@ -21614,6 +21617,12 @@ fn qicut_parse_clip_keyframe_value(
                     return Err(
                         "Background image position must be between -10000 and 10000 percent"
                             .to_owned(),
+                    );
+                }
+            } else if property == QiCutAnimatedProperty::BackgroundImageSize {
+                if !(0.01..=10_000.0).contains(&x) || !(0.01..=10_000.0).contains(&y) {
+                    return Err(
+                        "Background image size must be between 0.01 and 10000 percent".to_owned(),
                     );
                 }
             } else if !(0.01..=32.0).contains(&x) || !(0.01..=32.0).contains(&y) {
@@ -27743,6 +27752,13 @@ fn qicut_composition_layer_animation_baseline(
                 y: visual.object_position.y_percent,
             })
         }
+        QiCutAnimatedProperty::BackgroundImageSize => {
+            let qicut_project::QiCutLayerContent::Asset { .. } = &layer.content else {
+                return None;
+            };
+            (visual.fit == qicut_project::QiCutObjectFit::Fill)
+                .then_some(QiCutValue::Vector2 { x: 100.0, y: 100.0 })
+        }
         QiCutAnimatedProperty::BackgroundGradientSize => {
             let qicut_project::QiCutLayerContent::Svg {
                 background_gradient: Some(gradient),
@@ -27910,6 +27926,13 @@ fn qicut_composition_layer_static_transform_value(
                 "{:.3}, {:.3}",
                 visual.object_position.x_percent, visual.object_position.y_percent
             ))
+        }
+        QiCutAnimatedProperty::BackgroundImageSize => {
+            let qicut_project::QiCutLayerContent::Asset { .. } = &layer.content else {
+                return None;
+            };
+            (visual.fit == qicut_project::QiCutObjectFit::Fill)
+                .then(|| format!("{:.3}, {:.3}", 100.0, 100.0))
         }
         QiCutAnimatedProperty::BackgroundGradientSize => {
             let qicut_project::QiCutLayerContent::Svg {
@@ -28172,6 +28195,27 @@ fn qicut_set_selected_composition_layer_static_transform(
         return qicut_apply_command(
             QiCutEditCommand::SetLayerVisual { layer_id, visual },
             format!("Set composition background image position to {x:.3}, {y:.3}%"),
+        );
+    }
+    if property == QiCutAnimatedProperty::BackgroundImageSize {
+        let QiCutValue::Vector2 { x, y } = value else {
+            return Err("Background image size requires an x, y vector".to_owned());
+        };
+        if !matches!(
+            layer.content,
+            qicut_project::QiCutLayerContent::Asset { .. }
+        ) || (x - 100.0).abs() > f64::EPSILON
+            || (y - 100.0).abs() > f64::EPSILON
+        {
+            return Err(
+                "Static image background size is editable as 100%, 100%; use keyframes for animated percentage sizes"
+                    .to_owned(),
+            );
+        }
+        visual.fit = qicut_project::QiCutObjectFit::Fill;
+        return qicut_apply_command(
+            QiCutEditCommand::SetLayerVisual { layer_id, visual },
+            format!("Set composition background image size to {x:.3}, {y:.3}%"),
         );
     }
     let status = match (property, value) {

@@ -82,10 +82,13 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                 && animation.shorthand.is_some()
                 && animation.diagnostics.is_empty()
         } else if matches!(&layer.content, QiCutLayerContent::Asset { .. })
-            && layer
-                .animations
-                .iter()
-                .all(|track| track.property == QiCutAnimatedProperty::BackgroundImagePosition)
+            && layer.animations.iter().all(|track| {
+                matches!(
+                    track.property,
+                    QiCutAnimatedProperty::BackgroundImagePosition
+                        | QiCutAnimatedProperty::BackgroundImageSize
+                )
+            })
         {
             let animation = qicut_serialize_openfilm_css_property_animations(
                 &layer.animations,
@@ -471,15 +474,21 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 qicut_openfilm_page_filter(&css_effects)?
             ));
         }
-        let image_position_tracks = layer
+        let image_geometry_tracks = layer
             .animations
             .iter()
-            .filter(|track| track.property == QiCutAnimatedProperty::BackgroundImagePosition)
+            .filter(|track| {
+                matches!(
+                    track.property,
+                    QiCutAnimatedProperty::BackgroundImagePosition
+                        | QiCutAnimatedProperty::BackgroundImageSize
+                )
+            })
             .cloned()
             .collect::<Vec<_>>();
-        if !image_position_tracks.is_empty() {
+        if !image_geometry_tracks.is_empty() {
             let animation = qicut_serialize_openfilm_css_property_animations(
-                &image_position_tracks,
+                &image_geometry_tracks,
                 index,
                 composition.duration_us,
             );
@@ -774,21 +783,24 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 {
                     return None;
                 }
-                styles.push(match visual.fit {
-                    qicut_project::QiCutObjectFit::Contain => "object-fit:contain".to_owned(),
-                    qicut_project::QiCutObjectFit::Cover => "object-fit:cover".to_owned(),
-                    qicut_project::QiCutObjectFit::Fill => "object-fit:fill".to_owned(),
-                });
-                if visual.object_position != Default::default() {
-                    styles.push(format!(
-                        "object-position:{}% {}%",
-                        qicut_openfilm_number(visual.object_position.x_percent),
-                        qicut_openfilm_number(visual.object_position.y_percent)
-                    ));
-                }
+                let background_size = match visual.fit {
+                    qicut_project::QiCutObjectFit::Contain => "contain",
+                    qicut_project::QiCutObjectFit::Cover => "cover",
+                    qicut_project::QiCutObjectFit::Fill => "100% 100%",
+                };
+                styles.push(format!(
+                    "background-image:url('{}')",
+                    qicut_openfilm_css_string(relative_path)
+                ));
+                styles.push("background-repeat:no-repeat".to_owned());
+                styles.push(format!("background-size:{background_size}"));
+                styles.push(format!(
+                    "background-position:{}% {}%",
+                    qicut_openfilm_number(visual.object_position.x_percent),
+                    qicut_openfilm_number(visual.object_position.y_percent)
+                ));
                 page.push_str(&format!(
-                    "<img id=\"qicut-layer-{index:04}\" src=\"{}\" alt=\"\" style=\"{}\">\n",
-                    qicut_openfilm_page_escape_attribute(relative_path),
+                    "<div id=\"qicut-layer-{index:04}\" style=\"{}\"></div>\n",
                     qicut_openfilm_page_escape_attribute(&styles.join(";"))
                 ));
             }

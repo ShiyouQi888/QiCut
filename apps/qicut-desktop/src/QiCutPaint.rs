@@ -10391,6 +10391,7 @@ fn qicut_timeline_keyframe_color(property: QiCutAnimatedProperty) -> COLORREF {
         | QiCutAnimatedProperty::TextColor
         | QiCutAnimatedProperty::BackgroundGradientPosition
         | QiCutAnimatedProperty::BackgroundImagePosition
+        | QiCutAnimatedProperty::BackgroundImageSize
         | QiCutAnimatedProperty::BackgroundGradientSize => QICUT_OVERLAY_TRACK,
         QiCutAnimatedProperty::FilterBrightness
         | QiCutAnimatedProperty::FilterContrast
@@ -10427,6 +10428,7 @@ fn qicut_timeline_motion_property_label(property: QiCutAnimatedProperty) -> &'st
         QiCutAnimatedProperty::TextColor => "Text color",
         QiCutAnimatedProperty::BackgroundGradientPosition => "Background gradient position",
         QiCutAnimatedProperty::BackgroundImagePosition => "Background image position",
+        QiCutAnimatedProperty::BackgroundImageSize => "Background image size",
         QiCutAnimatedProperty::BackgroundGradientSize => "Background gradient size",
         QiCutAnimatedProperty::MaskRotationDeg => "Mask rot",
         QiCutAnimatedProperty::MaskFeatherPercent => "Feather",

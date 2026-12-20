@@ -360,6 +360,7 @@ struct QiCutCssPropertyKeyframe {
     progress: f64,
     value: QiCutValue,
     translate_percent_axes: u8,
+    background_size_contains_auto: bool,
     deferred_transform_declarations: Option<Arc<[(String, String)]>>,
     timing: Option<QiCutCssAnimationTiming>,
 }
@@ -368,6 +369,7 @@ struct QiCutCssPropertyKeyframe {
 struct QiCutCssKeyframeMetadata {
     source_is_stroke_dashoffset: bool,
     translate_percent_axes: u8,
+    background_size_contains_auto: bool,
     deferred_transform_declarations: Option<Arc<[(String, String)]>>,
     timing: Option<QiCutCssAnimationTiming>,
 }
@@ -2492,7 +2494,11 @@ impl QiCutOpenFilmImporter {
                     }
                 }
                 layer_animations.retain(|track| {
-                    track.property != QiCutAnimatedProperty::BackgroundImagePosition
+                    !matches!(
+                        track.property,
+                        QiCutAnimatedProperty::BackgroundImagePosition
+                            | QiCutAnimatedProperty::BackgroundImageSize
+                    )
                 });
             }
             if is_svg {
@@ -4839,7 +4845,12 @@ fn qicut_resolve_css_gradient_animation_property(
         QiCutAnimatedProperty::BackgroundGradientPosition if single_image_background => {
             QiCutAnimatedProperty::BackgroundImagePosition
         }
-        QiCutAnimatedProperty::BackgroundGradientSize if single_image_background => return None,
+        QiCutAnimatedProperty::BackgroundGradientSize if single_image_background => {
+            if !qicut_page_background_image_size_animation_is_supported(declarations) {
+                return None;
+            }
+            QiCutAnimatedProperty::BackgroundImageSize
+        }
         QiCutAnimatedProperty::BackgroundGradientPosition if text_gradient => {
             QiCutAnimatedProperty::TextGradientPosition
         }
@@ -4854,6 +4865,19 @@ fn qicut_resolve_css_gradient_animation_property(
         }
         _ => return None,
     })
+}
+
+fn qicut_page_background_image_size_animation_is_supported(
+    declarations: &[(String, String)],
+) -> bool {
+    let layer_declarations = qicut_page_background_layer_declarations(declarations, 0);
+    let Some(size) = qicut_page_css_value(&layer_declarations, "background-size") else {
+        return false;
+    };
+    let tokens = qicut_page_css_space_tokens(size);
+    tokens.len() == 2
+        && tokens[0].trim().eq_ignore_ascii_case("100%")
+        && tokens[1].trim().eq_ignore_ascii_case("100%")
 }
 
 fn qicut_resolve_page_text_fills(
@@ -8656,6 +8680,17 @@ fn qicut_parse_css_keyframes(
                         QiCutCssKeyframeMetadata {
                             source_is_stroke_dashoffset,
                             translate_percent_axes,
+                            background_size_contains_auto: qicut_page_css_value(
+                                &declarations,
+                                "background-size",
+                            )
+                            .is_some_and(|value| {
+                                qicut_css_split_top_level(value, ',').iter().any(|layer| {
+                                    qicut_page_css_space_tokens(layer)
+                                        .iter()
+                                        .any(|token| token.eq_ignore_ascii_case("auto"))
+                                })
+                            }),
                             deferred_transform_declarations,
                             timing: keyframe_timing,
                         },
@@ -9770,6 +9805,7 @@ fn qicut_css_push_keyframe(
     let QiCutCssKeyframeMetadata {
         source_is_stroke_dashoffset,
         translate_percent_axes,
+        background_size_contains_auto,
         deferred_transform_declarations,
         timing,
     } = metadata;
@@ -9808,6 +9844,7 @@ fn qicut_css_push_keyframe(
             frame.progress == progress
                 && frame.value == value
                 && frame.translate_percent_axes == translate_percent_axes
+                && frame.background_size_contains_auto == background_size_contains_auto
                 && frame.deferred_transform_declarations == deferred_transform_declarations
         }) {
             if timing.is_some() {
@@ -9819,6 +9856,7 @@ fn qicut_css_push_keyframe(
             progress,
             value,
             translate_percent_axes,
+            background_size_contains_auto,
             deferred_transform_declarations,
             timing,
         };
@@ -9833,6 +9871,7 @@ fn qicut_css_push_keyframe(
                 progress,
                 value,
                 translate_percent_axes,
+                background_size_contains_auto,
                 deferred_transform_declarations,
                 timing,
             }],
@@ -10693,6 +10732,7 @@ fn qicut_css_clip_path_visual_tracks(
             progress: frame.progress,
             value,
             translate_percent_axes: 0,
+            background_size_contains_auto: false,
             deferred_transform_declarations: None,
             timing: frame.timing,
         };
@@ -11354,6 +11394,19 @@ fn qicut_parse_css_visual_animation_from_declarations(
             };
             css_track.property = property;
         }
+        if css_track.property == QiCutAnimatedProperty::BackgroundImageSize
+            && css_track
+                .frames
+                .iter()
+                .any(|frame| frame.background_size_contains_auto)
+        {
+            qicut_css_animation_warning(
+                element,
+                diagnostics,
+                "animated image background-size must use percentage width and height values; auto dimensions depend on intrinsic image aspect ratio",
+            );
+            continue;
+        }
         let is_transform_component = matches!(
             css_track.property,
             QiCutAnimatedProperty::Position
@@ -11656,6 +11709,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                     progress: 0.0,
                     value: baseline.clone(),
                     translate_percent_axes: 0,
+                    background_size_contains_auto: false,
                     deferred_transform_declarations: None,
                     timing: None,
                 },
@@ -11666,6 +11720,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 progress: 1.0,
                 value: baseline.clone(),
                 translate_percent_axes: 0,
+                background_size_contains_auto: false,
                 deferred_transform_declarations: None,
                 timing: None,
             });
@@ -13003,6 +13058,18 @@ fn qicut_css_visual_animation_baseline(
             let (x, y) = qicut_page_css_value(&layer_declarations, "background-position")
                 .and_then(qicut_page_parse_background_position)
                 .unwrap_or((0.0, 0.0));
+            QiCutValue::Vector2 { x, y }
+        }
+        QiCutAnimatedProperty::BackgroundImageSize => {
+            if !qicut_page_background_image_size_animation_is_supported(declarations) {
+                return QiCutValue::Vector2 { x: 100.0, y: 100.0 };
+            }
+            let layer_declarations = qicut_page_background_layer_declarations(declarations, 0);
+            let size =
+                qicut_page_css_value(&layer_declarations, "background-size").unwrap_or("100% 100%");
+            let tokens = qicut_page_css_space_tokens(size);
+            let x = qicut_page_parse_background_size_component(tokens[0]).unwrap_or(100.0);
+            let y = qicut_page_parse_background_size_component(tokens[1]).unwrap_or(100.0);
             QiCutValue::Vector2 { x, y }
         }
         QiCutAnimatedProperty::TextGradientPosition => {
@@ -15439,7 +15506,13 @@ async fn qicut_append_static_page_pseudo_layers(
             let animations = animation_result.tracks;
             let content_animations = animations
                 .iter()
-                .filter(|track| track.property != QiCutAnimatedProperty::BackgroundImagePosition)
+                .filter(|track| {
+                    !matches!(
+                        track.property,
+                        QiCutAnimatedProperty::BackgroundImagePosition
+                            | QiCutAnimatedProperty::BackgroundImageSize
+                    )
+                })
                 .cloned()
                 .collect::<Vec<_>>();
             if !background_paints.is_empty() {

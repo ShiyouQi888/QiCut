@@ -3424,6 +3424,7 @@ pub enum QiCutAnimatedProperty {
     BackgroundGradientPosition,
     BackgroundGradientSize,
     BackgroundImagePosition,
+    BackgroundImageSize,
     TextGradientPosition,
     TextGradientSize,
     TextColor,
@@ -5560,6 +5561,16 @@ impl QiCutProject {
                             "background_image_position_animation_on_non_asset_layer",
                             &animation_path,
                             "Background image position keyframes require a native image or video asset layer.",
+                        );
+                    }
+                    if animation.property == QiCutAnimatedProperty::BackgroundImageSize
+                        && !matches!(&layer.content, QiCutLayerContent::Asset { .. })
+                    {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "background_image_size_animation_on_non_asset_layer",
+                            &animation_path,
+                            "Background image size keyframes require a native image or video asset layer.",
                         );
                     }
                     if matches!(
