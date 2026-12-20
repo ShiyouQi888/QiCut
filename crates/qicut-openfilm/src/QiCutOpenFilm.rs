@@ -1753,6 +1753,8 @@ impl QiCutOpenFilmImporter {
                 (page_width, page_height),
                 &page.stylesheet_sources,
             );
+        let url_base_directories =
+            qicut_static_page_url_base_directories(root, &stylesheet_documents);
         qicut_import_openfilm_css_fonts(QiCutOpenFilmFontImport {
             project_root: root,
             documents: &stylesheet_documents,
@@ -2008,6 +2010,17 @@ impl QiCutOpenFilmImporter {
                 .next()
                 .is_some();
             let has_background = qicut_page_has_background(declarations, has_text);
+            let background_image_source = qicut_static_page_background_image_source(declarations);
+            let background_style_declarations = background_image_source.as_ref().map_or_else(
+                || declarations.clone(),
+                |_| {
+                    declarations
+                        .iter()
+                        .filter(|(property, _)| property != "background-image")
+                        .cloned()
+                        .collect()
+                },
+            );
             let has_border = declarations
                 .iter()
                 .any(|(property, _)| qicut_page_has_border_declaration(property));
@@ -2060,7 +2073,7 @@ impl QiCutOpenFilmImporter {
                 transform_reference_dimensions,
             } = match qicut_parse_page_layer_visual(
                 element,
-                declarations,
+                &background_style_declarations,
                 QiCutOpenFilmPageLayerLayout {
                     viewport_dimensions: qicut_page_containing_dimensions(
                         node_index,
@@ -2364,6 +2377,86 @@ impl QiCutOpenFilmImporter {
                     .collect();
                 pending_page_borders.push((node_index, border, layer_visual.clone(), animations));
             }
+            if let Some(image_source) = background_image_source.as_deref() {
+                match qicut_static_page_background_image_visual(declarations, &layer_visual) {
+                    Ok(background_visual) => {
+                        let mut asset_context = QiCutStaticPageImageAssetContext {
+                            root,
+                            page_dir,
+                            url_base_directories: &url_base_directories,
+                            media_probe: &self.media_probe,
+                            assets,
+                            asset_indices,
+                            media_infos,
+                        };
+                        match qicut_static_page_image_asset_id(
+                            &mut asset_context,
+                            image_source,
+                            used_ids,
+                        )
+                        .await
+                        {
+                            Ok(asset_id) => {
+                                let has_geometry_animation = layer_animations.iter().any(|track| {
+                                    matches!(
+                                        track.property,
+                                        QiCutAnimatedProperty::BackgroundGradientPosition
+                                            | QiCutAnimatedProperty::BackgroundGradientSize
+                                    )
+                                });
+                                if has_geometry_animation {
+                                    qicut_css_warning(
+                                        &mut page.diagnostics,
+                                        element,
+                                        "background-image",
+                                        "animated background size/position is not converted for raster URL images",
+                                    );
+                                }
+                                let image_animations = layer_animations
+                                    .iter()
+                                    .filter(|track| {
+                                        !matches!(
+                                            track.property,
+                                            QiCutAnimatedProperty::Text
+                                                | QiCutAnimatedProperty::StrokeTrimPercent
+                                                | QiCutAnimatedProperty::BackgroundGradientPosition
+                                                | QiCutAnimatedProperty::BackgroundGradientSize
+                                        )
+                                    })
+                                    .cloned()
+                                    .collect();
+                                layers.push(QiCutLayer {
+                                    id: qicut_unique_id(
+                                        "layer",
+                                        &format!("page_{node_index}_background_image"),
+                                        used_ids,
+                                    ),
+                                    name: element.attrs.get("id").cloned().unwrap_or_else(|| {
+                                        format!("{} background image", element.tag)
+                                    }),
+                                    content: QiCutLayerContent::Asset { asset_id },
+                                    visual: background_visual,
+                                    animations: image_animations,
+                                    text_animation: None,
+                                });
+                                layer_node_indexes.push((node_index, 1_u8));
+                            }
+                            Err(message) => qicut_css_warning(
+                                &mut page.diagnostics,
+                                element,
+                                "background-image",
+                                &message,
+                            ),
+                        }
+                    }
+                    Err(message) => qicut_css_warning(
+                        &mut page.diagnostics,
+                        element,
+                        "background-image",
+                        &message,
+                    ),
+                }
+            }
             if is_svg {
                 let circles: Vec<_> = page
                     .nodes
@@ -2519,7 +2612,7 @@ impl QiCutOpenFilmImporter {
                             animations: &background_animations,
                             line: element.line,
                         },
-                        declarations,
+                        &background_style_declarations,
                         has_text,
                     );
                 }
@@ -2729,7 +2822,7 @@ impl QiCutOpenFilmImporter {
                             animations: &layer_animations,
                             line: element.line,
                         },
-                        declarations,
+                        &background_style_declarations,
                         has_text,
                     );
                 }
@@ -3023,7 +3116,7 @@ impl QiCutOpenFilmImporter {
                             animations: &layer_animations,
                             line: element.line,
                         },
-                        declarations,
+                        &background_style_declarations,
                         has_text,
                     );
                 }
@@ -3067,13 +3160,10 @@ impl QiCutOpenFilmImporter {
                 timeline_start_us,
                 viewport_dimensions: (page_width, page_height),
             },
-            QiCutStaticPagePseudoAssetContext {
+            QiCutStaticPageImageAssetContext {
                 root,
                 page_dir,
-                url_base_directories: qicut_static_page_pseudo_url_base_directories(
-                    root,
-                    &stylesheet_documents,
-                ),
+                url_base_directories: &url_base_directories,
                 media_probe: &self.media_probe,
                 assets,
                 asset_indices,
@@ -14800,10 +14890,10 @@ struct QiCutStaticPagePseudoLayerContext<'a> {
     viewport_dimensions: (u32, u32),
 }
 
-struct QiCutStaticPagePseudoAssetContext<'a> {
+struct QiCutStaticPageImageAssetContext<'a> {
     root: &'a Path,
     page_dir: &'a Path,
-    url_base_directories: HashMap<String, BTreeSet<PathBuf>>,
+    url_base_directories: &'a HashMap<String, BTreeSet<PathBuf>>,
     media_probe: &'a QiCutMediaProbe,
     assets: &'a mut Vec<QiCutAsset>,
     asset_indices: &'a mut HashMap<String, usize>,
@@ -14817,7 +14907,7 @@ enum QiCutStaticPageGeneratedContent {
 
 async fn qicut_append_static_page_pseudo_layers(
     context: QiCutStaticPagePseudoLayerContext<'_>,
-    asset_context: QiCutStaticPagePseudoAssetContext<'_>,
+    asset_context: QiCutStaticPageImageAssetContext<'_>,
     layers: &mut Vec<QiCutLayer>,
     layer_node_indexes: &mut Vec<(usize, u8)>,
     used_ids: &mut BTreeSet<String>,
@@ -15305,9 +15395,9 @@ async fn qicut_append_static_page_pseudo_layers(
                 );
             }
             if let Some(image_source) = background_image_source {
-                match qicut_static_page_pseudo_background_visual(&declarations, &visual) {
+                match qicut_static_page_background_image_visual(&declarations, &visual) {
                     Ok(background_visual) => {
-                        match qicut_static_page_pseudo_image_asset_id(
+                        match qicut_static_page_image_asset_id(
                             &mut asset_context,
                             &image_source,
                             used_ids,
@@ -15357,12 +15447,8 @@ async fn qicut_append_static_page_pseudo_layers(
                 }
             }
             if let Some(image_source) = content_image_source {
-                match qicut_static_page_pseudo_image_asset_id(
-                    &mut asset_context,
-                    image_source,
-                    used_ids,
-                )
-                .await
+                match qicut_static_page_image_asset_id(&mut asset_context, image_source, used_ids)
+                    .await
                 {
                     Ok(asset_id) => {
                         let id = qicut_unique_id(
@@ -15682,7 +15768,18 @@ fn qicut_parse_static_css_url(value: &str) -> Result<Option<String>, String> {
     Ok(Some(source))
 }
 
-fn qicut_static_page_pseudo_background_visual(
+fn qicut_static_page_background_image_source(declarations: &[(String, String)]) -> Option<String> {
+    let image = qicut_page_css_value(declarations, "background-image")?.trim();
+    if image.is_empty() || image.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    if qicut_css_split_top_level(image, ',').len() != 1 {
+        return None;
+    }
+    qicut_parse_static_css_url(image).ok().flatten()
+}
+
+fn qicut_static_page_background_image_visual(
     declarations: &[(String, String)],
     visual: &QiCutLayerVisual,
 ) -> Result<QiCutLayerVisual, String> {
@@ -15696,13 +15793,10 @@ fn qicut_static_page_pseudo_background_visual(
     }
     let repeat = qicut_page_css_value(declarations, "background-repeat").unwrap_or("repeat");
     if !repeat.trim().eq_ignore_ascii_case("no-repeat") {
-        return Err(
-            "local pseudo-element background images require background-repeat: no-repeat"
-                .to_owned(),
-        );
+        return Err("local CSS background images require background-repeat: no-repeat".to_owned());
     }
     let size = qicut_page_css_value(declarations, "background-size").ok_or_else(|| {
-        "local pseudo-element background images require background-size: cover, contain, or 100% 100%"
+        "local CSS background images require background-size: cover, contain, or 100% 100%"
             .to_owned()
     })?;
     let fit = match size.trim().to_ascii_lowercase().as_str() {
@@ -15711,8 +15805,7 @@ fn qicut_static_page_pseudo_background_visual(
         "100% 100%" => QiCutObjectFit::Fill,
         _ => {
             return Err(
-                "local pseudo-element background-size supports cover, contain, or 100% 100%"
-                    .to_owned(),
+                "local CSS background-size supports cover, contain, or 100% 100%".to_owned(),
             );
         }
     };
@@ -15729,9 +15822,7 @@ fn qicut_static_page_pseudo_background_visual(
         });
     let clip = qicut_page_css_value(declarations, "background-clip");
     if clip.is_some_and(|value| !value.trim().eq_ignore_ascii_case("border-box")) {
-        return Err(
-            "local pseudo-element background images require background-clip: border-box".to_owned(),
-        );
+        return Err("local CSS background images require background-clip: border-box".to_owned());
     }
     let origin = qicut_page_css_value(declarations, "background-origin");
     if origin.is_some_and(|value| !value.trim().eq_ignore_ascii_case("border-box"))
@@ -15743,7 +15834,7 @@ fn qicut_static_page_pseudo_background_visual(
             }))
     {
         return Err(
-            "local pseudo-element background images require border-box image geometry; set background-origin: border-box when the pseudo box has border or padding"
+            "local CSS background images require border-box image geometry; set background-origin: border-box when the box has border or padding"
                 .to_owned(),
         );
     }
@@ -15753,13 +15844,12 @@ fn qicut_static_page_pseudo_background_visual(
     Ok(background_visual)
 }
 
-async fn qicut_static_page_pseudo_image_asset_id(
-    context: &mut QiCutStaticPagePseudoAssetContext<'_>,
+async fn qicut_static_page_image_asset_id(
+    context: &mut QiCutStaticPageImageAssetContext<'_>,
     image_source: &str,
     used_ids: &mut BTreeSet<String>,
 ) -> Result<String, String> {
-    let (project_relative_image, image_path) =
-        qicut_static_page_pseudo_image_path(context, image_source)?;
+    let (project_relative_image, image_path) = qicut_static_page_image_path(context, image_source)?;
     let media_probe = context.media_probe;
     let assets = &mut *context.assets;
     let asset_indices = &mut *context.asset_indices;
@@ -15803,8 +15893,8 @@ async fn qicut_static_page_pseudo_image_asset_id(
     Ok(asset_id)
 }
 
-fn qicut_static_page_pseudo_image_path(
-    context: &QiCutStaticPagePseudoAssetContext<'_>,
+fn qicut_static_page_image_path(
+    context: &QiCutStaticPageImageAssetContext<'_>,
     image_source: &str,
 ) -> Result<(String, PathBuf), String> {
     let Some(stylesheet_directories) = context.url_base_directories.get(image_source) else {
@@ -15828,7 +15918,7 @@ fn qicut_static_page_pseudo_image_path(
     Ok(first)
 }
 
-fn qicut_static_page_pseudo_url_base_directories(
+fn qicut_static_page_url_base_directories(
     root: &Path,
     stylesheet_documents: &[QiCutOpenFilmCssDocument],
 ) -> HashMap<String, BTreeSet<PathBuf>> {
