@@ -145,7 +145,9 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 
 `project.version_list` returns saved versions newest first; `include_deleted: true` also returns recoverable soft-deleted versions. `project.version_restore` validates the snapshot and every referenced file, then restores the complete project through one revision-checked undo transaction. The active project ID is retained, the revision advances, and `history.undo` can reverse the restore. `project.version_delete` and `project.version_recover` only update the version catalog; they retain the snapshot and media bytes so a deleted version remains recoverable.
 
-The catalog is capped at 1,024 versions per project, each version manifest at 128 MiB, and each snapshot at 20,000 referenced media files. Content-addressed assets deduplicate unchanged media across versions. The native File → Project version history window connects these operations to the editor. Per-file version diffs, history branches, and physical garbage collection are not implemented.
+`project.version_compare` compares two active versions and returns added, removed, and modified `QiCut.project.json`, media, LUT, and font files with paths, byte sizes, and SHA-256 values. It verifies both snapshots and all referenced file hashes before producing a summary. The `offset`/`limit` page is bounded to 1–512 entries (default 128); unchanged file counts and total added/removed/modified counts cover the full comparison. The native File → Project version history window compares a selected version with the nearest older active version on a worker thread and shows the first 32 changed entries.
+
+The catalog is capped at 1,024 versions per project, each version manifest at 128 MiB, and each snapshot at 20,000 referenced media files. Content-addressed assets deduplicate unchanged media across versions. History branches and physical garbage collection remain future work.
 
 ## Initial tools
 
@@ -197,6 +199,7 @@ The catalog is capped at 1,024 versions per project, each version manifest at 12
 | project.create | Atomically create a blank QiCut project in the configured project's `projects/` directory and return the new manifest path for a separately scoped MCP session. |
 | project.version_save | Save a whole-project version at an exact revision, including managed copies of authorized linked media; operation IDs make save retries idempotent. |
 | project.version_list | List project versions newest first, optionally including recoverable deleted versions. |
+| project.version_compare | Compare two active versions by manifest and registered files; returns bounded pages with full change counts and verified SHA-256 metadata. |
 | project.version_restore | Restore a whole-project version through one revision-checked undoable edit. |
 | project.version_delete / project.version_recover | Soft-delete or recover a version while retaining its snapshot and media. |
 | asset.list | Read project assets in stable order with bounded pagination, logical media-folder IDs, relative paths, metadata, dimensions, cached stream counts, and provenance source; absolute linked paths are omitted. |

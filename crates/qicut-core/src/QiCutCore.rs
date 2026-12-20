@@ -94,7 +94,11 @@ pub use qicut_media_links::{
 pub use qicut_project_package::{
     QiCutProjectPackageError, QiCutProjectPackageExport, QiCutProjectPackageImport,
 };
-pub use qicut_project_versions::QiCutProjectVersionInfo;
+pub use qicut_project_versions::{
+    QiCutProjectVersionDiffPage, QiCutProjectVersionDiffSummary, QiCutProjectVersionFileChange,
+    QiCutProjectVersionFileChangeKind, QiCutProjectVersionFileKind, QiCutProjectVersionFileState,
+    QiCutProjectVersionInfo,
+};
 pub use qicut_timeline_clipboard::{
     qicut_timeline_clipboard, qicut_timeline_clipboard_with_captions,
 };
@@ -1639,6 +1643,30 @@ impl QiCutProjectStore {
             self.project_root()?,
             &state.project.project_id,
             include_deleted,
+        )
+    }
+
+    /// Compare two saved project versions by manifest and registered media, LUT, and font files.
+    /// Both snapshots and all referenced files are verified before a bounded diff page is returned.
+    pub fn compare_project_versions(
+        &self,
+        from_version_id: &str,
+        to_version_id: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<QiCutProjectVersionDiffPage, QiCutCoreError> {
+        let mut state = self.state.lock().map_err(|_| QiCutCoreError::Poisoned)?;
+        let _project_lock = qicut_acquire_project_lock(self.project_root()?)?;
+        self.refresh_state_from_disk(&mut state)?;
+        let project_id = state.project.project_id.clone();
+        drop(state);
+        qicut_project_versions::qicut_compare_project_versions(
+            self.project_root()?,
+            &project_id,
+            from_version_id,
+            to_version_id,
+            offset,
+            limit,
         )
     }
 

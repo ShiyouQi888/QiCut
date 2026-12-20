@@ -801,6 +801,23 @@ pub struct QiCutProjectVersionListInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectVersionCompareInput {
+    pub project_id: String,
+    /// Source version identifier returned by project.version_list.
+    #[schemars(length(min = 46, max = 46))]
+    pub from_version_id: String,
+    /// Destination version identifier returned by project.version_list.
+    #[schemars(length(min = 46, max = 46))]
+    pub to_version_id: String,
+    /// Zero-based offset into changed project and media files; defaults to 0.
+    #[schemars(range(max = 20001))]
+    pub offset: Option<usize>,
+    /// Number of changed files to return, from 1 through 512; defaults to 128.
+    #[schemars(range(min = 1, max = 512))]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutProjectVersionRestoreInput {
     pub project_id: String,
     /// Version identifier returned by project.version_list or project.version_save.
@@ -7638,6 +7655,7 @@ impl QiCutMcpServer {
                 "project.package_import",
                 "project.version_save",
                 "project.version_list",
+                "project.version_compare",
                 "project.version_restore",
                 "project.version_delete",
                 "project.version_recover",
@@ -9328,6 +9346,37 @@ impl QiCutMcpServer {
         .await
         {
             Ok(Ok(versions)) => Self::response_ok(versions),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "project.version_compare",
+        description = "Compare two active immutable project versions by QiCut.project.json and registered media, LUT, and font files. Both snapshots and every referenced file are checksum-verified. The result includes a bounded page of added, removed, and modified files plus complete counts; unchanged files are summarized but not returned. Use offset/limit to read additional pages. Comparing two deleted or identical versions is refused.",
+        annotations(read_only_hint = true)
+    )]
+    async fn project_version_compare(
+        &self,
+        Parameters(input): Parameters<QiCutProjectVersionCompareInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let store = self.store.clone();
+        let offset = input.offset.unwrap_or(0);
+        let limit = input.limit.unwrap_or(128);
+        match tokio::task::spawn_blocking(move || {
+            store.compare_project_versions(
+                &input.from_version_id,
+                &input.to_version_id,
+                offset,
+                limit,
+            )
+        })
+        .await
+        {
+            Ok(Ok(diff)) => Self::response_ok(diff),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }

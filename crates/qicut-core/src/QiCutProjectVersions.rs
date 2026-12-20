@@ -27,7 +27,7 @@ const QICUT_PROJECT_VERSION_CATALOG_MAX_BYTES: u64 = 4 << 20;
 const QICUT_PROJECT_VERSION_MANIFEST_MAX_BYTES: u64 = 128 << 20;
 const QICUT_PROJECT_VERSION_FILE_LIMIT: usize = 20_000;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct QiCutProjectVersionInfo {
     pub version_id: String,
     pub project_id: String,
@@ -40,6 +40,68 @@ pub struct QiCutProjectVersionInfo {
     pub media_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at_unix_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutProjectVersionFileKind {
+    ProjectManifest,
+    Media,
+    Lut,
+    Font,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutProjectVersionFileChangeKind {
+    Added,
+    Removed,
+    Modified,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct QiCutProjectVersionFileState {
+    pub relative_path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct QiCutProjectVersionFileChange {
+    pub kind: QiCutProjectVersionFileKind,
+    pub item_id: String,
+    pub name: String,
+    pub change: QiCutProjectVersionFileChangeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<QiCutProjectVersionFileState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<QiCutProjectVersionFileState>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct QiCutProjectVersionDiffSummary {
+    /// Counts include `QiCut.project.json` as a file alongside registered media, LUTs, and fonts.
+    pub files_before: usize,
+    pub files_after: usize,
+    pub added_files: usize,
+    pub removed_files: usize,
+    pub modified_files: usize,
+    pub unchanged_files: usize,
+    pub file_bytes_before: u64,
+    pub file_bytes_after: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct QiCutProjectVersionDiffPage {
+    pub from_version: QiCutProjectVersionInfo,
+    pub to_version: QiCutProjectVersionInfo,
+    pub summary: QiCutProjectVersionDiffSummary,
+    pub offset: usize,
+    pub limit: usize,
+    pub has_more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
+    pub changes: Vec<QiCutProjectVersionFileChange>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -261,6 +323,121 @@ pub(super) fn qicut_read_project_version(
     project_id: &str,
     version_id: &str,
 ) -> Result<QiCutProject, QiCutCoreError> {
+    qicut_read_project_version_snapshot(project_root, project_id, version_id)
+        .map(|snapshot| snapshot.project)
+}
+
+pub(super) fn qicut_compare_project_versions(
+    project_root: &Path,
+    project_id: &str,
+    from_version_id: &str,
+    to_version_id: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<QiCutProjectVersionDiffPage, QiCutCoreError> {
+    if offset > QICUT_PROJECT_VERSION_FILE_LIMIT + 1 || !(1..=512).contains(&limit) {
+        return Err(QiCutCoreError::InvalidOperation(
+            "version diff offset must be at most 20,001 and limit must be 1–512".to_owned(),
+        ));
+    }
+    if from_version_id == to_version_id {
+        return Err(QiCutCoreError::InvalidOperation(
+            "project version comparison requires two different version IDs".to_owned(),
+        ));
+    }
+
+    let root = qicut_canonical_project_root(project_root)?;
+    let from_snapshot = qicut_read_project_version_snapshot(&root, project_id, from_version_id)?;
+    let to_snapshot = qicut_read_project_version_snapshot(&root, project_id, to_version_id)?;
+    let from_version = qicut_version_info_from_snapshot(&root, project_id, from_version_id)?;
+    let to_version = qicut_version_info_from_snapshot(&root, project_id, to_version_id)?;
+    let from_items = qicut_project_version_diff_items(&from_snapshot)?;
+    let to_items = qicut_project_version_diff_items(&to_snapshot)?;
+
+    let mut keys = BTreeSet::new();
+    keys.extend(from_items.keys().cloned());
+    keys.extend(to_items.keys().cloned());
+    let mut changes = Vec::new();
+    let mut added_files = 0;
+    let mut removed_files = 0;
+    let mut modified_files = 0;
+    let mut unchanged_files = 0;
+
+    for key in keys {
+        let before = from_items.get(&key);
+        let after = to_items.get(&key);
+        let (change, name) = match (before, after) {
+            (None, Some(after)) => {
+                added_files += 1;
+                (QiCutProjectVersionFileChangeKind::Added, after.name.clone())
+            }
+            (Some(before), None) => {
+                removed_files += 1;
+                (
+                    QiCutProjectVersionFileChangeKind::Removed,
+                    before.name.clone(),
+                )
+            }
+            (Some(before), Some(after))
+                if before.file.sha256 != after.file.sha256
+                    || before.file.size != after.file.size =>
+            {
+                modified_files += 1;
+                (
+                    QiCutProjectVersionFileChangeKind::Modified,
+                    after.name.clone(),
+                )
+            }
+            (Some(_), Some(_)) => {
+                unchanged_files += 1;
+                continue;
+            }
+            (None, None) => continue,
+        };
+        changes.push(QiCutProjectVersionFileChange {
+            kind: key.0,
+            item_id: key.1,
+            name,
+            change,
+            before: before.map(|item| qicut_file_state(&item.file)),
+            after: after.map(|item| qicut_file_state(&item.file)),
+        });
+    }
+
+    let summary = QiCutProjectVersionDiffSummary {
+        files_before: from_items.len(),
+        files_after: to_items.len(),
+        added_files,
+        removed_files,
+        modified_files,
+        unchanged_files,
+        file_bytes_before: from_version.media_bytes,
+        file_bytes_after: to_version.media_bytes,
+    };
+    let page_end = offset.saturating_add(limit).min(changes.len());
+    let page_changes = if offset >= changes.len() {
+        Vec::new()
+    } else {
+        changes[offset..page_end].to_vec()
+    };
+    let has_more = page_end < changes.len();
+    Ok(QiCutProjectVersionDiffPage {
+        from_version,
+        to_version,
+        summary,
+        offset,
+        limit,
+        has_more,
+        next_offset: has_more.then_some(page_end),
+        changes: page_changes,
+    })
+}
+
+fn qicut_read_project_version_snapshot(
+    project_root: &Path,
+    project_id: &str,
+    version_id: &str,
+) -> Result<QiCutProjectVersionSnapshot, QiCutCoreError> {
     qicut_validate_version_id(version_id)?;
     let root = qicut_canonical_project_root(project_root)?;
     let catalog = qicut_load_catalog(&root, project_id)?;
@@ -301,7 +478,155 @@ pub(super) fn qicut_read_project_version(
         )));
     }
     qicut_verify_snapshot_files(&root, &snapshot)?;
-    Ok(snapshot.project)
+    Ok(snapshot)
+}
+
+fn qicut_version_info_from_snapshot(
+    project_root: &Path,
+    project_id: &str,
+    version_id: &str,
+) -> Result<QiCutProjectVersionInfo, QiCutCoreError> {
+    let catalog = qicut_load_catalog(project_root, project_id)?;
+    catalog
+        .versions
+        .into_iter()
+        .find(|version| version.version_id == version_id)
+        .filter(|version| version.deleted_at_unix_ms.is_none())
+        .ok_or_else(|| QiCutCoreError::NotFound(version_id.to_owned()))
+}
+
+#[derive(Clone)]
+struct QiCutProjectVersionDiffItem {
+    name: String,
+    file: QiCutProjectVersionFile,
+}
+
+fn qicut_project_version_diff_items(
+    snapshot: &QiCutProjectVersionSnapshot,
+) -> Result<
+    BTreeMap<(QiCutProjectVersionFileKind, String), QiCutProjectVersionDiffItem>,
+    QiCutCoreError,
+> {
+    let file_by_path = snapshot
+        .files
+        .iter()
+        .map(|file| (file.relative_path.as_str(), file))
+        .collect::<BTreeMap<_, _>>();
+    let mut items = BTreeMap::new();
+    let manifest_bytes = serde_json::to_vec(&snapshot.project)?;
+    items.insert(
+        (
+            QiCutProjectVersionFileKind::ProjectManifest,
+            snapshot.project_id.clone(),
+        ),
+        QiCutProjectVersionDiffItem {
+            name: QICUT_MANIFEST_NAME.to_owned(),
+            file: QiCutProjectVersionFile {
+                relative_path: QICUT_MANIFEST_NAME.to_owned(),
+                size: manifest_bytes.len() as u64,
+                sha256: snapshot.manifest_sha256.clone(),
+            },
+        },
+    );
+
+    for asset in &snapshot.project.assets {
+        let file = file_by_path
+            .get(asset.relative_path.as_str())
+            .copied()
+            .ok_or_else(|| {
+                QiCutCoreError::HistoryStateInvalid(
+                    "project version is missing a registered media file".to_owned(),
+                )
+            })?;
+        qicut_insert_project_version_diff_item(
+            &mut items,
+            QiCutProjectVersionFileKind::Media,
+            &asset.id,
+            asset
+                .metadata
+                .display_name
+                .clone()
+                .unwrap_or_else(|| asset.id.clone()),
+            file,
+        )?;
+    }
+    for lut in &snapshot.project.luts {
+        let file = file_by_path
+            .get(lut.relative_path.as_str())
+            .copied()
+            .ok_or_else(|| {
+                QiCutCoreError::HistoryStateInvalid(
+                    "project version is missing a registered LUT file".to_owned(),
+                )
+            })?;
+        qicut_insert_project_version_diff_item(
+            &mut items,
+            QiCutProjectVersionFileKind::Lut,
+            &lut.id,
+            lut.title
+                .clone()
+                .unwrap_or_else(|| qicut_file_name(&lut.relative_path)),
+            file,
+        )?;
+    }
+    for font in &snapshot.project.fonts {
+        let file = file_by_path
+            .get(font.relative_path.as_str())
+            .copied()
+            .ok_or_else(|| {
+                QiCutCoreError::HistoryStateInvalid(
+                    "project version is missing a registered font file".to_owned(),
+                )
+            })?;
+        qicut_insert_project_version_diff_item(
+            &mut items,
+            QiCutProjectVersionFileKind::Font,
+            &font.id,
+            font.family.clone(),
+            file,
+        )?;
+    }
+    Ok(items)
+}
+
+fn qicut_insert_project_version_diff_item(
+    items: &mut BTreeMap<(QiCutProjectVersionFileKind, String), QiCutProjectVersionDiffItem>,
+    kind: QiCutProjectVersionFileKind,
+    item_id: &str,
+    name: String,
+    file: &QiCutProjectVersionFile,
+) -> Result<(), QiCutCoreError> {
+    if items
+        .insert(
+            (kind, item_id.to_owned()),
+            QiCutProjectVersionDiffItem {
+                name,
+                file: file.clone(),
+            },
+        )
+        .is_some()
+    {
+        return Err(QiCutCoreError::HistoryStateInvalid(
+            "project version contains duplicate file identities".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn qicut_file_name(relative_path: &str) -> String {
+    Path::new(relative_path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(relative_path)
+        .to_owned()
+}
+
+fn qicut_file_state(file: &QiCutProjectVersionFile) -> QiCutProjectVersionFileState {
+    QiCutProjectVersionFileState {
+        relative_path: file.relative_path.clone(),
+        size_bytes: file.size,
+        sha256: file.sha256.clone(),
+    }
 }
 
 pub(super) fn qicut_set_project_version_deleted(

@@ -3,9 +3,13 @@
 use std::{
     ptr::{null, null_mut},
     sync::{Mutex, OnceLock},
+    thread,
 };
 
-use qicut_core::{QiCutProjectStore, QiCutProjectVersionInfo};
+use qicut_core::{
+    QiCutProjectStore, QiCutProjectVersionFileChangeKind, QiCutProjectVersionFileKind,
+    QiCutProjectVersionInfo,
+};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::{
@@ -25,12 +29,12 @@ use windows_sys::Win32::{
             BS_OWNERDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
             GetDlgCtrlID, GetDlgItem, GetWindowTextLengthW, GetWindowTextW, IDC_ARROW, KillTimer,
             LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LBN_SELCHANGE, LBS_HASSTRINGS, LBS_NOTIFY,
-            LoadCursorW, MB_ICONWARNING, MB_YESNO, MessageBoxW, MoveWindow, RegisterClassW,
-            SW_SHOW, SendMessageW, SetTimer, SetWindowTextW, ShowWindow, WM_CLOSE, WM_COMMAND,
-            WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-            WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_NCDESTROY, WM_PAINT, WM_SETFONT,
-            WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
-            WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+            LoadCursorW, MB_ICONWARNING, MB_YESNO, MessageBoxW, MoveWindow, PostMessageW,
+            RegisterClassW, SW_SHOW, SendMessageW, SetTimer, SetWindowTextW, ShowWindow, WM_APP,
+            WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
+            WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_NCDESTROY,
+            WM_PAINT, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE,
+            WS_EX_DLGMODALFRAME, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -52,7 +56,9 @@ const QICUT_PROJECT_VERSION_REFRESH: u16 = 4827;
 const QICUT_PROJECT_VERSION_RESTORE: u16 = 4828;
 const QICUT_PROJECT_VERSION_DELETE_RECOVER: u16 = 4829;
 const QICUT_PROJECT_VERSION_CLOSE: u16 = 4830;
+const QICUT_PROJECT_VERSION_COMPARE: u16 = 4831;
 const QICUT_PROJECT_VERSION_TIMER: usize = 1;
+const QICUT_PROJECT_VERSION_COMPARE_FINISHED_MESSAGE: u32 = WM_APP + 0x241;
 const QICUT_PROJECT_VERSION_LIST_CHANGED: u16 = LBN_SELCHANGE as u16;
 
 static QICUT_PROJECT_VERSION_CLASS: OnceLock<Result<(), String>> = OnceLock::new();
@@ -81,6 +87,8 @@ struct QiCutProjectVersionDialogState {
     selected_version_id: Option<String>,
     include_deleted: bool,
     operation_running: bool,
+    comparison_running: bool,
+    comparison_result: Option<Result<String, String>>,
 }
 
 pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
@@ -120,6 +128,8 @@ pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
             selected_version_id: None,
             include_deleted: false,
             operation_running: false,
+            comparison_running: false,
+            comparison_result: None,
         });
 
     let instance = unsafe { GetModuleHandleW(null()) };
@@ -300,6 +310,10 @@ unsafe extern "system" fn qicut_project_version_window_proc(
                 }
             }
             WM_COMMAND => qicut_handle_command(window, wparam),
+            message if message == QICUT_PROJECT_VERSION_COMPARE_FINISHED_MESSAGE => {
+                qicut_show_comparison_result(window);
+                0
+            }
             WM_TIMER if wparam == QICUT_PROJECT_VERSION_TIMER => {
                 qicut_poll_operation(window);
                 0
@@ -433,6 +447,7 @@ unsafe fn qicut_create_controls(window: HWND) {
         (QICUT_PROJECT_VERSION_SAVE, "Save current version"),
         (QICUT_PROJECT_VERSION_INCLUDE_DELETED, "Show deleted"),
         (QICUT_PROJECT_VERSION_REFRESH, "Refresh"),
+        (QICUT_PROJECT_VERSION_COMPARE, "Compare to prior"),
         (QICUT_PROJECT_VERSION_RESTORE, "Restore selected"),
         (QICUT_PROJECT_VERSION_DELETE_RECOVER, "Delete selected"),
         (QICUT_PROJECT_VERSION_CLOSE, "Close"),
@@ -469,6 +484,7 @@ unsafe fn qicut_create_controls(window: HWND) {
             QICUT_PROJECT_VERSION_STATUS,
             QICUT_PROJECT_VERSION_INCLUDE_DELETED,
             QICUT_PROJECT_VERSION_REFRESH,
+            QICUT_PROJECT_VERSION_COMPARE,
             QICUT_PROJECT_VERSION_RESTORE,
             QICUT_PROJECT_VERSION_DELETE_RECOVER,
             QICUT_PROJECT_VERSION_CLOSE,
@@ -572,8 +588,16 @@ unsafe fn qicut_layout_controls(window: HWND) {
             1,
         );
         MoveWindow(
+            GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_COMPARE)),
+            margin + 228,
+            footer_y,
+            132,
+            36,
+            1,
+        );
+        MoveWindow(
             GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_RESTORE)),
-            width - 398,
+            width - 424,
             footer_y,
             124,
             36,
@@ -581,7 +605,7 @@ unsafe fn qicut_layout_controls(window: HWND) {
         );
         MoveWindow(
             GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_DELETE_RECOVER)),
-            width - 266,
+            width - 292,
             footer_y,
             130,
             36,
@@ -690,6 +714,7 @@ unsafe fn qicut_update_selection(window: HWND) {
     {
         state.selected_version_id = selected.as_ref().map(|version| version.version_id.clone());
     }
+    let can_compare = qicut_project_version_has_prior_active(&selected);
     let (details, action_label, can_restore, can_change_state) = if let Some(version) = selected {
         let state_label = if version.deleted_at_unix_ms.is_some() {
             "Deleted · recoverable"
@@ -741,6 +766,192 @@ unsafe fn qicut_update_selection(window: HWND) {
             GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_DELETE_RECOVER)),
             i32::from(can_change_state),
         );
+        EnableWindow(
+            GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_COMPARE)),
+            i32::from(can_compare),
+        );
+    }
+}
+
+fn qicut_project_version_has_prior_active(selected: &Option<QiCutProjectVersionInfo>) -> bool {
+    let Some(selected) = selected else {
+        return false;
+    };
+    if selected.deleted_at_unix_ms.is_some() {
+        return false;
+    }
+    qicut_project_version_context()
+        .lock()
+        .ok()
+        .and_then(|context| {
+            let state = context.as_ref()?;
+            let index = state
+                .versions
+                .iter()
+                .position(|version| version.version_id == selected.version_id)?;
+            Some(
+                state.versions[index + 1..]
+                    .iter()
+                    .any(|version| version.deleted_at_unix_ms.is_none()),
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn qicut_start_version_comparison(window: HWND) {
+    let comparison = {
+        let Ok(mut context) = qicut_project_version_context().lock() else {
+            qicut_set_status(window, "QiCut project history is unavailable");
+            return;
+        };
+        let Some(state) = context.as_mut() else {
+            return;
+        };
+        if state.comparison_running {
+            return;
+        }
+        let Some(selected_id) = state.selected_version_id.as_ref() else {
+            qicut_set_status(window, "Select a project version first");
+            return;
+        };
+        let Some(selected_index) = state
+            .versions
+            .iter()
+            .position(|version| &version.version_id == selected_id)
+        else {
+            qicut_set_status(window, "The selected project version is no longer listed");
+            return;
+        };
+        let selected = &state.versions[selected_index];
+        if selected.deleted_at_unix_ms.is_some() {
+            qicut_set_status(window, "Recover the selected version before comparing it");
+            return;
+        }
+        let Some(older) = state.versions[selected_index + 1..]
+            .iter()
+            .find(|version| version.deleted_at_unix_ms.is_none())
+        else {
+            qicut_set_status(window, "No older active version is available to compare");
+            return;
+        };
+        state.comparison_running = true;
+        state.comparison_result = None;
+        Some((
+            state.store.clone(),
+            older.version_id.clone(),
+            selected.version_id.clone(),
+        ))
+    };
+    let Some((store, from_version_id, to_version_id)) = comparison else {
+        return;
+    };
+    qicut_set_status(
+        window,
+        "Verifying saved snapshots and comparing project files…",
+    );
+    let window_token = window as usize;
+    let worker = thread::Builder::new()
+        .name("qicut-project-version-compare".to_owned())
+        .spawn(move || {
+            let result = store
+                .compare_project_versions(&from_version_id, &to_version_id, 0, 32)
+                .map(|diff| {
+                    let mut lines = vec![
+                        format!("Older: {}", diff.from_version.name),
+                        format!("Newer: {}", diff.to_version.name),
+                        format!(
+                            "Files: +{} added · −{} removed · {} modified · {} unchanged",
+                            diff.summary.added_files,
+                            diff.summary.removed_files,
+                            diff.summary.modified_files,
+                            diff.summary.unchanged_files
+                        ),
+                        format!(
+                            "Managed file bytes: {} → {}",
+                            qicut_format_bytes(diff.summary.file_bytes_before),
+                            qicut_format_bytes(diff.summary.file_bytes_after)
+                        ),
+                    ];
+                    for change in diff.changes {
+                        let action = match change.change {
+                            QiCutProjectVersionFileChangeKind::Added => "Added",
+                            QiCutProjectVersionFileChangeKind::Removed => "Removed",
+                            QiCutProjectVersionFileChangeKind::Modified => "Changed",
+                        };
+                        let kind = match change.kind {
+                            QiCutProjectVersionFileKind::ProjectManifest => "Project",
+                            QiCutProjectVersionFileKind::Media => "Media",
+                            QiCutProjectVersionFileKind::Lut => "LUT",
+                            QiCutProjectVersionFileKind::Font => "Font",
+                        };
+                        lines.push(format!("{action} {kind}: {}", change.name));
+                    }
+                    if diff.has_more {
+                        lines.push(
+                            "More changed files are available through project.version_compare."
+                                .to_owned(),
+                        );
+                    }
+                    lines.join("\r\n")
+                })
+                .map_err(|error| error.to_string());
+            let posted = if let Ok(mut context) = qicut_project_version_context().lock()
+                && let Some(state) = context.as_mut()
+                && state.window == window_token as isize
+            {
+                state.comparison_result = Some(result);
+                state.comparison_running = false;
+                true
+            } else {
+                false
+            };
+            if posted {
+                unsafe {
+                    PostMessageW(
+                        window_token as HWND,
+                        QICUT_PROJECT_VERSION_COMPARE_FINISHED_MESSAGE,
+                        0,
+                        0,
+                    );
+                }
+            }
+        });
+    if let Err(error) = worker {
+        if let Ok(mut context) = qicut_project_version_context().lock()
+            && let Some(state) = context.as_mut()
+        {
+            state.comparison_running = false;
+        }
+        qicut_set_status(
+            window,
+            &format!("Could not start project comparison: {error}"),
+        );
+    }
+}
+
+fn qicut_show_comparison_result(window: HWND) {
+    let result = qicut_project_version_context()
+        .lock()
+        .ok()
+        .and_then(|mut context| {
+            context
+                .as_mut()
+                .and_then(|state| state.comparison_result.take())
+        });
+    match result {
+        Some(Ok(details)) => {
+            let title = qicut_wide("QiCut — Project Version Comparison");
+            let details = qicut_wide(&details);
+            unsafe { MessageBoxW(window, details.as_ptr(), title.as_ptr(), 0) };
+            qicut_set_status(window, "Project version comparison complete.");
+        }
+        Some(Err(error)) => {
+            qicut_set_status(
+                window,
+                &format!("Could not compare project versions: {error}"),
+            );
+        }
+        None => {}
     }
 }
 
@@ -916,6 +1127,10 @@ unsafe fn qicut_handle_command(window: HWND, wparam: WPARAM) -> LRESULT {
             unsafe { qicut_reload_versions(window) };
             0
         }
+        (QICUT_PROJECT_VERSION_COMPARE, 0) => {
+            qicut_start_version_comparison(window);
+            0
+        }
         (QICUT_PROJECT_VERSION_CLOSE, 0) => {
             qicut_close(window);
             0
@@ -935,6 +1150,7 @@ unsafe fn qicut_set_operation_running(window: HWND, running: bool) {
         QICUT_PROJECT_VERSION_SAVE,
         QICUT_PROJECT_VERSION_INCLUDE_DELETED,
         QICUT_PROJECT_VERSION_REFRESH,
+        QICUT_PROJECT_VERSION_COMPARE,
         QICUT_PROJECT_VERSION_RESTORE,
         QICUT_PROJECT_VERSION_DELETE_RECOVER,
     ] {
@@ -1002,6 +1218,7 @@ fn qicut_draw_action_button(draw_item: *const DRAWITEMSTRUCT) -> bool {
         QICUT_PROJECT_VERSION_SAVE,
         QICUT_PROJECT_VERSION_INCLUDE_DELETED,
         QICUT_PROJECT_VERSION_REFRESH,
+        QICUT_PROJECT_VERSION_COMPARE,
         QICUT_PROJECT_VERSION_RESTORE,
         QICUT_PROJECT_VERSION_DELETE_RECOVER,
         QICUT_PROJECT_VERSION_CLOSE,
