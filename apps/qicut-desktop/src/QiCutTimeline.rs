@@ -798,13 +798,11 @@ pub(super) fn qicut_scroll_timeline_tracks(direction: i32) {
         } else {
             track_count.saturating_sub(1)
         };
+        let current_scroll = state.timeline_track_scroll.min(max_scroll);
         let next_scroll = if direction < 0 {
-            state
-                .timeline_track_scroll
-                .saturating_sub(direction.unsigned_abs() as usize)
+            current_scroll.saturating_sub(direction.unsigned_abs() as usize)
         } else {
-            state
-                .timeline_track_scroll
+            current_scroll
                 .saturating_add(direction as usize)
                 .min(max_scroll)
         };

@@ -8622,12 +8622,35 @@ unsafe fn qicut_draw_timeline(
             state,
             height_override,
         );
+        let sequence_name = sequence.name.chars().take(16).collect::<String>();
+        let track_summary = if visible_rows.len() < sequence.tracks.len() {
+            match (visible_rows.first(), visible_rows.last()) {
+                (Some(first), Some(last)) => format!(
+                    "tracks {}–{}/{} · wheel",
+                    first.track_index + 1,
+                    last.track_index + 1,
+                    sequence.tracks.len()
+                ),
+                _ => format!("0/{} tracks visible · wheel", sequence.tracks.len()),
+            }
+        } else {
+            format!("{} tracks", sequence.tracks.len())
+        };
         if right < 1000 {
+            let compact_summary = if visible_rows.len() < sequence.tracks.len() {
+                format!("{sequence_name} · {track_summary}")
+            } else {
+                sequence_name.clone()
+            };
+            let compact_left = track_left + 12;
+            let right_reserve = if has_range { 370 } else { 190 };
+            let compact_characters =
+                ((right - compact_left - right_reserve).max(0) / 7).max(3) as usize;
             qicut_draw_text(
                 hdc,
-                (right / 2 - 70).max(330),
+                compact_left,
                 top + 10,
-                &qicut_canvas_truncate(&sequence.name, 20),
+                &qicut_canvas_truncate(&compact_summary, compact_characters),
                 QICUT_TEXT,
             );
         }
@@ -8693,20 +8716,6 @@ unsafe fn qicut_draw_timeline(
                     sequence.frame_rate.denominator,
                 ),
             );
-            let sequence_name = sequence.name.chars().take(16).collect::<String>();
-            let track_summary = if visible_rows.len() < sequence.tracks.len() {
-                match (visible_rows.first(), visible_rows.last()) {
-                    (Some(first), Some(last)) => format!(
-                        "tracks {}–{}/{} · wheel",
-                        first.track_index + 1,
-                        last.track_index + 1,
-                        sequence.tracks.len()
-                    ),
-                    _ => format!("0/{} tracks visible · wheel", sequence.tracks.len()),
-                }
-            } else {
-                format!("{} tracks", sequence.tracks.len())
-            };
             let summary = format!(
                 "{}  ·  {}  ·  {summary_duration}",
                 sequence_name, track_summary
