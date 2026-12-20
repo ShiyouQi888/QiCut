@@ -818,6 +818,33 @@ pub struct QiCutProjectVersionCompareInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectVersionGcPreviewInput {
+    pub project_id: String,
+    /// Omit to preview all recoverable deleted versions; [] previews orphaned storage only.
+    #[schemars(length(max = 1024))]
+    pub version_ids: Option<Vec<String>>,
+    /// Zero-based file-list offset, bounded to 0–100000.
+    #[schemars(range(max = 100000))]
+    pub offset: Option<usize>,
+    /// Page size, from 1 through 128; defaults to 64.
+    #[schemars(range(min = 1, max = 128))]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectVersionGcInput {
+    pub project_id: String,
+    /// Exact plan fingerprint returned by project.version_gc_preview.
+    #[schemars(length(min = 64, max = 64))]
+    pub plan_id: String,
+    /// Exact version_ids array returned by that preview, including [] for orphan-only cleanup.
+    #[schemars(length(max = 1024))]
+    pub version_ids: Vec<String>,
+    /// Must be true after the person explicitly approves permanent deletion.
+    pub confirm_permanent_deletion: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutProjectVersionRestoreInput {
     pub project_id: String,
     /// Version identifier returned by project.version_list or project.version_save.
@@ -7656,6 +7683,8 @@ impl QiCutMcpServer {
                 "project.version_save",
                 "project.version_list",
                 "project.version_compare",
+                "project.version_gc_preview",
+                "project.version_gc",
                 "project.version_restore",
                 "project.version_delete",
                 "project.version_recover",
@@ -9377,6 +9406,60 @@ impl QiCutMcpServer {
         .await
         {
             Ok(Ok(diff)) => Self::response_ok(diff),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "project.version_gc_preview",
+        description = "Preview permanent collection of soft-deleted project versions and orphaned QiCut version storage. Omit version_ids to select every soft-deleted version; pass [] to inspect orphan-only cleanup. The preview verifies retained snapshot manifests and file hashes, never includes files shared with active or unselected recoverable versions, and returns a compare-and-swap plan_id plus paginated paths and byte totals. This tool does not delete anything.",
+        annotations(read_only_hint = true)
+    )]
+    async fn project_version_gc_preview(
+        &self,
+        Parameters(input): Parameters<QiCutProjectVersionGcPreviewInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let store = self.store.clone();
+        let offset = input.offset.unwrap_or(0);
+        let limit = input.limit.unwrap_or(64);
+        match tokio::task::spawn_blocking(move || {
+            store.preview_project_version_gc(input.version_ids.as_deref(), offset, limit)
+        })
+        .await
+        {
+            Ok(Ok(preview)) => Self::response_ok(preview),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "project.version_gc",
+        description = "Permanently purge only the exact deleted versions and unreferenced version-storage files from a fresh project.version_gc_preview plan. Pass its exact plan_id and version_ids and set confirm_permanent_deletion=true only after explicit user approval. Active versions and files shared by active or unselected recoverable versions are preserved. If cleanup is partial, the report lists errors and a new preview can collect remaining orphan files.",
+        annotations(destructive_hint = true)
+    )]
+    async fn project_version_gc(
+        &self,
+        Parameters(input): Parameters<QiCutProjectVersionGcInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.garbage_collect_project_versions(
+                &input.plan_id,
+                &input.version_ids,
+                input.confirm_permanent_deletion,
+            )
+        })
+        .await
+        {
+            Ok(Ok(report)) => Self::response_ok(report),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }

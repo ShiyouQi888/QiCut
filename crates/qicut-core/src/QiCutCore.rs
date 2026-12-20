@@ -97,6 +97,7 @@ pub use qicut_project_package::{
 pub use qicut_project_versions::{
     QiCutProjectVersionDiffPage, QiCutProjectVersionDiffSummary, QiCutProjectVersionFileChange,
     QiCutProjectVersionFileChangeKind, QiCutProjectVersionFileKind, QiCutProjectVersionFileState,
+    QiCutProjectVersionGcFile, QiCutProjectVersionGcPreview, QiCutProjectVersionGcReport,
     QiCutProjectVersionInfo,
 };
 pub use qicut_timeline_clipboard::{
@@ -1667,6 +1668,49 @@ impl QiCutProjectStore {
             to_version_id,
             offset,
             limit,
+        )
+    }
+
+    /// Preview permanent cleanup of recoverable deleted versions and orphaned version files.
+    /// The returned plan ID is a compare-and-swap token for the subsequent explicit purge.
+    pub fn preview_project_version_gc(
+        &self,
+        version_ids: Option<&[String]>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<QiCutProjectVersionGcPreview, QiCutCoreError> {
+        let mut state = self.state.lock().map_err(|_| QiCutCoreError::Poisoned)?;
+        let _project_lock = qicut_acquire_project_lock(self.project_root()?)?;
+        self.refresh_state_from_disk(&mut state)?;
+        let project_id = state.project.project_id.clone();
+        drop(state);
+        qicut_project_versions::qicut_preview_project_version_gc(
+            self.project_root()?,
+            &project_id,
+            version_ids,
+            offset,
+            limit,
+        )
+    }
+
+    /// Permanently remove only the exact, stale-checked version-GC preview after explicit consent.
+    pub fn garbage_collect_project_versions(
+        &self,
+        plan_id: &str,
+        version_ids: &[String],
+        confirm_permanent_deletion: bool,
+    ) -> Result<QiCutProjectVersionGcReport, QiCutCoreError> {
+        let mut state = self.state.lock().map_err(|_| QiCutCoreError::Poisoned)?;
+        let _project_lock = qicut_acquire_project_lock(self.project_root()?)?;
+        self.refresh_state_from_disk(&mut state)?;
+        let project_id = state.project.project_id.clone();
+        drop(state);
+        qicut_project_versions::qicut_gc_project_versions(
+            self.project_root()?,
+            &project_id,
+            plan_id,
+            version_ids,
+            confirm_permanent_deletion,
         )
     }
 

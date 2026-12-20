@@ -26,6 +26,7 @@ const QICUT_PROJECT_VERSION_LIMIT: usize = 1_024;
 const QICUT_PROJECT_VERSION_CATALOG_MAX_BYTES: u64 = 4 << 20;
 const QICUT_PROJECT_VERSION_MANIFEST_MAX_BYTES: u64 = 128 << 20;
 const QICUT_PROJECT_VERSION_FILE_LIMIT: usize = 20_000;
+const QICUT_PROJECT_VERSION_GC_SCAN_ENTRY_LIMIT: usize = 100_000;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct QiCutProjectVersionInfo {
@@ -102,6 +103,56 @@ pub struct QiCutProjectVersionDiffPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_offset: Option<usize>,
     pub changes: Vec<QiCutProjectVersionFileChange>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct QiCutProjectVersionGcFile {
+    pub relative_path: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct QiCutProjectVersionGcPreview {
+    pub plan_id: String,
+    /// Exact soft-deleted version IDs that this plan permanently removes from the catalog.
+    pub version_ids: Vec<String>,
+    pub version_count: usize,
+    /// Includes version snapshots and unshared media, LUT, and font files. It excludes files
+    /// that are still referenced by an active or unselected recoverable version.
+    pub file_count: usize,
+    pub reclaimable_bytes: u64,
+    pub offset: usize,
+    pub limit: usize,
+    pub has_more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
+    pub files: Vec<QiCutProjectVersionGcFile>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct QiCutProjectVersionGcReport {
+    pub plan_id: String,
+    pub purged_version_ids: Vec<String>,
+    pub files_removed: usize,
+    pub bytes_reclaimed: u64,
+    pub cleanup_complete: bool,
+    /// At most 64 failed paths are returned; a later preview can plan the remaining orphan files.
+    pub cleanup_errors: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+struct QiCutProjectVersionGcFileEntry {
+    relative_path: String,
+    size_bytes: u64,
+    sha256: String,
+}
+
+#[derive(Debug)]
+struct QiCutProjectVersionGcPlan {
+    plan_id: String,
+    catalog: QiCutProjectVersionCatalog,
+    version_ids: Vec<String>,
+    files: Vec<QiCutProjectVersionGcFileEntry>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -433,10 +484,521 @@ pub(super) fn qicut_compare_project_versions(
     })
 }
 
+pub(super) fn qicut_preview_project_version_gc(
+    project_root: &Path,
+    project_id: &str,
+    requested_version_ids: Option<&[String]>,
+    offset: usize,
+    limit: usize,
+) -> Result<QiCutProjectVersionGcPreview, QiCutCoreError> {
+    if offset > QICUT_PROJECT_VERSION_GC_SCAN_ENTRY_LIMIT || !(1..=128).contains(&limit) {
+        return Err(QiCutCoreError::InvalidOperation(
+            "version GC preview offset must be at most 100,000 and limit must be 1–128".to_owned(),
+        ));
+    }
+    let plan = qicut_project_version_gc_plan(project_root, project_id, requested_version_ids)?;
+    let reclaimable_bytes = plan.files.iter().try_fold(0_u64, |total, file| {
+        total.checked_add(file.size_bytes).ok_or_else(|| {
+            QiCutCoreError::InvalidOperation("version GC byte count overflow".to_owned())
+        })
+    })?;
+    let end = offset.saturating_add(limit).min(plan.files.len());
+    let files = if offset >= plan.files.len() {
+        Vec::new()
+    } else {
+        plan.files[offset..end]
+            .iter()
+            .map(|file| QiCutProjectVersionGcFile {
+                relative_path: file.relative_path.clone(),
+                size_bytes: file.size_bytes,
+            })
+            .collect()
+    };
+    let has_more = end < plan.files.len();
+    Ok(QiCutProjectVersionGcPreview {
+        plan_id: plan.plan_id,
+        version_count: plan.version_ids.len(),
+        version_ids: plan.version_ids,
+        file_count: plan.files.len(),
+        reclaimable_bytes,
+        offset,
+        limit,
+        has_more,
+        next_offset: has_more.then_some(end),
+        files,
+    })
+}
+
+pub(super) fn qicut_gc_project_versions(
+    project_root: &Path,
+    project_id: &str,
+    expected_plan_id: &str,
+    version_ids: &[String],
+    confirm_permanent_deletion: bool,
+) -> Result<QiCutProjectVersionGcReport, QiCutCoreError> {
+    if !confirm_permanent_deletion {
+        return Err(QiCutCoreError::InvalidOperation(
+            "permanent project-version garbage collection requires explicit confirmation"
+                .to_owned(),
+        ));
+    }
+    if expected_plan_id.len() != 64
+        || !expected_plan_id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(QiCutCoreError::InvalidOperation(
+            "plan_id must be a 64-character QiCut plan fingerprint".to_owned(),
+        ));
+    }
+    let mut plan = qicut_project_version_gc_plan(project_root, project_id, Some(version_ids))?;
+    if plan.plan_id != expected_plan_id {
+        return Err(QiCutCoreError::InvalidOperation(
+            "project-version GC plan is stale; preview the current plan again".to_owned(),
+        ));
+    }
+
+    let root = qicut_canonical_project_root(project_root)?;
+    let purged = plan.version_ids.iter().cloned().collect::<BTreeSet<_>>();
+    if !purged.is_empty() {
+        plan.catalog
+            .versions
+            .retain(|version| !purged.contains(&version.version_id));
+        qicut_write_catalog(&root, &plan.catalog)?;
+    }
+
+    let mut files_removed = 0;
+    let mut bytes_reclaimed = 0_u64;
+    let mut cleanup_errors = Vec::new();
+    for file in &plan.files {
+        match qicut_remove_project_version_gc_file(&root, file) {
+            Ok(Some(bytes)) => {
+                files_removed += 1;
+                bytes_reclaimed = bytes_reclaimed.saturating_add(bytes);
+            }
+            Ok(None) => {}
+            Err(error) => qicut_record_project_version_gc_error(
+                &mut cleanup_errors,
+                format!("{}: {error}", file.relative_path),
+            ),
+        }
+    }
+    if let Err(error) = qicut_prune_empty_version_storage_directories(&root) {
+        qicut_record_project_version_gc_error(&mut cleanup_errors, error.to_string());
+    }
+
+    Ok(QiCutProjectVersionGcReport {
+        plan_id: plan.plan_id,
+        purged_version_ids: plan.version_ids,
+        files_removed,
+        bytes_reclaimed,
+        cleanup_complete: cleanup_errors.is_empty(),
+        cleanup_errors,
+    })
+}
+
+fn qicut_record_project_version_gc_error(errors: &mut Vec<String>, message: String) {
+    const ERROR_LIMIT: usize = 64;
+    const OMITTED_MARKER: &str = "Additional cleanup errors were omitted";
+    if errors.len() < ERROR_LIMIT - 1 {
+        errors.push(message);
+    } else if errors.len() == ERROR_LIMIT - 1 {
+        errors.push(OMITTED_MARKER.to_owned());
+    }
+}
+
+fn qicut_project_version_gc_plan(
+    project_root: &Path,
+    project_id: &str,
+    requested_version_ids: Option<&[String]>,
+) -> Result<QiCutProjectVersionGcPlan, QiCutCoreError> {
+    let root = qicut_canonical_project_root(project_root)?;
+    let catalog = qicut_load_catalog(&root, project_id)?;
+    let catalog_bytes = serde_json::to_vec(&catalog)?;
+    let catalog_sha256 = qicut_sha256(&catalog_bytes);
+    let mut version_ids = BTreeSet::new();
+    match requested_version_ids {
+        Some(requested) => {
+            if requested.len() > QICUT_PROJECT_VERSION_LIMIT {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "version GC accepts at most 1,024 version IDs".to_owned(),
+                ));
+            }
+            for version_id in requested {
+                qicut_validate_version_id(version_id)?;
+                if !version_ids.insert(version_id.clone()) {
+                    return Err(QiCutCoreError::InvalidOperation(
+                        "version GC version IDs must be unique".to_owned(),
+                    ));
+                }
+            }
+        }
+        None => {
+            version_ids.extend(
+                catalog
+                    .versions
+                    .iter()
+                    .filter(|version| version.deleted_at_unix_ms.is_some())
+                    .map(|version| version.version_id.clone()),
+            );
+        }
+    }
+    for version_id in &version_ids {
+        let Some(version) = catalog
+            .versions
+            .iter()
+            .find(|version| &version.version_id == version_id)
+        else {
+            return Err(QiCutCoreError::NotFound(version_id.clone()));
+        };
+        if version.deleted_at_unix_ms.is_none() {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "active project version cannot be permanently collected: {version_id}"
+            )));
+        }
+    }
+    let version_ids = version_ids.into_iter().collect::<Vec<_>>();
+    let selected = version_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    let mut retained_files = BTreeMap::<String, (u64, String)>::new();
+    for version in &catalog.versions {
+        let is_selected = selected.contains(version.version_id.as_str());
+        let snapshot = qicut_load_project_version_snapshot(
+            &root,
+            project_id,
+            &version.version_id,
+            true,
+            false,
+        )?;
+        if !is_selected {
+            let relative_snapshot = Path::new(QICUT_PROJECT_VERSION_DIRECTORY)
+                .join(&version.version_id)
+                .join(QICUT_PROJECT_VERSION_SNAPSHOT_FILE_NAME);
+            let relative_snapshot_text = relative_snapshot
+                .to_str()
+                .ok_or_else(|| {
+                    QiCutCoreError::HistoryStateInvalid(
+                        "version snapshot path is not valid UTF-8".to_owned(),
+                    )
+                })?
+                .replace('\\', "/");
+            let snapshot_path = qicut_resolve_existing_file(&root, &relative_snapshot)?;
+            let (snapshot_size, snapshot_sha256) = qicut_hash_file(&snapshot_path)?;
+            retained_files.insert(relative_snapshot_text, (snapshot_size, snapshot_sha256));
+            for file in snapshot.files {
+                let expected = (file.size, file.sha256);
+                if retained_files
+                    .insert(file.relative_path.clone(), expected.clone())
+                    .is_some_and(|previous| previous != expected)
+                {
+                    return Err(QiCutCoreError::HistoryStateInvalid(format!(
+                        "retained project versions disagree about file {}",
+                        file.relative_path
+                    )));
+                }
+            }
+        }
+    }
+
+    let storage_files = qicut_scan_project_version_storage(&root)?;
+    for (relative_path, (size, digest)) in &retained_files {
+        let Some(actual) = storage_files.get(relative_path) else {
+            return Err(QiCutCoreError::HistoryStateInvalid(format!(
+                "retained project version file is missing: {relative_path}"
+            )));
+        };
+        if actual.size_bytes != *size || actual.sha256 != *digest {
+            return Err(QiCutCoreError::HistoryStateInvalid(format!(
+                "retained project version file checksum failed: {relative_path}"
+            )));
+        }
+    }
+    let files = storage_files
+        .into_values()
+        .filter(|file| !retained_files.contains_key(&file.relative_path))
+        .collect::<Vec<_>>();
+    let file_fingerprint = files
+        .iter()
+        .map(|file| (&file.relative_path, file.size_bytes, &file.sha256))
+        .collect::<Vec<_>>();
+    let plan_bytes =
+        serde_json::to_vec(&(project_id, &catalog_sha256, &version_ids, file_fingerprint))?;
+    Ok(QiCutProjectVersionGcPlan {
+        plan_id: qicut_sha256(&plan_bytes),
+        catalog,
+        version_ids,
+        files,
+    })
+}
+
+fn qicut_scan_project_version_storage(
+    project_root: &Path,
+) -> Result<BTreeMap<String, QiCutProjectVersionGcFileEntry>, QiCutCoreError> {
+    let mut files = BTreeMap::new();
+    let mut scanned_entries = 0_usize;
+    for relative_root in [
+        "QiCut-Versions",
+        "media/versions/assets",
+        "media/luts/versions",
+        "media/fonts/versions",
+    ] {
+        if !qicut_validate_project_version_storage_directory(
+            project_root,
+            Path::new(relative_root),
+        )? {
+            continue;
+        }
+        qicut_scan_project_version_storage_directory(
+            project_root,
+            Path::new(relative_root),
+            &mut scanned_entries,
+            &mut files,
+        )?;
+    }
+    Ok(files)
+}
+
+fn qicut_validate_project_version_storage_directory(
+    project_root: &Path,
+    relative_directory: &Path,
+) -> Result<bool, QiCutCoreError> {
+    let mut current = project_root.to_path_buf();
+    for component in relative_directory.components() {
+        let Component::Normal(name) = component else {
+            return Err(QiCutCoreError::UnsafeAssetPath(
+                relative_directory.to_string_lossy().into_owned(),
+            ));
+        };
+        current.push(name);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+            Ok(_) => {
+                return Err(QiCutCoreError::HistoryStateInvalid(format!(
+                    "version storage path contains a non-directory or symbolic link: {}",
+                    relative_directory.display()
+                )));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(QiCutCoreError::Io(error)),
+        }
+    }
+    Ok(true)
+}
+
+fn qicut_scan_project_version_storage_directory(
+    project_root: &Path,
+    relative_directory: &Path,
+    scanned_entries: &mut usize,
+    files: &mut BTreeMap<String, QiCutProjectVersionGcFileEntry>,
+) -> Result<(), QiCutCoreError> {
+    let directory = project_root.join(relative_directory);
+    let metadata = match fs::symlink_metadata(&directory) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(QiCutCoreError::Io(error)),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(QiCutCoreError::HistoryStateInvalid(format!(
+            "version storage directory is not a real directory: {}",
+            relative_directory.display()
+        )));
+    }
+    for entry in fs::read_dir(&directory)? {
+        *scanned_entries = scanned_entries.saturating_add(1);
+        if *scanned_entries > QICUT_PROJECT_VERSION_GC_SCAN_ENTRY_LIMIT {
+            return Err(QiCutCoreError::InvalidOperation(
+                "version storage contains more than 100,000 entries".to_owned(),
+            ));
+        }
+        let entry = entry?;
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.file_type().is_symlink() {
+            return Err(QiCutCoreError::HistoryStateInvalid(format!(
+                "version storage contains a symbolic link: {}",
+                path.display()
+            )));
+        }
+        let child_relative = relative_directory.join(entry.file_name());
+        if metadata.is_dir() {
+            qicut_scan_project_version_storage_directory(
+                project_root,
+                &child_relative,
+                scanned_entries,
+                files,
+            )?;
+        } else if metadata.is_file() {
+            let relative_path = child_relative
+                .to_str()
+                .ok_or_else(|| {
+                    QiCutCoreError::HistoryStateInvalid(
+                        "version storage contains a non-UTF-8 path".to_owned(),
+                    )
+                })?
+                .replace('\\', "/");
+            let (size_bytes, sha256) = qicut_hash_file(&path)?;
+            files.insert(
+                relative_path.clone(),
+                QiCutProjectVersionGcFileEntry {
+                    relative_path,
+                    size_bytes,
+                    sha256,
+                },
+            );
+        } else {
+            return Err(QiCutCoreError::HistoryStateInvalid(format!(
+                "version storage contains an unsupported filesystem entry: {}",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn qicut_remove_project_version_gc_file(
+    project_root: &Path,
+    file: &QiCutProjectVersionGcFileEntry,
+) -> Result<Option<u64>, QiCutCoreError> {
+    let relative_path = Path::new(&file.relative_path);
+    if !qicut_is_project_version_storage_file(relative_path) {
+        return Err(QiCutCoreError::InvalidAssetPath(file.relative_path.clone()));
+    }
+    if !qicut_validate_project_version_storage_directory(
+        project_root,
+        relative_path
+            .parent()
+            .ok_or_else(|| QiCutCoreError::InvalidAssetPath(file.relative_path.clone()))?,
+    )? {
+        return Ok(None);
+    }
+    let target = qicut_target_path(project_root, &file.relative_path)?;
+    match fs::symlink_metadata(&target) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(QiCutCoreError::Io(error)),
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err(QiCutCoreError::InvalidAssetPath(file.relative_path.clone()));
+        }
+        Ok(_) => {}
+    }
+    let path = qicut_resolve_existing_file(project_root, Path::new(&file.relative_path))?;
+    let (size, digest) = qicut_hash_file(&path)?;
+    if size != file.size_bytes || digest != file.sha256 {
+        return Err(QiCutCoreError::InvalidOperation(
+            "file changed after preview; it was preserved".to_owned(),
+        ));
+    }
+    fs::remove_file(path)?;
+    Ok(Some(size))
+}
+
+fn qicut_is_project_version_storage_file(relative_path: &Path) -> bool {
+    [
+        Path::new("QiCut-Versions"),
+        Path::new("media/versions/assets"),
+        Path::new("media/luts/versions"),
+        Path::new("media/fonts/versions"),
+    ]
+    .iter()
+    .any(|root| relative_path.starts_with(root) && relative_path != *root)
+}
+
+fn qicut_prune_empty_version_storage_directories(
+    project_root: &Path,
+) -> Result<(), QiCutCoreError> {
+    let mut visited = 0_usize;
+    for relative_root in [
+        "QiCut-Versions",
+        "media/versions/assets",
+        "media/luts/versions",
+        "media/fonts/versions",
+    ] {
+        if !qicut_validate_project_version_storage_directory(
+            project_root,
+            Path::new(relative_root),
+        )? {
+            continue;
+        }
+        qicut_prune_empty_version_storage_directory(
+            project_root,
+            Path::new(relative_root),
+            true,
+            &mut visited,
+        )?;
+    }
+    Ok(())
+}
+
+fn qicut_prune_empty_version_storage_directory(
+    project_root: &Path,
+    relative_directory: &Path,
+    is_root: bool,
+    visited: &mut usize,
+) -> Result<(), QiCutCoreError> {
+    let directory = project_root.join(relative_directory);
+    let metadata = match fs::symlink_metadata(&directory) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(QiCutCoreError::Io(error)),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(QiCutCoreError::HistoryStateInvalid(format!(
+            "version storage directory changed during cleanup: {}",
+            relative_directory.display()
+        )));
+    }
+    let entries = fs::read_dir(&directory)?.collect::<Result<Vec<_>, _>>()?;
+    for entry in entries {
+        *visited = visited.saturating_add(1);
+        if *visited > QICUT_PROJECT_VERSION_GC_SCAN_ENTRY_LIMIT {
+            return Err(QiCutCoreError::InvalidOperation(
+                "version storage cleanup exceeded its 100,000-entry limit".to_owned(),
+            ));
+        }
+        let path = entry.path();
+        let child_metadata = fs::symlink_metadata(&path)?;
+        if child_metadata.file_type().is_symlink() {
+            return Err(QiCutCoreError::HistoryStateInvalid(format!(
+                "version storage changed to a symbolic link during cleanup: {}",
+                path.display()
+            )));
+        }
+        if child_metadata.is_dir() {
+            let child_relative = relative_directory.join(entry.file_name());
+            qicut_prune_empty_version_storage_directory(
+                project_root,
+                &child_relative,
+                false,
+                visited,
+            )?;
+        }
+    }
+    if !is_root {
+        match fs::remove_dir(&directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(QiCutCoreError::Io(error)),
+        }
+    }
+    Ok(())
+}
+
 fn qicut_read_project_version_snapshot(
     project_root: &Path,
     project_id: &str,
     version_id: &str,
+) -> Result<QiCutProjectVersionSnapshot, QiCutCoreError> {
+    qicut_load_project_version_snapshot(project_root, project_id, version_id, false, true)
+}
+
+fn qicut_load_project_version_snapshot(
+    project_root: &Path,
+    project_id: &str,
+    version_id: &str,
+    include_deleted: bool,
+    verify_files: bool,
 ) -> Result<QiCutProjectVersionSnapshot, QiCutCoreError> {
     qicut_validate_version_id(version_id)?;
     let root = qicut_canonical_project_root(project_root)?;
@@ -446,7 +1008,7 @@ fn qicut_read_project_version_snapshot(
         .iter()
         .find(|version| version.version_id == version_id)
         .ok_or_else(|| QiCutCoreError::NotFound(version_id.to_owned()))?;
-    if info.deleted_at_unix_ms.is_some() {
+    if !include_deleted && info.deleted_at_unix_ms.is_some() {
         return Err(QiCutCoreError::NotFound(version_id.to_owned()));
     }
     let relative_snapshot = Path::new(QICUT_PROJECT_VERSION_DIRECTORY)
@@ -477,7 +1039,11 @@ fn qicut_read_project_version_snapshot(
             "QiCut version metadata does not match snapshot {version_id}"
         )));
     }
-    qicut_verify_snapshot_files(&root, &snapshot)?;
+    if verify_files {
+        qicut_verify_snapshot_files(&root, &snapshot)?;
+    } else {
+        qicut_validate_snapshot_file_index(&snapshot)?;
+    }
     Ok(snapshot)
 }
 
@@ -755,21 +1321,8 @@ fn qicut_verify_snapshot_files(
     project_root: &Path,
     snapshot: &QiCutProjectVersionSnapshot,
 ) -> Result<(), QiCutCoreError> {
-    if snapshot.files.len() > QICUT_PROJECT_VERSION_FILE_LIMIT {
-        return Err(QiCutCoreError::HistoryStateInvalid(
-            "QiCut version contains too many media files".to_owned(),
-        ));
-    }
-    let mut listed = BTreeSet::new();
+    qicut_validate_snapshot_file_index(snapshot)?;
     for file in &snapshot.files {
-        if !listed.insert(file.relative_path.as_str())
-            || file.sha256.len() != 64
-            || !file.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
-        {
-            return Err(QiCutCoreError::HistoryStateInvalid(
-                "QiCut version media index contains invalid or duplicate entries".to_owned(),
-            ));
-        }
         let path = qicut_resolve_existing_file(project_root, Path::new(&file.relative_path))?;
         let (size, digest) = qicut_hash_file(&path)?;
         if size != file.size || digest != file.sha256 {
@@ -777,6 +1330,29 @@ fn qicut_verify_snapshot_files(
                 "QiCut version media checksum failed: {}",
                 file.relative_path
             )));
+        }
+    }
+    Ok(())
+}
+
+fn qicut_validate_snapshot_file_index(
+    snapshot: &QiCutProjectVersionSnapshot,
+) -> Result<(), QiCutCoreError> {
+    if snapshot.files.len() > QICUT_PROJECT_VERSION_FILE_LIMIT {
+        return Err(QiCutCoreError::HistoryStateInvalid(
+            "QiCut version contains too many media files".to_owned(),
+        ));
+    }
+    let mut listed = BTreeSet::new();
+    for file in &snapshot.files {
+        if !qicut_is_safe_version_relative_path(&file.relative_path)
+            || !listed.insert(file.relative_path.as_str())
+            || file.sha256.len() != 64
+            || !file.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(QiCutCoreError::HistoryStateInvalid(
+                "QiCut version media index contains invalid or duplicate entries".to_owned(),
+            ));
         }
     }
     let mut expected = BTreeSet::new();
@@ -806,7 +1382,44 @@ fn qicut_verify_snapshot_files(
             "QiCut version media index does not match its project manifest".to_owned(),
         ));
     }
+    if snapshot.project.assets.iter().any(|asset| {
+        let Some(name) = asset.relative_path.strip_prefix("media/versions/assets/") else {
+            return true;
+        };
+        name.is_empty() || name.contains('/')
+    }) || snapshot.project.luts.iter().any(|lut| {
+        lut.relative_path
+            != format!(
+                "media/luts/versions/{}/{}.cube",
+                snapshot.version_id, lut.id
+            )
+    }) || snapshot.project.fonts.iter().any(|font| {
+        let Some(name) = font
+            .relative_path
+            .strip_prefix(&format!("media/fonts/versions/{}/", snapshot.version_id))
+        else {
+            return true;
+        };
+        let Some((file_id, extension)) = name.rsplit_once('.') else {
+            return true;
+        };
+        file_id != font.id || !matches!(extension, "ttf" | "otf")
+    }) {
+        return Err(QiCutCoreError::HistoryStateInvalid(
+            "QiCut version media index contains a path outside its managed version storage"
+                .to_owned(),
+        ));
+    }
     Ok(())
+}
+
+fn qicut_is_safe_version_relative_path(relative_path: &str) -> bool {
+    !relative_path.is_empty()
+        && !relative_path.contains('\\')
+        && !relative_path.contains(':')
+        && Path::new(relative_path)
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
 }
 
 fn qicut_load_catalog(

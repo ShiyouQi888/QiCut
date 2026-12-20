@@ -8,7 +8,7 @@ use std::{
 
 use qicut_core::{
     QiCutProjectStore, QiCutProjectVersionFileChangeKind, QiCutProjectVersionFileKind,
-    QiCutProjectVersionInfo,
+    QiCutProjectVersionGcPreview, QiCutProjectVersionInfo,
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
@@ -57,8 +57,11 @@ const QICUT_PROJECT_VERSION_RESTORE: u16 = 4828;
 const QICUT_PROJECT_VERSION_DELETE_RECOVER: u16 = 4829;
 const QICUT_PROJECT_VERSION_CLOSE: u16 = 4830;
 const QICUT_PROJECT_VERSION_COMPARE: u16 = 4831;
+const QICUT_PROJECT_VERSION_PURGE: u16 = 4832;
 const QICUT_PROJECT_VERSION_TIMER: usize = 1;
 const QICUT_PROJECT_VERSION_COMPARE_FINISHED_MESSAGE: u32 = WM_APP + 0x241;
+const QICUT_PROJECT_VERSION_GC_PREVIEW_MESSAGE: u32 = WM_APP + 0x242;
+const QICUT_PROJECT_VERSION_GC_FINISHED_MESSAGE: u32 = WM_APP + 0x243;
 const QICUT_PROJECT_VERSION_LIST_CHANGED: u16 = LBN_SELCHANGE as u16;
 
 static QICUT_PROJECT_VERSION_CLASS: OnceLock<Result<(), String>> = OnceLock::new();
@@ -89,6 +92,9 @@ struct QiCutProjectVersionDialogState {
     operation_running: bool,
     comparison_running: bool,
     comparison_result: Option<Result<String, String>>,
+    gc_running: bool,
+    gc_preview_result: Option<Result<QiCutProjectVersionGcPreview, String>>,
+    gc_result: Option<Result<String, String>>,
 }
 
 pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
@@ -130,6 +136,9 @@ pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
             operation_running: false,
             comparison_running: false,
             comparison_result: None,
+            gc_running: false,
+            gc_preview_result: None,
+            gc_result: None,
         });
 
     let instance = unsafe { GetModuleHandleW(null()) };
@@ -142,7 +151,7 @@ pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             0,
             0,
-            860,
+            980,
             620,
             parent,
             null_mut(),
@@ -314,6 +323,14 @@ unsafe extern "system" fn qicut_project_version_window_proc(
                 qicut_show_comparison_result(window);
                 0
             }
+            message if message == QICUT_PROJECT_VERSION_GC_PREVIEW_MESSAGE => {
+                qicut_show_version_gc_preview(window);
+                0
+            }
+            message if message == QICUT_PROJECT_VERSION_GC_FINISHED_MESSAGE => {
+                qicut_show_version_gc_result(window);
+                0
+            }
             WM_TIMER if wparam == QICUT_PROJECT_VERSION_TIMER => {
                 qicut_poll_operation(window);
                 0
@@ -450,6 +467,7 @@ unsafe fn qicut_create_controls(window: HWND) {
         (QICUT_PROJECT_VERSION_COMPARE, "Compare to prior"),
         (QICUT_PROJECT_VERSION_RESTORE, "Restore selected"),
         (QICUT_PROJECT_VERSION_DELETE_RECOVER, "Delete selected"),
+        (QICUT_PROJECT_VERSION_PURGE, "Purge deleted…"),
         (QICUT_PROJECT_VERSION_CLOSE, "Close"),
     ] {
         let text = qicut_wide(text);
@@ -487,6 +505,7 @@ unsafe fn qicut_create_controls(window: HWND) {
             QICUT_PROJECT_VERSION_COMPARE,
             QICUT_PROJECT_VERSION_RESTORE,
             QICUT_PROJECT_VERSION_DELETE_RECOVER,
+            QICUT_PROJECT_VERSION_PURGE,
             QICUT_PROJECT_VERSION_CLOSE,
         ] {
             let control = unsafe { GetDlgItem(window, i32::from(id)) };
@@ -597,7 +616,7 @@ unsafe fn qicut_layout_controls(window: HWND) {
         );
         MoveWindow(
             GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_RESTORE)),
-            width - 424,
+            width - 560,
             footer_y,
             124,
             36,
@@ -605,9 +624,17 @@ unsafe fn qicut_layout_controls(window: HWND) {
         );
         MoveWindow(
             GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_DELETE_RECOVER)),
-            width - 292,
+            width - 428,
             footer_y,
             130,
+            36,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_PURGE)),
+            width - 292,
+            footer_y,
+            132,
             36,
             1,
         );
@@ -955,6 +982,291 @@ fn qicut_show_comparison_result(window: HWND) {
     }
 }
 
+fn qicut_start_version_gc_preview(window: HWND) {
+    let store = {
+        let Ok(mut context) = qicut_project_version_context().lock() else {
+            qicut_set_status(window, "QiCut project history is unavailable");
+            return;
+        };
+        let Some(state) = context.as_mut() else {
+            return;
+        };
+        if state.gc_running {
+            return;
+        }
+        state.gc_running = true;
+        state.gc_preview_result = None;
+        state.store.clone()
+    };
+    unsafe {
+        EnableWindow(
+            GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_PURGE)),
+            0,
+        );
+    }
+    qicut_set_status(
+        window,
+        "Scanning recoverable versions and unshared storage…",
+    );
+    let window_token = window as usize;
+    let worker = thread::Builder::new()
+        .name("qicut-project-version-gc-preview".to_owned())
+        .spawn(move || {
+            let result = store
+                .preview_project_version_gc(None, 0, 64)
+                .map_err(|error| error.to_string());
+            let posted = if let Ok(mut context) = qicut_project_version_context().lock()
+                && let Some(state) = context.as_mut()
+                && state.window == window_token as isize
+            {
+                state.gc_preview_result = Some(result);
+                state.gc_running = false;
+                true
+            } else {
+                false
+            };
+            if posted {
+                unsafe {
+                    PostMessageW(
+                        window_token as HWND,
+                        QICUT_PROJECT_VERSION_GC_PREVIEW_MESSAGE,
+                        0,
+                        0,
+                    );
+                }
+            }
+        });
+    if let Err(error) = worker {
+        if let Ok(mut context) = qicut_project_version_context().lock()
+            && let Some(state) = context.as_mut()
+        {
+            state.gc_running = false;
+        }
+        unsafe {
+            EnableWindow(
+                GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_PURGE)),
+                1,
+            );
+        }
+        qicut_set_status(
+            window,
+            &format!("Could not start version storage scan: {error}"),
+        );
+    }
+}
+
+fn qicut_show_version_gc_preview(window: HWND) {
+    let result = qicut_project_version_context()
+        .lock()
+        .ok()
+        .and_then(|mut context| {
+            context
+                .as_mut()
+                .and_then(|state| state.gc_preview_result.take())
+        });
+    let preview = match result {
+        Some(Ok(preview)) => preview,
+        Some(Err(error)) => {
+            unsafe {
+                EnableWindow(
+                    GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_PURGE)),
+                    1,
+                );
+            }
+            qicut_set_status(
+                window,
+                &format!("Could not preview version storage cleanup: {error}"),
+            );
+            return;
+        }
+        None => return,
+    };
+    if preview.version_count == 0 && preview.file_count == 0 {
+        unsafe {
+            EnableWindow(
+                GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_PURGE)),
+                1,
+            );
+        }
+        qicut_set_status(
+            window,
+            "No deleted versions or orphaned version files need cleanup.",
+        );
+        return;
+    }
+
+    let mut lines = vec![format!(
+        "Permanently purge {} deleted version(s) and remove {} unshared file(s), reclaiming up to {}.",
+        preview.version_count,
+        preview.file_count,
+        qicut_format_bytes(preview.reclaimable_bytes)
+    )];
+    if preview.version_count == 0 {
+        lines[0] = format!(
+            "Remove {} unreferenced QiCut version file(s), reclaiming up to {}.",
+            preview.file_count,
+            qicut_format_bytes(preview.reclaimable_bytes)
+        );
+    }
+    lines.push(String::new());
+    lines.push("First files in the cleanup plan:".to_owned());
+    for file in preview.files.iter().take(12) {
+        lines.push(format!(
+            "{}  ·  {}",
+            file.relative_path,
+            qicut_format_bytes(file.size_bytes)
+        ));
+    }
+    if preview.file_count > preview.files.len() {
+        lines.push(format!(
+            "This dialog shows {} of {} planned files; MCP preview can list the remaining paths in pages.",
+            preview.files.len(),
+            preview.file_count
+        ));
+    }
+    lines.push(String::new());
+    lines.push("This cannot be undone. Continue?".to_owned());
+    let title = qicut_wide("QiCut — Permanently Purge Project Versions");
+    let details = qicut_wide(&lines.join("\r\n"));
+    let approved = unsafe {
+        MessageBoxW(
+            window,
+            details.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONWARNING,
+        ) == 6
+    };
+    if approved {
+        qicut_start_version_gc_apply(window, preview);
+    } else {
+        unsafe {
+            EnableWindow(
+                GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_PURGE)),
+                1,
+            );
+        }
+        qicut_set_status(window, "No versions or files were removed.");
+    }
+}
+
+fn qicut_start_version_gc_apply(window: HWND, preview: QiCutProjectVersionGcPreview) {
+    let store = {
+        let Ok(mut context) = qicut_project_version_context().lock() else {
+            unsafe {
+                EnableWindow(
+                    GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_PURGE)),
+                    1,
+                );
+            }
+            qicut_set_status(window, "QiCut project history is unavailable");
+            return;
+        };
+        let Some(state) = context.as_mut() else {
+            unsafe {
+                EnableWindow(
+                    GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_PURGE)),
+                    1,
+                );
+            }
+            return;
+        };
+        if state.gc_running {
+            return;
+        }
+        state.gc_running = true;
+        state.gc_result = None;
+        state.store.clone()
+    };
+    qicut_set_status(
+        window,
+        "Permanently purging the approved version storage plan…",
+    );
+    let window_token = window as usize;
+    let worker = thread::Builder::new()
+        .name("qicut-project-version-gc".to_owned())
+        .spawn(move || {
+            let result = store
+                .garbage_collect_project_versions(&preview.plan_id, &preview.version_ids, true)
+                .map(|report| {
+                    let mut lines = vec![format!(
+                        "Purged {} deleted version(s), removed {} file(s), and reclaimed {}.",
+                        report.purged_version_ids.len(),
+                        report.files_removed,
+                        qicut_format_bytes(report.bytes_reclaimed)
+                    )];
+                    if !report.cleanup_complete {
+                        lines.push(
+                            "Some unreferenced files remain; preview cleanup again to retry:"
+                                .to_owned(),
+                        );
+                        lines.extend(report.cleanup_errors.into_iter().take(8));
+                    }
+                    lines.join("\r\n")
+                })
+                .map_err(|error| error.to_string());
+            let posted = if let Ok(mut context) = qicut_project_version_context().lock()
+                && let Some(state) = context.as_mut()
+                && state.window == window_token as isize
+            {
+                state.gc_result = Some(result);
+                state.gc_running = false;
+                true
+            } else {
+                false
+            };
+            if posted {
+                unsafe {
+                    PostMessageW(
+                        window_token as HWND,
+                        QICUT_PROJECT_VERSION_GC_FINISHED_MESSAGE,
+                        0,
+                        0,
+                    );
+                }
+            }
+        });
+    if let Err(error) = worker {
+        if let Ok(mut context) = qicut_project_version_context().lock()
+            && let Some(state) = context.as_mut()
+        {
+            state.gc_running = false;
+        }
+        unsafe {
+            EnableWindow(
+                GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_PURGE)),
+                1,
+            );
+        }
+        qicut_set_status(window, &format!("Could not start version cleanup: {error}"));
+    }
+}
+
+fn qicut_show_version_gc_result(window: HWND) {
+    let result = qicut_project_version_context()
+        .lock()
+        .ok()
+        .and_then(|mut context| context.as_mut().and_then(|state| state.gc_result.take()));
+    unsafe {
+        EnableWindow(
+            GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_PURGE)),
+            1,
+        );
+    }
+    match result {
+        Some(Ok(summary)) => {
+            unsafe { qicut_reload_versions(window) };
+            qicut_set_status(window, &summary.replace("\r\n", " · "));
+            if summary.contains("Some unreferenced files remain") {
+                let title = qicut_wide("QiCut — Version Cleanup Needs Another Pass");
+                let summary = qicut_wide(&summary);
+                unsafe { MessageBoxW(window, summary.as_ptr(), title.as_ptr(), 0) };
+            }
+        }
+        Some(Err(error)) => qicut_set_status(window, &format!("Version cleanup failed: {error}")),
+        None => {}
+    }
+}
+
 unsafe fn qicut_reload_versions(window: HWND) {
     let (store, project_id, include_deleted) = {
         let Ok(context) = qicut_project_version_context().lock() else {
@@ -1131,6 +1443,10 @@ unsafe fn qicut_handle_command(window: HWND, wparam: WPARAM) -> LRESULT {
             qicut_start_version_comparison(window);
             0
         }
+        (QICUT_PROJECT_VERSION_PURGE, 0) => {
+            qicut_start_version_gc_preview(window);
+            0
+        }
         (QICUT_PROJECT_VERSION_CLOSE, 0) => {
             qicut_close(window);
             0
@@ -1153,6 +1469,7 @@ unsafe fn qicut_set_operation_running(window: HWND, running: bool) {
         QICUT_PROJECT_VERSION_COMPARE,
         QICUT_PROJECT_VERSION_RESTORE,
         QICUT_PROJECT_VERSION_DELETE_RECOVER,
+        QICUT_PROJECT_VERSION_PURGE,
     ] {
         unsafe { EnableWindow(GetDlgItem(window, i32::from(id)), i32::from(!running)) };
     }
@@ -1221,6 +1538,7 @@ fn qicut_draw_action_button(draw_item: *const DRAWITEMSTRUCT) -> bool {
         QICUT_PROJECT_VERSION_COMPARE,
         QICUT_PROJECT_VERSION_RESTORE,
         QICUT_PROJECT_VERSION_DELETE_RECOVER,
+        QICUT_PROJECT_VERSION_PURGE,
         QICUT_PROJECT_VERSION_CLOSE,
     ];
     if !button_ids.contains(&id) {

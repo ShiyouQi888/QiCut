@@ -147,7 +147,9 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 
 `project.version_compare` compares two active versions and returns added, removed, and modified `QiCut.project.json`, media, LUT, and font files with paths, byte sizes, and SHA-256 values. It verifies both snapshots and all referenced file hashes before producing a summary. The `offset`/`limit` page is bounded to 1–512 entries (default 128); unchanged file counts and total added/removed/modified counts cover the full comparison. The native File → Project version history window compares a selected version with the nearest older active version on a worker thread and shows the first 32 changed entries.
 
-The catalog is capped at 1,024 versions per project, each version manifest at 128 MiB, and each snapshot at 20,000 referenced media files. Content-addressed assets deduplicate unchanged media across versions. History branches and physical garbage collection remain future work.
+`project.version_gc_preview` plans permanent cleanup without changing the project. Omit `version_ids` to select every soft-deleted version; pass `[]` to inspect orphaned version storage only. It validates every retained snapshot and referenced file, excludes storage shared by active or unselected recoverable versions, and returns a SHA-256 `plan_id`, exact selected version IDs, byte totals, and file paths in pages of 1–128 entries (`offset` up to 100,000). `project.version_gc` requires the exact preview plan and version ID list plus `confirm_permanent_deletion: true`. It removes the selected versions from the catalog before cleaning only unreferenced files in QiCut's version-managed directories; changed files are preserved and reported as cleanup errors. A new preview can retry orphaned files after partial cleanup. Permanent collection is irreversible.
+
+The catalog is capped at 1,024 versions per project, each version manifest at 128 MiB, and each snapshot at 20,000 referenced media files. Content-addressed assets deduplicate unchanged media across versions. Physical cleanup is available through the explicit preview/apply tools above; history branches remain future work.
 
 ## Initial tools
 
@@ -200,6 +202,8 @@ The catalog is capped at 1,024 versions per project, each version manifest at 12
 | project.version_save | Save a whole-project version at an exact revision, including managed copies of authorized linked media; operation IDs make save retries idempotent. |
 | project.version_list | List project versions newest first, optionally including recoverable deleted versions. |
 | project.version_compare | Compare two active versions by manifest and registered files; returns bounded pages with full change counts and verified SHA-256 metadata. |
+| project.version_gc_preview | Read-only plan for permanently collecting deleted versions and unreferenced files; returns a fresh plan fingerprint and paginated file paths. |
+| project.version_gc | Permanently purge only deleted versions and unshared QiCut version files from the exact preview plan after explicit user approval. |
 | project.version_restore | Restore a whole-project version through one revision-checked undoable edit. |
 | project.version_delete / project.version_recover | Soft-delete or recover a version while retaining its snapshot and media. |
 | asset.list | Read project assets in stable order with bounded pagination, logical media-folder IDs, relative paths, metadata, dimensions, cached stream counts, and provenance source; absolute linked paths are omitted. |
