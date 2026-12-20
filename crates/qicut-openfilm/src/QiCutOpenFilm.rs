@@ -12677,9 +12677,12 @@ fn qicut_css_animation_warning(
 fn qicut_parse_css_declarations(text: &str) -> Vec<(String, String)> {
     qicut_css_split_top_level(text, ';')
         .into_iter()
-        .filter_map(|declaration| declaration.split_once(':'))
+        .filter_map(qicut_css_split_declaration)
         .map(|(name, value)| {
-            let name = name.trim();
+            let raw_name = name.trim();
+            let decoded_name = qicut_openfilm_stylesheets::qicut_decode_css_escapes(raw_name)
+                .unwrap_or_else(|_| raw_name.to_owned());
+            let name = decoded_name.as_str();
             let property = if name.starts_with("--") {
                 name.to_owned()
             } else {
@@ -12689,6 +12692,24 @@ fn qicut_parse_css_declarations(text: &str) -> Vec<(String, String)> {
         })
         .filter(|(name, value)| !name.is_empty() && !value.is_empty())
         .collect()
+}
+
+fn qicut_css_split_declaration(declaration: &str) -> Option<(&str, &str)> {
+    let mut escaped = false;
+    for (index, byte) in declaration.bytes().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if byte == b'\\' {
+            escaped = true;
+            continue;
+        }
+        if byte == b':' {
+            return Some((&declaration[..index], &declaration[index + 1..]));
+        }
+    }
+    None
 }
 
 fn qicut_css_resolve_filter_value(

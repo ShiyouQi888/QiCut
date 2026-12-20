@@ -63,17 +63,17 @@ fn qicut_css_resolve_var_function(
     depth: usize,
 ) -> Result<String, String> {
     let (name, fallback) = qicut_css_split_var_arguments(content)?;
-    if !qicut_css_variable_name_is_valid(name) {
+    let name = super::qicut_openfilm_stylesheets::qicut_decode_css_escapes(name.trim())?;
+    if !qicut_css_variable_name_is_valid(&name) {
         return Err("CSS var() needs a valid custom property name".to_owned());
     }
-    let name = name.trim();
-    if active.contains(name) {
+    if active.contains(&name) {
         return qicut_css_resolve_fallback(fallback, variables, active, depth);
     }
-    if let Some(value) = variables.get(name) {
+    if let Some(value) = variables.get(&name) {
         active.insert(name.to_owned());
         let resolved = qicut_css_resolve_value(value, variables, active, depth + 1);
-        active.remove(name);
+        active.remove(&name);
         if let Ok(resolved) = resolved {
             return Ok(resolved);
         }
@@ -126,13 +126,14 @@ fn qicut_css_split_var_arguments(content: &str) -> Result<(&str, Option<&str>), 
 }
 
 fn qicut_css_variable_name_is_valid(name: &str) -> bool {
-    let name = name.trim();
     name.starts_with("--")
         && name.len() > 2
         && name.len() <= QICUT_CSS_VARIABLE_MAX_NAME_BYTES
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+        && name.chars().skip(2).all(|character| {
+            character.is_ascii_alphanumeric()
+                || matches!(character, '-' | '_')
+                || !character.is_ascii()
+        })
 }
 
 fn qicut_css_next_var_function(

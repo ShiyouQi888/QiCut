@@ -12,6 +12,10 @@ Video stabilization is a typed `QiCutEffect::VideoStabilization` on registered v
 
 Selected media clips can be moved, resized, and rotated directly in the preview while the Animation inspector is active. `QiCutLayerInteraction.rs` maps pointer coordinates through the preview viewport and rotated clip bounds, draws the shared transform handles and temporary geometry, then commits static transforms or playhead-local Position/Scale/Rotation keyframes through existing revision-checked undo commands. Static scale is stored as pixel dimensions; animated scale remains relative to the clip's fitted dimensions. The gesture uses existing MCP `clip.set_visual` and `clip.keyframe.set` operations as its AI-facing counterparts; no new MCP method is required. Escape and lost mouse capture cancel the preview transaction.
 
+## CSS declaration identifier escapes
+
+The shared OpenFilm declaration parser decodes bounded CSS escapes in property identifiers before matching native properties. Escaped custom-property declaration names remain case-sensitive, and `var()` decodes the requested name before bounded lookup and recursive substitution. Hex escapes consume up to six digits and optional CSS terminator whitespace. Ordinary declaration-value tokens are retained verbatim for their property parsers; this is a targeted identifier subset, not general CSS tokenization. MCP capability discovery reports the exact boundary.
+
 ## Runtime boundaries
 
     AI host -> MCP stdio adapter -> QiCut domain operations -> project store
