@@ -14,7 +14,7 @@ Selected media clips can be moved, resized, and rotated directly in the preview 
 
 ## CSS declaration identifier escapes
 
-The shared OpenFilm declaration parser decodes bounded CSS escapes in property identifiers before matching native properties. Escaped custom-property declaration names remain case-sensitive, and `var()` decodes the requested name before bounded lookup and recursive substitution. Hex escapes consume up to six digits and optional CSS terminator whitespace. Ordinary declaration-value tokens are retained verbatim for their property parsers; this is a targeted identifier subset, not general CSS tokenization. MCP capability discovery reports the exact boundary.
+The shared OpenFilm declaration parser decodes bounded CSS escapes in property identifiers and unquoted value identifiers before matching native properties. Escaped custom-property declaration names remain case-sensitive, and `var()` decodes the requested name before bounded lookup and recursive substitution. Hex escapes consume up to six digits and optional CSS terminator whitespace. Escapes resolving to ASCII letters/digits, `_`, `-`, or non-ASCII non-whitespace characters can form value identifiers, including CSS function names. Escaped punctuation/whitespace stays outside the subset; quoted content is retained for property-specific parsers. This is bounded token handling, not general CSS tokenization. MCP capability discovery reports the exact boundary.
 
 ## Runtime boundaries
 

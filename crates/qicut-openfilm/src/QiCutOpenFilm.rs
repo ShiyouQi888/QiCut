@@ -12688,7 +12688,11 @@ fn qicut_parse_css_declarations(text: &str) -> Vec<(String, String)> {
             } else {
                 name.to_ascii_lowercase()
             };
-            (property, value.trim().to_owned())
+            let raw_value = value.trim();
+            let decoded_value =
+                qicut_openfilm_stylesheets::qicut_decode_css_value_identifiers(raw_value)
+                    .unwrap_or_else(|_| raw_value.to_owned());
+            (property, decoded_value)
         })
         .filter(|(name, value)| !name.is_empty() && !value.is_empty())
         .collect()

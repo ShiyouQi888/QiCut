@@ -506,6 +506,107 @@ pub(super) fn qicut_decode_css_escapes(value: &str) -> Result<String, String> {
     Ok(output)
 }
 
+pub(super) fn qicut_decode_css_value_identifiers(value: &str) -> Result<String, String> {
+    if !value.contains('\\') {
+        return Ok(value.to_owned());
+    }
+
+    let mut output = String::with_capacity(value.len());
+    let mut quote = None;
+    let mut cursor = 0;
+    while cursor < value.len() {
+        let character = value[cursor..]
+            .chars()
+            .next()
+            .ok_or_else(|| "the CSS value contains invalid UTF-8".to_owned())?;
+        if let Some(active_quote) = quote {
+            if character == '\\' {
+                let end = qicut_css_escape_end(value, cursor)?;
+                output.push_str(&value[cursor..end]);
+                cursor = end;
+                continue;
+            }
+            if character == active_quote {
+                quote = None;
+            }
+            output.push(character);
+            cursor += character.len_utf8();
+            continue;
+        }
+
+        match character {
+            '\'' | '"' => {
+                quote = Some(character);
+                output.push(character);
+                cursor += character.len_utf8();
+            }
+            '\\' => {
+                let end = qicut_css_escape_end(value, cursor)?;
+                let decoded = qicut_decode_css_escapes(&value[cursor..end])?;
+                let mut decoded_characters = decoded.chars();
+                let decoded_character = decoded_characters
+                    .next()
+                    .ok_or_else(|| "a CSS escape decoded to an empty value".to_owned())?;
+                if decoded_characters.next().is_some()
+                    || !qicut_css_value_identifier_character(decoded_character)
+                {
+                    return Err(
+                        "escaped CSS punctuation or whitespace in a declaration value is unsupported"
+                            .to_owned(),
+                    );
+                }
+                output.push(decoded_character);
+                cursor = end;
+            }
+            _ => {
+                output.push(character);
+                cursor += character.len_utf8();
+            }
+        }
+    }
+    Ok(output)
+}
+
+fn qicut_css_escape_end(value: &str, escape_start: usize) -> Result<usize, String> {
+    if value.as_bytes().get(escape_start) != Some(&b'\\') {
+        return Err("CSS escape parsing did not start at a backslash".to_owned());
+    }
+    let mut cursor = escape_start + 1;
+    let escaped = value[cursor..]
+        .chars()
+        .next()
+        .ok_or_else(|| "the CSS value ends with an incomplete escape".to_owned())?;
+    if matches!(escaped, '\n' | '\r' | '\u{c}') {
+        return Err("CSS escaped line continuations are unsupported".to_owned());
+    }
+    if escaped.is_ascii_hexdigit() {
+        let digits_start = cursor;
+        while cursor < value.len()
+            && cursor - digits_start < 6
+            && value.as_bytes()[cursor].is_ascii_hexdigit()
+        {
+            cursor += 1;
+        }
+        if let Some(whitespace) = value[cursor..].chars().next()
+            && whitespace.is_ascii_whitespace()
+        {
+            cursor += whitespace.len_utf8();
+            if whitespace == '\r' && value[cursor..].starts_with('\n') {
+                cursor += 1;
+            }
+        }
+    } else {
+        cursor += escaped.len_utf8();
+    }
+    Ok(cursor)
+}
+
+fn qicut_css_value_identifier_character(character: char) -> bool {
+    character.is_ascii_alphanumeric()
+        || matches!(character, '-' | '_')
+        || (!character.is_ascii() && !character.is_whitespace())
+}
+
 pub(super) fn qicut_css_at_rule_at(css: &str, start: usize, name: &str) -> bool {
     let Some(rule) = css.get(start..) else {
         return false;
