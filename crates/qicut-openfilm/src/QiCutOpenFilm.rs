@@ -177,8 +177,8 @@ use qicut_project::{
     QiCutTextGradientFill, QiCutTextGradientKind, QiCutTextGradientRadialShape,
     QiCutTextGradientStop, QiCutTextOrder, QiCutTextPreset, QiCutTextSplit, QiCutTextTransform,
     QiCutTextWhiteSpace, QiCutTrack, QiCutTrackKind, QiCutTransform3d, QiCutTransformProjection,
-    QiCutValue, qicut_animated_property_value_is_valid, qicut_interpolate_css_color,
-    qicut_parse_webvtt_document,
+    QiCutValue, qicut_animated_property_value_is_valid, qicut_css_color_rgba,
+    qicut_interpolate_css_color, qicut_parse_webvtt_document,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -4385,7 +4385,17 @@ fn qicut_page_color_is_valid(color: &str) -> bool {
 }
 
 fn qicut_page_color_to_native(color: &str) -> Option<String> {
+    qicut_page_color_to_native_with_depth(color, 0)
+}
+
+fn qicut_page_color_to_native_with_depth(color: &str, depth: usize) -> Option<String> {
     let color = color.trim();
+    if color
+        .get(.."color-mix".len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("color-mix"))
+    {
+        return qicut_page_color_mix_to_native(color, depth);
+    }
     if let Some(hex) = color.strip_prefix('#') {
         return (matches!(hex.len(), 3 | 4 | 6 | 8)
             && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -4398,6 +4408,64 @@ fn qicut_page_color_to_native(color: &str) -> Option<String> {
         return Some(color.to_owned());
     }
     qicut_openfilm_shadow::qicut_css_function_color_to_hex(color)
+}
+
+fn qicut_page_color_mix_to_native(value: &str, depth: usize) -> Option<String> {
+    const MAX_NESTING: usize = 8;
+    if depth >= MAX_NESTING {
+        return None;
+    }
+    let open = value.find('(')?;
+    if !value[..open].trim().eq_ignore_ascii_case("color-mix") {
+        return None;
+    }
+    let arguments = value.get(open + 1..)?.strip_suffix(')')?;
+    let arguments = qicut_split_page_css_commas(arguments);
+    if arguments.len() != 3 || !arguments[0].trim().eq_ignore_ascii_case("in srgb") {
+        return None;
+    }
+    let (left_value, left_percent) = qicut_page_color_mix_component(arguments[1])?;
+    let (right_value, right_percent) = qicut_page_color_mix_component(arguments[2])?;
+    let (left_percent, right_percent) = match (left_percent, right_percent) {
+        (None, None) => (50.0, 50.0),
+        (Some(left), None) => (left, 100.0 - left),
+        (None, Some(right)) => (100.0 - right, right),
+        (Some(left), Some(right)) => (left, right),
+    };
+    let total_percent = left_percent + right_percent;
+    if !total_percent.is_finite() || total_percent <= 0.0 {
+        return None;
+    }
+    let left = qicut_page_color_to_native_with_depth(left_value, depth + 1)?;
+    let right = qicut_page_color_to_native_with_depth(right_value, depth + 1)?;
+    let mixed = qicut_interpolate_css_color(&left, &right, right_percent / total_percent)?;
+    let mut rgba = qicut_css_color_rgba(&mixed)?;
+    if total_percent < 100.0 {
+        rgba[3] = (f64::from(rgba[3]) * total_percent / 100.0)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+    }
+    Some(if rgba[3] == u8::MAX {
+        format!("#{:02X}{:02X}{:02X}", rgba[0], rgba[1], rgba[2])
+    } else {
+        format!(
+            "#{:02X}{:02X}{:02X}{:02X}",
+            rgba[0], rgba[1], rgba[2], rgba[3]
+        )
+    })
+}
+
+fn qicut_page_color_mix_component(value: &str) -> Option<(&str, Option<f64>)> {
+    let tokens = qicut_css_whitespace_tokens(value.trim());
+    match tokens.as_slice() {
+        [color] => Some((color, None)),
+        [color, percentage] => {
+            let percentage = percentage.strip_suffix('%')?.parse::<f64>().ok()?;
+            (percentage.is_finite() && (0.0..=100.0).contains(&percentage))
+                .then_some((*color, Some(percentage)))
+        }
+        _ => None,
+    }
 }
 
 fn qicut_page_text_fill_color_is_supported(value: &str) -> bool {
