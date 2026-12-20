@@ -181,7 +181,8 @@ use qicut_project::{
     QiCutTextGradientStop, QiCutTextOrder, QiCutTextPreset, QiCutTextSplit, QiCutTextTransform,
     QiCutTextWhiteSpace, QiCutTrack, QiCutTrackKind, QiCutTransform3d, QiCutTransformProjection,
     QiCutValue, qicut_animated_property_value_is_valid, qicut_css_color_rgba,
-    qicut_interpolate_css_color, qicut_parse_webvtt_document,
+    qicut_interpolate_css_color, qicut_interpolate_css_color_in_srgb_linear,
+    qicut_parse_webvtt_document,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -4819,9 +4820,16 @@ fn qicut_page_color_mix_to_native(value: &str, depth: usize) -> Option<String> {
     }
     let arguments = value.get(open + 1..)?.strip_suffix(')')?;
     let arguments = qicut_split_page_css_commas(arguments);
-    if arguments.len() != 3 || !arguments[0].trim().eq_ignore_ascii_case("in srgb") {
+    if arguments.len() != 3 {
         return None;
     }
+    let linear_srgb = if arguments[0].trim().eq_ignore_ascii_case("in srgb") {
+        false
+    } else if arguments[0].trim().eq_ignore_ascii_case("in srgb-linear") {
+        true
+    } else {
+        return None;
+    };
     let (left_value, left_percent) = qicut_page_color_mix_component(arguments[1])?;
     let (right_value, right_percent) = qicut_page_color_mix_component(arguments[2])?;
     let (left_percent, right_percent) = match (left_percent, right_percent) {
@@ -4836,7 +4844,12 @@ fn qicut_page_color_mix_to_native(value: &str, depth: usize) -> Option<String> {
     }
     let left = qicut_page_color_to_native_with_depth(left_value, depth + 1)?;
     let right = qicut_page_color_to_native_with_depth(right_value, depth + 1)?;
-    let mixed = qicut_interpolate_css_color(&left, &right, right_percent / total_percent)?;
+    let interpolation_amount = right_percent / total_percent;
+    let mixed = if linear_srgb {
+        qicut_interpolate_css_color_in_srgb_linear(&left, &right, interpolation_amount)?
+    } else {
+        qicut_interpolate_css_color(&left, &right, interpolation_amount)?
+    };
     let mut rgba = qicut_css_color_rgba(&mixed)?;
     if total_percent < 100.0 {
         rgba[3] = (f64::from(rgba[3]) * total_percent / 100.0)

@@ -467,26 +467,62 @@ fn qicut_css_srgb_to_linear(value: f64) -> f64 {
 
 /// Interpolate two supported CSS colors with premultiplied alpha in sRGB.
 pub fn qicut_interpolate_css_color(start: &str, end: &str, amount: f64) -> Option<String> {
+    qicut_interpolate_css_color_with_space(start, end, amount, false)
+}
+
+/// Interpolate two supported CSS colors with premultiplied alpha in linear sRGB.
+pub fn qicut_interpolate_css_color_in_srgb_linear(
+    start: &str,
+    end: &str,
+    amount: f64,
+) -> Option<String> {
+    qicut_interpolate_css_color_with_space(start, end, amount, true)
+}
+
+fn qicut_interpolate_css_color_with_space(
+    start: &str,
+    end: &str,
+    amount: f64,
+    linear_srgb: bool,
+) -> Option<String> {
     if !amount.is_finite() || !(0.0..=1.0).contains(&amount) {
         return None;
     }
-    let start = qicut_css_color_rgba(start)?;
-    let end = qicut_css_color_rgba(end)?;
-    let start_alpha = f64::from(start[3]) / 255.0;
-    let end_alpha = f64::from(end[3]) / 255.0;
+    let start = qicut_css_color_srgb_rgba(start)?;
+    let end = qicut_css_color_srgb_rgba(end)?;
+    let start_alpha = start[3];
+    let end_alpha = end[3];
     let alpha = start_alpha + (end_alpha - start_alpha) * amount;
-    let channel = |index: usize| {
-        let start = f64::from(start[index]) / 255.0 * start_alpha;
-        let end = f64::from(end[index]) / 255.0 * end_alpha;
+    let mixed = std::array::from_fn(|index| {
+        let start = if linear_srgb {
+            qicut_css_srgb_to_linear(start[index])
+        } else {
+            start[index]
+        } * start_alpha;
+        let end = if linear_srgb {
+            qicut_css_srgb_to_linear(end[index])
+        } else {
+            end[index]
+        } * end_alpha;
         let premultiplied = start + (end - start) * amount;
         if alpha <= f64::EPSILON {
-            0
+            0.0
         } else {
-            ((premultiplied / alpha).clamp(0.0, 1.0) * 255.0).round() as u8
+            (premultiplied / alpha).clamp(0.0, 1.0)
         }
+    });
+    let encoded = if linear_srgb {
+        qicut_css_linear_srgb_to_srgb(mixed)?
+    } else {
+        mixed
     };
     let alpha = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let color = [channel(0), channel(1), channel(2), alpha];
+    let color = [
+        (encoded[0] * 255.0).round() as u8,
+        (encoded[1] * 255.0).round() as u8,
+        (encoded[2] * 255.0).round() as u8,
+        alpha,
+    ];
     if alpha == 255 {
         Some(format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]))
     } else {
