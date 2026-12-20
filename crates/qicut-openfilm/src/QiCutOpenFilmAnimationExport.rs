@@ -414,6 +414,7 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations(
                 track.property,
                 QiCutAnimatedProperty::BackgroundGradientPosition
                     | QiCutAnimatedProperty::BackgroundGradientSize
+                    | QiCutAnimatedProperty::BackgroundImagePosition
                     | QiCutAnimatedProperty::TextGradientPosition
                     | QiCutAnimatedProperty::TextGradientSize
                     | QiCutAnimatedProperty::TextColor
@@ -477,6 +478,7 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations(
         let property_name = match track.property {
             QiCutAnimatedProperty::BackgroundGradientPosition => "background_position",
             QiCutAnimatedProperty::BackgroundGradientSize => "background_size",
+            QiCutAnimatedProperty::BackgroundImagePosition => "background_image_position",
             QiCutAnimatedProperty::TextGradientPosition => "text_gradient_position",
             QiCutAnimatedProperty::TextGradientSize => "text_gradient_size",
             QiCutAnimatedProperty::TextColor => "text_color",
@@ -1250,6 +1252,7 @@ fn qicut_openfilm_animation_property_name(property: QiCutAnimatedProperty) -> Op
         | QiCutAnimatedProperty::MaskCornerRadiiPercent
         | QiCutAnimatedProperty::BackgroundGradientPosition
         | QiCutAnimatedProperty::BackgroundGradientSize
+        | QiCutAnimatedProperty::BackgroundImagePosition
         | QiCutAnimatedProperty::TextGradientPosition
         | QiCutAnimatedProperty::TextGradientSize
         | QiCutAnimatedProperty::TextColor
@@ -1524,6 +1527,14 @@ fn qicut_openfilm_animation_declaration(
             let (x, y) = vector?;
             format!(
                 "background-position: {}% {}%;",
+                qicut_openfilm_animation_number(x),
+                qicut_openfilm_animation_number(y)
+            )
+        }
+        QiCutAnimatedProperty::BackgroundImagePosition => {
+            let (x, y) = vector?;
+            format!(
+                "object-position: {}% {}%;",
                 qicut_openfilm_animation_number(x),
                 qicut_openfilm_animation_number(y)
             )

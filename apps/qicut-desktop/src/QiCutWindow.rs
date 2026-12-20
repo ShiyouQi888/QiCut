@@ -3991,6 +3991,7 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
         "Background gradient position (%, x,y)",
         "Background gradient size (%, x,y)",
         "Text color (#RRGGBB or CSS color)",
+        "Background image position (%, x,y)",
     ] {
         let value = qicut_wide(label);
         unsafe { SendMessageW(combo, CB_ADDSTRING, 0, value.as_ptr() as LPARAM) };
@@ -6582,6 +6583,7 @@ unsafe fn qicut_selected_keyframe_property(hwnd: HWND) -> qicut_project::QiCutAn
         71 => qicut_project::QiCutAnimatedProperty::BackgroundGradientPosition,
         72 => qicut_project::QiCutAnimatedProperty::BackgroundGradientSize,
         73 => qicut_project::QiCutAnimatedProperty::TextColor,
+        74 => qicut_project::QiCutAnimatedProperty::BackgroundImagePosition,
         _ => qicut_project::QiCutAnimatedProperty::Position,
     }
 }
@@ -6636,6 +6638,7 @@ unsafe fn qicut_set_keyframe_property(hwnd: HWND, property: qicut_project::QiCut
         qicut_project::QiCutAnimatedProperty::BackgroundGradientPosition => 71,
         qicut_project::QiCutAnimatedProperty::BackgroundGradientSize => 72,
         qicut_project::QiCutAnimatedProperty::TextColor => 73,
+        qicut_project::QiCutAnimatedProperty::BackgroundImagePosition => 74,
         qicut_project::QiCutAnimatedProperty::CustomMaskCss => 24,
         qicut_project::QiCutAnimatedProperty::Text => return,
     };

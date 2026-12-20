@@ -646,6 +646,20 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
             "Linear and Bezier interpolate both background-size percentage axes; Hold keeps the prior value."
         ),
         descriptor!(
+            Property::BackgroundImagePosition,
+            "background_image_position",
+            QICUT_LAYER_TARGET_ONLY,
+            "vector2",
+            "css_background_position_percent",
+            Rule::BoundedVector2 {
+                minimum: -10_000.0,
+                maximum: 10_000.0
+            },
+            r#"{"kind":"vector2","x":50,"y":50}"#,
+            "Composition image or video asset layer with a fitted source image.",
+            "Linear and Bezier interpolate both object-position percentage axes; Hold keeps the prior value."
+        ),
+        descriptor!(
             Property::TextGradientPosition,
             "text_gradient_position",
             QICUT_LAYER_TARGET_ONLY,

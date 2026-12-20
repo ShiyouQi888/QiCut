@@ -81,6 +81,18 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
             qicut_validate_vector_svg(svg).is_ok()
                 && animation.shorthand.is_some()
                 && animation.diagnostics.is_empty()
+        } else if matches!(&layer.content, QiCutLayerContent::Asset { .. })
+            && layer
+                .animations
+                .iter()
+                .all(|track| track.property == QiCutAnimatedProperty::BackgroundImagePosition)
+        {
+            let animation = qicut_serialize_openfilm_css_property_animations(
+                &layer.animations,
+                0,
+                composition.duration_us,
+            );
+            animation.shorthand.is_some() && animation.diagnostics.is_empty()
         } else if let QiCutLayerContent::Svg { svg, .. } = &layer.content {
             if layer.animations.len() != 1
                 || layer.animations[0].property != QiCutAnimatedProperty::StrokeTrimPercent
@@ -458,6 +470,24 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 "filter:{}",
                 qicut_openfilm_page_filter(&css_effects)?
             ));
+        }
+        let image_position_tracks = layer
+            .animations
+            .iter()
+            .filter(|track| track.property == QiCutAnimatedProperty::BackgroundImagePosition)
+            .cloned()
+            .collect::<Vec<_>>();
+        if !image_position_tracks.is_empty() {
+            let animation = qicut_serialize_openfilm_css_property_animations(
+                &image_position_tracks,
+                index,
+                composition.duration_us,
+            );
+            if !animation.diagnostics.is_empty() {
+                return None;
+            }
+            styles.push(format!("animation:{}", animation.shorthand.as_deref()?));
+            animation_styles.extend(animation.keyframes);
         }
         if let Some(custom_mask_css) = visual.custom_mask_css.as_ref() {
             let mut mask_declarations = Vec::new();

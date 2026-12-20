@@ -3423,6 +3423,7 @@ pub enum QiCutAnimatedProperty {
     StrokeTrimPercent,
     BackgroundGradientPosition,
     BackgroundGradientSize,
+    BackgroundImagePosition,
     TextGradientPosition,
     TextGradientSize,
     TextColor,
@@ -5549,6 +5550,16 @@ impl QiCutProject {
                             "background_gradient_animation_without_gradient",
                             &animation_path,
                             "Background gradient geometry keyframes require an imported gradient SVG layer.",
+                        );
+                    }
+                    if animation.property == QiCutAnimatedProperty::BackgroundImagePosition
+                        && !matches!(&layer.content, QiCutLayerContent::Asset { .. })
+                    {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "background_image_position_animation_on_non_asset_layer",
+                            &animation_path,
+                            "Background image position keyframes require a native image or video asset layer.",
                         );
                     }
                     if matches!(

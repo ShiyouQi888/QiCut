@@ -5622,12 +5622,33 @@ impl QiCutRenderEngine {
                         width,
                         height,
                     );
-                    let fit = qicut_object_fit_filter(
-                        layer.visual.fit,
-                        layer.visual.object_position,
-                        width_px,
-                        height_px,
-                    );
+                    let fit = layer
+                        .animations
+                        .iter()
+                        .find(|track| {
+                            track.property == QiCutAnimatedProperty::BackgroundImagePosition
+                        })
+                        .and_then(|track| {
+                            let x =
+                                qicut_animation_expression(track, "t", QiCutAnimationComponent::X)?;
+                            let y =
+                                qicut_animation_expression(track, "t", QiCutAnimationComponent::Y)?;
+                            Some(qicut_object_fit_filter_animated_position(
+                                layer.visual.fit,
+                                width_px,
+                                height_px,
+                                &x,
+                                &y,
+                            ))
+                        })
+                        .unwrap_or_else(|| {
+                            qicut_object_fit_filter(
+                                layer.visual.fit,
+                                layer.visual.object_position,
+                                width_px,
+                                height_px,
+                            )
+                        });
                     (
                         width_px,
                         height_px,
@@ -9661,6 +9682,26 @@ fn qicut_object_fit_filter(
         ),
         QiCutObjectFit::Cover => format!(
             "scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}:(iw-ow)*{x_percent:.6}:(ih-oh)*{y_percent:.6}"
+        ),
+        QiCutObjectFit::Fill => format!("scale={width}:{height}"),
+    }
+}
+
+fn qicut_object_fit_filter_animated_position(
+    fit: QiCutObjectFit,
+    width: u32,
+    height: u32,
+    x_percent: &str,
+    y_percent: &str,
+) -> String {
+    let x = format!("({x_percent})/100");
+    let y = format!("({y_percent})/100");
+    match fit {
+        QiCutObjectFit::Contain => format!(
+            "scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:x='(ow-iw)*{x}':y='(oh-ih)*{y}':color=black@0:eval=frame"
+        ),
+        QiCutObjectFit::Cover => format!(
+            "scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}:x='(iw-ow)*{x}':y='(ih-oh)*{y}':exact=1"
         ),
         QiCutObjectFit::Fill => format!("scale={width}:{height}"),
     }
