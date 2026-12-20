@@ -492,6 +492,7 @@ struct QiCutCssAnimationEffect {
 struct QiCutCssAnimationEffectTrack {
     effect: QiCutCssAnimationEffect,
     track: QiCutAnimationTrack,
+    relative_to_base: bool,
 }
 
 impl QiCutCssAnimationEffect {
@@ -8361,6 +8362,7 @@ fn qicut_parse_css_keyframes(
                         | "--fx-invert"
                         | "filter"
                         | "rotate"
+                        | "visibility"
                         | "opacity"
                         | "border-radius"
                         | "transform"
@@ -9363,6 +9365,31 @@ fn qicut_parse_css_keyframe_values(
             }
         }
     }
+    if let Some(value) = declaration("visibility") {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "visible" => values.push((
+                QiCutAnimatedProperty::Opacity,
+                true,
+                QiCutValue::Scalar { value: 1.0 },
+            )),
+            "hidden" | "collapse" => values.push((
+                QiCutAnimatedProperty::Opacity,
+                true,
+                QiCutValue::Scalar { value: 0.0 },
+            )),
+            _ => {
+                invalid.push(QiCutAnimatedProperty::Opacity);
+                qicut_push_diagnostic(
+                    diagnostics,
+                    "invalid_css_keyframe_value",
+                    1,
+                    format!(
+                        "@keyframes {animation_name} visibility must be visible, hidden, or collapse."
+                    ),
+                );
+            }
+        }
+    }
     let mask_image = declaration("mask-image").or_else(|| declaration("-webkit-mask-image"));
     let mask_composite =
         declaration("mask-composite").or_else(|| declaration("-webkit-mask-composite"));
@@ -10056,13 +10083,18 @@ fn qicut_parse_css_visual_animations(
             .filter(|animation_track| animation_track.track.property == property)
             .collect::<Vec<_>>();
         matching.sort_by_key(|animation_track| animation_track.effect.animation_index);
-        if matching.len() == 1 {
+        let compose_visibility = property == QiCutAnimatedProperty::Opacity
+            && matching
+                .iter()
+                .any(|animation_track| animation_track.relative_to_base);
+        if matching.len() == 1 && !compose_visibility {
             tracks.push(matching[0].track.clone());
         } else if let Some(track) = qicut_compose_css_animation_tracks(
             &matching,
             context.frame_rate,
             context.timeline_start_us,
             context.clip_duration_us,
+            context.base_visual.opacity,
         ) {
             tracks.push(track);
         } else if let Some(animation_track) = matching.last() {
@@ -10133,8 +10165,17 @@ fn qicut_compose_css_animation_tracks(
     frame_rate: QiCutRational,
     timeline_start_us: u64,
     clip_duration_us: u64,
+    base_opacity: f64,
 ) -> Option<QiCutAnimationTrack> {
-    if animation_tracks.len() < 2 || clip_duration_us == 0 || !frame_rate.is_valid() {
+    if animation_tracks.is_empty() || clip_duration_us == 0 || !frame_rate.is_valid() {
+        return None;
+    }
+    let property = animation_tracks.first()?.track.property;
+    let compose_visibility = property == QiCutAnimatedProperty::Opacity
+        && animation_tracks
+            .iter()
+            .any(|animation_track| animation_track.relative_to_base);
+    if animation_tracks.len() < 2 && !compose_visibility {
         return None;
     }
     let frame_denominator = 1_000_000_u128 * u128::from(frame_rate.denominator);
@@ -10186,16 +10227,46 @@ fn qicut_compose_css_animation_tracks(
         }
     }
 
-    let property = animation_tracks.first()?.track.property;
     let mut keyframes = Vec::with_capacity(times.len());
     for at_us in times {
-        let source = animation_tracks
-            .iter()
-            .rev()
-            .find(|animation_track| animation_track.effect.applies_at(at_us))
-            .copied()
-            .or_else(|| animation_tracks.first().copied())?;
-        let value = source.track.sample(at_us)?;
+        let value = if compose_visibility {
+            let opacity_track = animation_tracks.iter().rev().find(|animation_track| {
+                !animation_track.relative_to_base && animation_track.effect.applies_at(at_us)
+            });
+            let opacity = if let Some(animation_track) = opacity_track {
+                let QiCutValue::Scalar { value } = animation_track.track.sample(at_us)? else {
+                    return None;
+                };
+                value
+            } else {
+                base_opacity
+            };
+            let visibility_track = animation_tracks.iter().rev().find(|animation_track| {
+                animation_track.relative_to_base && animation_track.effect.applies_at(at_us)
+            });
+            let visibility = if let Some(animation_track) = visibility_track {
+                let QiCutValue::Scalar { value } = animation_track.track.sample(at_us)? else {
+                    return None;
+                };
+                if !(0.0..=1.0).contains(&value) {
+                    return None;
+                }
+                value
+            } else {
+                1.0
+            };
+            QiCutValue::Scalar {
+                value: opacity * visibility,
+            }
+        } else {
+            let source = animation_tracks
+                .iter()
+                .rev()
+                .find(|animation_track| animation_track.effect.applies_at(at_us))
+                .copied()
+                .or_else(|| animation_tracks.first().copied())?;
+            source.track.sample(at_us)?
+        };
         keyframes.push(QiCutKeyframe {
             at_us,
             value,
@@ -11063,6 +11134,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                         property: css_track.property,
                         keyframes: converted,
                     },
+                    relative_to_base: false,
                 });
             }
             Some(_) => {}
@@ -11132,13 +11204,16 @@ fn qicut_parse_css_visual_animation_from_declarations(
             }
             continue;
         }
-        if definition
+        let same_property_tracks = definition
             .tracks
             .iter()
             .filter(|track| track.property == css_track.property)
-            .count()
-            > 1
-        {
+            .collect::<Vec<_>>();
+        let visibility_and_opacity_are_composable = css_track.property
+            == QiCutAnimatedProperty::Opacity
+            && same_property_tracks.len() == 2
+            && same_property_tracks[0].relative_to_base != same_property_tracks[1].relative_to_base;
+        if same_property_tracks.len() > 1 && !visibility_and_opacity_are_composable {
             qicut_css_animation_warning(
                 element,
                 diagnostics,
@@ -11418,6 +11493,24 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 timing: None,
             });
         }
+        if css_track.property == QiCutAnimatedProperty::Opacity
+            && css_track.relative_to_base
+            && frames.windows(2).any(|pair| {
+                pair[0].value != pair[1].value
+                    && pair[0]
+                        .timing
+                        .unwrap_or(timing)
+                        .steps
+                        .is_none_or(|steps| steps.count != 1)
+            })
+        {
+            qicut_css_animation_warning(
+                element,
+                diagnostics,
+                "visibility keyframes require step-start, step-end, or steps(1) for exact discrete conversion",
+            );
+            continue;
+        }
         let resolved_frames = frames
             .iter()
             .map(|frame| QiCutCssResolvedAnimationKeyframe {
@@ -11552,6 +11645,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                     property: css_track.property,
                     keyframes: converted,
                 },
+                relative_to_base: css_track.relative_to_base,
             });
         }
     }
@@ -12681,6 +12775,7 @@ fn qicut_css_visual_animation_baseline(
         QiCutAnimatedProperty::RotationYDeg => QiCutValue::Scalar {
             value: visual.transform_3d.rotate_y_deg,
         },
+        QiCutAnimatedProperty::Opacity if relative_to_base => QiCutValue::Scalar { value: 1.0 },
         QiCutAnimatedProperty::Opacity => QiCutValue::Scalar {
             value: visual.opacity,
         },
