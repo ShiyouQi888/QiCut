@@ -2293,11 +2293,10 @@ impl QiCutOpenFilmImporter {
                 clip_path_base_geometry,
                 static_transform,
                 allow_text_color: has_text && !is_svg && !is_image,
-                allow_background_color: background_image_sources.is_none()
-                    && (background_animation_paints
-                        .iter()
-                        .any(|paint| matches!(paint, QiCutOpenFilmPageBackgroundPaint::Solid(_)))
-                        || has_animated_background_color),
+                allow_background_color: background_animation_paints
+                    .iter()
+                    .any(|paint| matches!(paint, QiCutOpenFilmPageBackgroundPaint::Solid(_)))
+                    || has_animated_background_color,
                 text_color_baseline: animation_text_color.as_deref(),
                 background_layer_index: qicut_static_page_background_image_sources(declarations)
                     .map(|_| 0),
@@ -2432,6 +2431,38 @@ impl QiCutOpenFilmImporter {
                     .cloned()
                     .collect();
                 pending_page_borders.push((node_index, border, layer_visual.clone(), animations));
+            }
+            if has_background {
+                let background_animations = layer_animations
+                    .iter()
+                    .filter(|track| {
+                        !matches!(
+                            track.property,
+                            QiCutAnimatedProperty::Text | QiCutAnimatedProperty::StrokeTrimPercent
+                        )
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                qicut_page_push_css_background_layers(
+                    &mut layers,
+                    &mut layer_node_indexes,
+                    &mut page.diagnostics,
+                    used_ids,
+                    QiCutOpenFilmPageBackgroundLayer {
+                        node_index,
+                        paint_slot: 0,
+                        id_prefix: &format!("page_{node_index}_background"),
+                        name: &format!("{} background", element.tag),
+                        viewport_dimensions: (page_width, page_height),
+                        visual: &layer_visual,
+                        shadow_effects: &box_shadow_effects,
+                        animations: &background_animations,
+                        gradient_animations: &background_gradient_animations,
+                        line: element.line,
+                    },
+                    &background_style_declarations,
+                    has_text,
+                );
             }
             if let Some(image_sources) = background_image_sources.as_deref() {
                 if image_sources.len() > QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS {
@@ -2734,36 +2765,6 @@ impl QiCutOpenFilmImporter {
                         "This SVG has no single-length dashed stroke that supports OpenFilm Trim animation.",
                     );
                 }
-                if has_background {
-                    let background_animations = layer_animations
-                        .iter()
-                        .filter(|track| {
-                            track.property != QiCutAnimatedProperty::StrokeTrimPercent
-                                && track.property != QiCutAnimatedProperty::Text
-                        })
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    qicut_page_push_css_background_layers(
-                        &mut layers,
-                        &mut layer_node_indexes,
-                        &mut page.diagnostics,
-                        used_ids,
-                        QiCutOpenFilmPageBackgroundLayer {
-                            node_index,
-                            paint_slot: 0,
-                            id_prefix: &format!("page_{node_index}_background"),
-                            name: &format!("{} background", element.tag),
-                            viewport_dimensions: (page_width, page_height),
-                            visual: &layer_visual,
-                            shadow_effects: &box_shadow_effects,
-                            animations: &background_animations,
-                            gradient_animations: &background_gradient_animations,
-                            line: element.line,
-                        },
-                        &background_style_declarations,
-                        has_text,
-                    );
-                }
                 let id = qicut_unique_id("layer", &format!("page_{node_index}_svg"), used_ids);
                 let dot_layer = split.and_then(|split| {
                     let circle = &page.nodes[circles[0]];
@@ -2956,28 +2957,6 @@ impl QiCutOpenFilmImporter {
                 .unwrap_or(QiCutTextWhiteSpace::Normal);
                 let mut text_value = white_space.normalize_text(page_text);
                 let replacement_animation = node.text_animation.clone();
-                if has_background {
-                    qicut_page_push_css_background_layers(
-                        &mut layers,
-                        &mut layer_node_indexes,
-                        &mut page.diagnostics,
-                        used_ids,
-                        QiCutOpenFilmPageBackgroundLayer {
-                            node_index,
-                            paint_slot: 0,
-                            id_prefix: &format!("page_{node_index}_background"),
-                            name: &format!("{} background", element.tag),
-                            viewport_dimensions: (page_width, page_height),
-                            visual: &layer_visual,
-                            shadow_effects: &box_shadow_effects,
-                            animations: &layer_animations,
-                            gradient_animations: &background_gradient_animations,
-                            line: element.line,
-                        },
-                        &background_style_declarations,
-                        has_text,
-                    );
-                }
                 if text_value.len() > 16_384 {
                     let mut boundary = 16_384;
                     while !text_value.is_char_boundary(boundary) {
@@ -3255,28 +3234,6 @@ impl QiCutOpenFilmImporter {
                 continue;
             };
             if is_image {
-                if has_background {
-                    qicut_page_push_css_background_layers(
-                        &mut layers,
-                        &mut layer_node_indexes,
-                        &mut page.diagnostics,
-                        used_ids,
-                        QiCutOpenFilmPageBackgroundLayer {
-                            node_index,
-                            paint_slot: 0,
-                            id_prefix: &format!("page_{node_index}_background"),
-                            name: &format!("{} background", element.tag),
-                            viewport_dimensions: (page_width, page_height),
-                            visual: &layer_visual,
-                            shadow_effects: &box_shadow_effects,
-                            animations: &layer_animations,
-                            gradient_animations: &background_gradient_animations,
-                            line: element.line,
-                        },
-                        &background_style_declarations,
-                        has_text,
-                    );
-                }
                 let id = qicut_unique_id("layer", &format!("page_{node_index}_image"), used_ids);
                 layers.push(QiCutLayer {
                     id,
@@ -11889,7 +11846,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
             qicut_css_animation_warning(
                 element,
                 diagnostics,
-                "background-color keyframes over local URL background-image layers are not imported because CSS paint order cannot be preserved",
+                "background-color keyframes with background-clip:text cannot map to a native rectangle background layer",
             );
             continue;
         }
@@ -15727,26 +15684,35 @@ async fn qicut_append_static_page_pseudo_layers(
                 declarations.clone()
             };
             let has_text = generated_text.is_some_and(|text| !text.is_empty());
+            let has_animated_background_color = qicut_page_has_animated_background_color(
+                &declarations,
+                keyframes,
+                duration_us,
+                has_text,
+            );
             let (estimated_background_paints, _) =
                 qicut_page_background_paints(&background_style_declarations, has_text);
+            let needs_animated_background_base = has_animated_background_color
+                && !estimated_background_paints
+                    .iter()
+                    .any(|paint| matches!(paint, QiCutOpenFilmPageBackgroundPaint::Solid(_)));
+            let has_background =
+                qicut_page_has_background(&declarations, has_text) || has_animated_background_color;
             let has_border = declarations
                 .iter()
                 .any(|(property, _)| qicut_page_has_border_declaration(property));
-            if !has_text
-                && content_image_source.is_none()
-                && !qicut_page_has_background(&declarations, has_text)
-                && !has_border
-            {
+            if !has_text && content_image_source.is_none() && !has_background && !has_border {
                 continue;
             }
-            let shadow_layers = if estimated_background_paints.is_empty() {
-                0
-            } else {
-                qicut_page_css_value(&declarations, "box-shadow")
-                    .filter(|value| !value.trim().eq_ignore_ascii_case("none"))
-                    .map(|value| qicut_css_split_top_level(value, ',').len().min(8))
-                    .unwrap_or_default()
-            };
+            let shadow_layers =
+                if estimated_background_paints.is_empty() && !has_animated_background_color {
+                    0
+                } else {
+                    qicut_page_css_value(&declarations, "box-shadow")
+                        .filter(|value| !value.trim().eq_ignore_ascii_case("none"))
+                        .map(|value| qicut_css_split_top_level(value, ',').len().min(8))
+                        .unwrap_or_default()
+                };
             if background_image_sources
                 .as_ref()
                 .is_some_and(|sources| sources.len() > QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS)
@@ -15761,6 +15727,7 @@ async fn qicut_append_static_page_pseudo_layers(
                 );
             }
             let required_layers = estimated_background_paints.len()
+                + usize::from(needs_animated_background_base)
                 + background_image_sources.as_ref().map_or(0, |sources| {
                     sources
                         .len()
@@ -15903,7 +15870,7 @@ async fn qicut_append_static_page_pseudo_layers(
                 visual.width_px.unwrap_or(viewport_dimensions.0).max(1),
                 visual.height_px.unwrap_or(viewport_dimensions.1).max(1),
             );
-            let (background_paints, background_error) = qicut_page_background_paints_for_box(
+            let (mut background_paints, background_error) = qicut_page_background_paints_for_box(
                 &background_style_declarations,
                 has_text,
                 background_box_dimensions,
@@ -15911,6 +15878,16 @@ async fn qicut_append_static_page_pseudo_layers(
             );
             if let Some(message) = background_error {
                 qicut_css_warning(diagnostics, &node.element, "background", &message);
+            }
+            if needs_animated_background_base
+                && !background_paints
+                    .iter()
+                    .any(|paint| matches!(paint, QiCutOpenFilmPageBackgroundPaint::Solid(_)))
+            {
+                background_paints.insert(
+                    0,
+                    QiCutOpenFilmPageBackgroundPaint::Solid("#00000000".to_owned()),
+                );
             }
             let color = qicut_page_inherited_css_value(
                 node_index,
@@ -16097,7 +16074,8 @@ async fn qicut_append_static_page_pseudo_layers(
                 allow_text_color: has_text,
                 allow_background_color: background_paints
                     .iter()
-                    .any(|paint| matches!(paint, QiCutOpenFilmPageBackgroundPaint::Solid(_))),
+                    .any(|paint| matches!(paint, QiCutOpenFilmPageBackgroundPaint::Solid(_)))
+                    || has_animated_background_color,
                 text_color_baseline: has_text.then_some(color.as_str()),
                 background_layer_index: qicut_static_page_background_image_sources(&declarations)
                     .map(|_| 0),
