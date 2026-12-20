@@ -27,6 +27,8 @@
 
 ## 当前视觉实现更新
 
+- 当前桌面构建使用 `target\QiCut-Workspace-User-Reference-Current-Build.png` 复核了 1440 × 900 原生窗口：三栏宽度、Program 监视器、Video 检查器、项目顶栏及五轨时间线与用户参考布局一致。审阅工程实际提供 3 项素材和 4 秒序列；截图验证工作区布局，不代表目标图中的演示素材、完整剪辑交互或协作能力。
+
 - 最新桌面构建的 1440 × 900 原生截图 `target\QiCut-Workspace-User-Reference-2026-12-20-GC-preview.png` 复核了用户参考图的三栏宽度比例、顶部项目菜单、Media/Program/Inspector 面板和底部五轨时间线。截图使用现有审阅工程，显示其真实的 3 项素材和 4 秒序列；它验证界面骨架与缩放比例，不代表参考图中的 12 项素材或五轨均有内容，也未验证版本清理对话框的交互。
 - 不带工程参数启动时显示原生 QiCut Project Hub，提供新建、打开和最近工程入口；主编辑器仍按用户参考图组织素材库、Program、Inspector 和多轨时间线，Hub 不替代已打开工程的工作区。
 - Win32 截图 `target\QiCut-Project-Hub-Reference-1440.png` 核对了无工程状态下的 Hub 层级和控件；从首条最近工程卡片点击打开后，`target\QiCut-Project-Hub-Recent-Open-1440.png` 确认回到原有五轨编辑布局，工程名、Program 监视器、素材库和检查器均来自实际工程。

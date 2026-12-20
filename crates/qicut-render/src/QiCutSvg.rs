@@ -130,23 +130,34 @@ pub(super) async fn qicut_render_svg_background_gradient_animation(
         |time_us| {
             current_fill = fill.clone();
             for track in tracks {
-                let QiCutValue::Vector2 { x, y } = track
+                let value = track
                     .sample(time_us)
-                    .ok_or_else(|| "background gradient keyframe track has no value".to_owned())?
-                else {
-                    return Err("background gradient geometry keyframes must be vectors".to_owned());
-                };
-                match track.property {
-                    QiCutAnimatedProperty::BackgroundGradientPosition => {
+                    .ok_or_else(|| "background gradient keyframe track has no value".to_owned())?;
+                match (track.property, value) {
+                    (QiCutAnimatedProperty::BackgroundGradientPosition, QiCutValue::Vector2 { x, y }) => {
                         current_fill.position_x_percent = x;
                         current_fill.position_y_percent = y;
                     }
-                    QiCutAnimatedProperty::BackgroundGradientSize => {
+                    (QiCutAnimatedProperty::BackgroundGradientSize, QiCutValue::Vector2 { x, y }) => {
                         current_fill.size_width_percent = x;
                         current_fill.size_height_percent = y;
                     }
+                    (
+                        QiCutAnimatedProperty::BackgroundGradientStopColorAt { index },
+                        QiCutValue::Color { value },
+                    ) => {
+                        let stop = current_fill
+                            .stops
+                            .get_mut(usize::from(index))
+                            .ok_or_else(|| {
+                                format!(
+                                    "background gradient stop color track addresses missing stop {index}"
+                                )
+                            })?;
+                        stop.color = value;
+                    }
                     _ => {
-                        return Err("unsupported background gradient animation property".to_owned());
+                        return Err("background gradient keyframes have an incompatible value".to_owned());
                     }
                 }
             }

@@ -20393,7 +20393,8 @@ pub(super) fn qicut_selected_clip_animation_value(
             | QiCutAnimatedProperty::BackgroundImagePosition
             | QiCutAnimatedProperty::BackgroundImageSize
             | QiCutAnimatedProperty::TextColor
-            | QiCutAnimatedProperty::ShapeColor => None,
+            | QiCutAnimatedProperty::ShapeColor
+            | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. } => None,
             QiCutAnimatedProperty::MaskRotationDeg => Some(QiCutValue::Scalar {
                 value: clip.visual.mask.unwrap_or_default().rotation_deg,
             }),
@@ -20568,7 +20569,8 @@ pub(super) fn qicut_selected_clip_static_transform_value(
         | QiCutAnimatedProperty::BackgroundImagePosition
         | QiCutAnimatedProperty::BackgroundImageSize
         | QiCutAnimatedProperty::TextColor
-        | QiCutAnimatedProperty::ShapeColor => None,
+        | QiCutAnimatedProperty::ShapeColor
+        | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. } => None,
         QiCutAnimatedProperty::MaskRotationDeg => {
             Some(format!("{:.3}", clip.visual.mask?.rotation_deg))
         }
@@ -21541,7 +21543,9 @@ fn qicut_parse_clip_keyframe_value(
             .ok_or_else(|| "Keyframe value must contain finite numbers".to_owned())
     };
     match property {
-        QiCutAnimatedProperty::TextColor | QiCutAnimatedProperty::ShapeColor => {
+        QiCutAnimatedProperty::TextColor
+        | QiCutAnimatedProperty::ShapeColor
+        | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. } => {
             let value = value_text.trim();
             if qicut_css_color_rgba(value).is_none() {
                 return Err("Enter a CSS named color or hexadecimal color".to_owned());
@@ -27700,6 +27704,18 @@ fn qicut_composition_layer_animation_baseline(
                 value: fill.clone(),
             })
         }
+        QiCutAnimatedProperty::BackgroundGradientStopColorAt { index } => {
+            let qicut_project::QiCutLayerContent::Svg {
+                background_gradient: Some(gradient),
+                ..
+            } = &layer.content
+            else {
+                return None;
+            };
+            Some(QiCutValue::Color {
+                value: gradient.stops.get(usize::from(index))?.color.clone(),
+            })
+        }
         QiCutAnimatedProperty::MaskPosition => {
             let mask = visual.mask.unwrap_or_default();
             Some(QiCutValue::Vector2 {
@@ -27883,6 +27899,16 @@ fn qicut_composition_layer_static_transform_value(
                 return None;
             };
             Some(fill.clone())
+        }
+        QiCutAnimatedProperty::BackgroundGradientStopColorAt { index } => {
+            let qicut_project::QiCutLayerContent::Svg {
+                background_gradient: Some(gradient),
+                ..
+            } = &layer.content
+            else {
+                return None;
+            };
+            Some(gradient.stops.get(usize::from(index))?.color.clone())
         }
         QiCutAnimatedProperty::MaskPosition => {
             let mask = visual.mask?;
@@ -28206,6 +28232,44 @@ fn qicut_set_selected_composition_layer_static_transform(
         return qicut_apply_command(
             QiCutEditCommand::SetLayerContent { layer_id, content },
             status,
+        );
+    }
+    if let QiCutAnimatedProperty::BackgroundGradientStopColorAt { index } = property {
+        let QiCutValue::Color { value } = value else {
+            return Err("Background gradient stop color requires a CSS color value".to_owned());
+        };
+        let mut content = layer.content.clone();
+        let qicut_project::QiCutLayerContent::Svg {
+            background_gradient: Some(gradient),
+            ..
+        } = &mut content
+        else {
+            return Err(
+                "Background gradient stop color requires an imported CSS gradient layer".to_owned(),
+            );
+        };
+        let Some(stop) = gradient.stops.get_mut(usize::from(index)) else {
+            return Err(format!(
+                "Background gradient does not contain stop {}",
+                usize::from(index) + 1
+            ));
+        };
+        stop.color = value.clone();
+        let svg_width = layer.visual.width_px.unwrap_or(width).max(1);
+        let svg_height = layer.visual.height_px.unwrap_or(height).max(1);
+        let svg = qicut_project::qicut_vector_svg_css_background_gradient(
+            gradient, svg_width, svg_height,
+        )?;
+        content = qicut_project::QiCutLayerContent::Svg {
+            svg,
+            background_gradient: Some(gradient.clone()),
+        };
+        return qicut_apply_command(
+            QiCutEditCommand::SetLayerContent { layer_id, content },
+            format!(
+                "Set composition background gradient stop {} color to {value}",
+                usize::from(index) + 1
+            ),
         );
     }
     if property == QiCutAnimatedProperty::BackgroundImagePosition {

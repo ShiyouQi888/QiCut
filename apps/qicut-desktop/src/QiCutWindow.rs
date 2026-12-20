@@ -3998,6 +3998,13 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
         let value = qicut_wide(label);
         unsafe { SendMessageW(combo, CB_ADDSTRING, 0, value.as_ptr() as LPARAM) };
     }
+    for stop_index in 0..16 {
+        let value = qicut_wide(&format!(
+            "Background gradient stop {} color (#RRGGBB or CSS color)",
+            stop_index + 1
+        ));
+        unsafe { SendMessageW(combo, CB_ADDSTRING, 0, value.as_ptr() as LPARAM) };
+    }
     unsafe { SendMessageW(combo, CB_SETCURSEL, 0, 0) };
 
     let easing_combo = unsafe {
@@ -6588,6 +6595,9 @@ unsafe fn qicut_selected_keyframe_property(hwnd: HWND) -> qicut_project::QiCutAn
         74 => qicut_project::QiCutAnimatedProperty::BackgroundImagePosition,
         75 => qicut_project::QiCutAnimatedProperty::BackgroundImageSize,
         76 => qicut_project::QiCutAnimatedProperty::ShapeColor,
+        index @ 77..=92 => qicut_project::QiCutAnimatedProperty::BackgroundGradientStopColorAt {
+            index: (index - 77) as u8,
+        },
         _ => qicut_project::QiCutAnimatedProperty::Position,
     }
 }
@@ -6645,6 +6655,9 @@ unsafe fn qicut_set_keyframe_property(hwnd: HWND, property: qicut_project::QiCut
         qicut_project::QiCutAnimatedProperty::BackgroundImagePosition => 74,
         qicut_project::QiCutAnimatedProperty::BackgroundImageSize => 75,
         qicut_project::QiCutAnimatedProperty::ShapeColor => 76,
+        qicut_project::QiCutAnimatedProperty::BackgroundGradientStopColorAt { index } => {
+            77 + usize::from(index)
+        }
         qicut_project::QiCutAnimatedProperty::CustomMaskCss => 24,
         qicut_project::QiCutAnimatedProperty::Text => return,
     };

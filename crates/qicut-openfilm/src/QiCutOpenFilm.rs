@@ -360,6 +360,7 @@ struct QiCutCssPropertyKeyframe {
     progress: f64,
     value: QiCutValue,
     background_layer_values: Option<Arc<[QiCutValue]>>,
+    background_gradient_signatures: Option<Arc<[String]>>,
     translate_percent_axes: u8,
     background_size_contains_auto: bool,
     background_size_auto_layers: Option<Arc<[bool]>>,
@@ -373,6 +374,7 @@ struct QiCutCssKeyframeMetadata {
     translate_percent_axes: u8,
     background_size_contains_auto: bool,
     background_layer_values: Option<Arc<[QiCutValue]>>,
+    background_gradient_signatures: Option<Arc<[String]>>,
     background_size_auto_layers: Option<Arc<[bool]>>,
     deferred_transform_declarations: Option<Arc<[(String, String)]>>,
     timing: Option<QiCutCssAnimationTiming>,
@@ -584,6 +586,7 @@ struct QiCutCssAnimationContext<'a> {
 struct QiCutCssKeyframeOptions {
     allow_stroke_trim: bool,
     allow_background_gradient_geometry: bool,
+    allow_background_gradient_stops: bool,
     allow_text_color: bool,
     allow_background_color: bool,
 }
@@ -1891,6 +1894,7 @@ impl QiCutOpenFilmImporter {
             QiCutCssKeyframeOptions {
                 allow_stroke_trim: true,
                 allow_background_gradient_geometry: true,
+                allow_background_gradient_stops: true,
                 allow_text_color: true,
                 allow_background_color: true,
             },
@@ -1986,6 +1990,7 @@ impl QiCutOpenFilmImporter {
                             QiCutCssKeyframeOptions {
                                 allow_stroke_trim: true,
                                 allow_background_gradient_geometry: true,
+                                allow_background_gradient_stops: true,
                                 allow_text_color: true,
                                 allow_background_color: true,
                             },
@@ -2499,6 +2504,7 @@ impl QiCutOpenFilmImporter {
                                 | QiCutAnimatedProperty::StrokeTrimPercent
                                 | QiCutAnimatedProperty::BackgroundGradientPosition
                                 | QiCutAnimatedProperty::BackgroundGradientSize
+                                | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
                                 | QiCutAnimatedProperty::BackgroundImagePosition
                                 | QiCutAnimatedProperty::BackgroundImageSize
                         )
@@ -6863,6 +6869,7 @@ fn qicut_page_parse_background_gradient_animations(
                     track.property,
                     QiCutAnimatedProperty::BackgroundGradientPosition
                         | QiCutAnimatedProperty::BackgroundGradientSize
+                        | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
                 )
             })
             .collect();
@@ -6887,7 +6894,10 @@ fn qicut_push_css_background_gradient_animation_diagnostics(
     let layer_label = format!("gradient layer {}", layer_index + 1);
     let size_label = format!("gradient background-size for layer {}", layer_index + 1);
     diagnostics.extend(layer_diagnostics.into_iter().filter(|diagnostic| {
-        diagnostic.message.contains(&layer_label) || diagnostic.message.contains(&size_label)
+        diagnostic.message.contains(&layer_label)
+            || diagnostic.message.contains(&size_label)
+            || diagnostic.message.contains("gradient stop")
+            || diagnostic.message.contains("gradient image layers")
     }));
 }
 
@@ -6993,6 +7003,7 @@ fn qicut_page_push_background_layers(
                 track.property,
                 QiCutAnimatedProperty::BackgroundGradientPosition
                     | QiCutAnimatedProperty::BackgroundGradientSize
+                    | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
                     | QiCutAnimatedProperty::BackgroundImagePosition
                     | QiCutAnimatedProperty::BackgroundImageSize
                     | QiCutAnimatedProperty::TextColor
@@ -8647,6 +8658,7 @@ fn qicut_parse_css_keyframes(
     let QiCutCssKeyframeOptions {
         allow_stroke_trim,
         allow_background_gradient_geometry,
+        allow_background_gradient_stops,
         allow_text_color,
         allow_background_color,
     } = options;
@@ -8867,6 +8879,8 @@ fn qicut_parse_css_keyframes(
                     && matches!(property.as_str(), "--fx-trim" | "stroke-dashoffset"))
                     && !(allow_text_color && property == "color")
                     && !(allow_background_color && property == "background-color")
+                    && !(allow_background_gradient_stops
+                        && matches!(property.as_str(), "background" | "background-image"))
                     && qicut_openfilm_face_retouch_parameter(property).is_none()
                     && qicut_openfilm_face_retouch_pigment(property).is_none()
             }) {
@@ -8896,6 +8910,7 @@ fn qicut_parse_css_keyframes(
                     filter_properties: &filter_properties,
                     allow_stroke_trim,
                     allow_background_gradient_geometry,
+                    allow_background_gradient_stops,
                     allow_text_color,
                     allow_background_color,
                 },
@@ -9009,6 +9024,12 @@ fn qicut_parse_css_keyframes(
                                 .iter()
                                 .find(|(layer_property, _)| layer_property == property)
                                 .map(|(_, values)| values.clone()),
+                            background_gradient_signatures: matches!(
+                                property,
+                                QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
+                            )
+                            .then(|| parsed_values.background_gradient_signatures.clone())
+                            .flatten(),
                             background_size_auto_layers: (*property
                                 == QiCutAnimatedProperty::BackgroundGradientSize)
                                 .then(|| parsed_values.background_size_auto_layers.clone())
@@ -9040,6 +9061,8 @@ fn qicut_parse_css_keyframes(
                 pair[0].progress == pair[1].progress
                     && (pair[0].value != pair[1].value
                         || pair[0].background_layer_values != pair[1].background_layer_values
+                        || pair[0].background_gradient_signatures
+                            != pair[1].background_gradient_signatures
                         || pair[0].background_size_auto_layers
                             != pair[1].background_size_auto_layers)
             });
@@ -9135,6 +9158,7 @@ fn qicut_css_strip_mask_key_comments(css: &str) -> String {
 struct QiCutParsedCssKeyframeValues {
     values: Vec<(QiCutAnimatedProperty, bool, QiCutValue)>,
     background_layer_values: Vec<(QiCutAnimatedProperty, Arc<[QiCutValue]>)>,
+    background_gradient_signatures: Option<Arc<[String]>>,
     background_size_auto_layers: Option<Arc<[bool]>>,
     invalid: Vec<QiCutAnimatedProperty>,
     translate_percent_axes: u8,
@@ -9149,8 +9173,75 @@ struct QiCutCssKeyframeParseOptions<'a> {
     filter_properties: &'a [QiCutAnimatedProperty],
     allow_stroke_trim: bool,
     allow_background_gradient_geometry: bool,
+    allow_background_gradient_stops: bool,
     allow_text_color: bool,
     allow_background_color: bool,
+}
+
+fn qicut_page_css_gradient_keyframe_layers(
+    declarations: &[(String, String)],
+    keyframe_declarations: &[(String, String)],
+) -> Result<Option<Vec<QiCutTextGradientFill>>, String> {
+    let (property, is_background_shorthand) = if keyframe_declarations
+        .iter()
+        .any(|(name, _)| name == "background-image")
+    {
+        ("background-image", false)
+    } else if keyframe_declarations
+        .iter()
+        .any(|(name, _)| name == "background")
+    {
+        ("background", true)
+    } else {
+        return Ok(None);
+    };
+    let Some(value) = declarations
+        .iter()
+        .rev()
+        .find(|(name, _)| name == property)
+        .map(|(_, value)| value)
+    else {
+        return Err(format!("{property} keyframe has no resolved value"));
+    };
+    if value.eq_ignore_ascii_case("none") {
+        return Err(format!(
+            "{property}:none cannot preserve an editable gradient layer"
+        ));
+    }
+    let layers = qicut_css_split_top_level(value, ',');
+    if layers.is_empty() || layers.len() > QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS {
+        return Err(format!(
+            "{property} keyframes must contain 1-{QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS} gradient layers"
+        ));
+    }
+    layers
+        .iter()
+        .enumerate()
+        .map(|(layer_index, layer)| {
+            let layer_declarations =
+                qicut_page_background_layer_declarations(declarations, layer_index);
+            qicut_page_parse_background_gradient_with_geometry(
+                layer,
+                &layer_declarations,
+                is_background_shorthand,
+                None,
+            )
+            .map_err(|error| format!("gradient layer {}: {error}", layer_index + 1))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+fn qicut_page_gradient_stop_structure(fill: &QiCutTextGradientFill) -> String {
+    let mut structure = fill.clone();
+    structure.size_width_percent = 100.0;
+    structure.size_height_percent = 100.0;
+    structure.position_x_percent = 0.0;
+    structure.position_y_percent = 0.0;
+    for stop in &mut structure.stops {
+        stop.color.clear();
+    }
+    format!("{structure:?}")
 }
 
 fn qicut_parse_css_background_geometry_keyframe_value(
@@ -9378,6 +9469,7 @@ fn qicut_parse_css_keyframe_values(
         filter_properties,
         allow_stroke_trim,
         allow_background_gradient_geometry,
+        allow_background_gradient_stops,
         allow_text_color,
         allow_background_color,
     } = options;
@@ -9390,6 +9482,7 @@ fn qicut_parse_css_keyframe_values(
     };
     let mut values = Vec::new();
     let mut background_layer_values = Vec::new();
+    let mut background_gradient_signatures = None;
     let mut invalid = Vec::new();
     let background_size_auto_layers = declaration("background-size").map(|value| {
         Arc::<[bool]>::from(
@@ -9519,6 +9612,71 @@ fn qicut_parse_css_keyframe_values(
                     1,
                     format!(
                         "@keyframes {animation_name} has an invalid SVG stroke-dashoffset value; use one finite unitless or px length."
+                    ),
+                );
+            }
+        }
+    }
+    if allow_background_gradient_stops
+        && keyframe_declarations
+            .iter()
+            .any(|(property, _)| matches!(property.as_str(), "background" | "background-image"))
+    {
+        match qicut_page_css_gradient_keyframe_layers(declarations, keyframe_declarations) {
+            Ok(Some(gradient_layers)) => {
+                let signatures = gradient_layers
+                    .iter()
+                    .map(qicut_page_gradient_stop_structure)
+                    .collect::<Vec<_>>();
+                let stop_count = gradient_layers
+                    .first()
+                    .map_or(0, |gradient| gradient.stops.len());
+                if gradient_layers
+                    .iter()
+                    .any(|gradient| gradient.stops.len() != stop_count)
+                {
+                    let property = QiCutAnimatedProperty::background_gradient_stop_color_at(0)
+                        .expect("the first CSS gradient stop is supported");
+                    invalid.push(property);
+                    qicut_push_diagnostic(
+                        diagnostics,
+                        "animated_gradient_stop_count_mismatch",
+                        1,
+                        format!(
+                            "@keyframes {animation_name} background image layers must use the same number of color stops to animate them as editable tracks."
+                        ),
+                    );
+                } else {
+                    background_gradient_signatures = Some(Arc::<[String]>::from(signatures));
+                    for stop_index in 0..stop_count {
+                        let property =
+                            QiCutAnimatedProperty::background_gradient_stop_color_at(stop_index)
+                                .expect("CSS gradients are bounded to sixteen color stops");
+                        let layer_values = gradient_layers
+                            .iter()
+                            .map(|gradient| QiCutValue::Color {
+                                value: gradient.stops[stop_index].color.clone(),
+                            })
+                            .collect::<Vec<_>>();
+                        if let Some(value) = layer_values.first() {
+                            values.push((property, false, value.clone()));
+                        }
+                        background_layer_values
+                            .push((property, Arc::<[QiCutValue]>::from(layer_values)));
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(message) => {
+                let property = QiCutAnimatedProperty::background_gradient_stop_color_at(0)
+                    .expect("the first CSS gradient stop is supported");
+                invalid.push(property);
+                qicut_push_diagnostic(
+                    diagnostics,
+                    "unsupported_animated_gradient_stops",
+                    1,
+                    format!(
+                        "@keyframes {animation_name} gradient stop colors were not imported: {message}."
                     ),
                 );
             }
@@ -10182,6 +10340,7 @@ fn qicut_parse_css_keyframe_values(
     QiCutParsedCssKeyframeValues {
         values,
         background_layer_values,
+        background_gradient_signatures,
         background_size_auto_layers,
         invalid,
         translate_percent_axes,
@@ -10203,6 +10362,7 @@ fn qicut_css_push_keyframe(
         translate_percent_axes,
         background_size_contains_auto,
         background_layer_values,
+        background_gradient_signatures,
         background_size_auto_layers,
         deferred_transform_declarations,
         timing,
@@ -10244,6 +10404,7 @@ fn qicut_css_push_keyframe(
                 && frame.translate_percent_axes == translate_percent_axes
                 && frame.background_size_contains_auto == background_size_contains_auto
                 && frame.background_layer_values == background_layer_values
+                && frame.background_gradient_signatures == background_gradient_signatures
                 && frame.background_size_auto_layers == background_size_auto_layers
                 && frame.deferred_transform_declarations == deferred_transform_declarations
         }) {
@@ -10256,6 +10417,7 @@ fn qicut_css_push_keyframe(
             progress,
             value,
             background_layer_values,
+            background_gradient_signatures,
             translate_percent_axes,
             background_size_contains_auto,
             background_size_auto_layers,
@@ -10273,6 +10435,7 @@ fn qicut_css_push_keyframe(
                 progress,
                 value,
                 background_layer_values,
+                background_gradient_signatures,
                 translate_percent_axes,
                 background_size_contains_auto,
                 background_size_auto_layers,
@@ -11136,6 +11299,7 @@ fn qicut_css_clip_path_visual_tracks(
             progress: frame.progress,
             value,
             background_layer_values: None,
+            background_gradient_signatures: None,
             translate_percent_axes: 0,
             background_size_contains_auto: false,
             background_size_auto_layers: None,
@@ -11509,6 +11673,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                             track.property,
                             QiCutAnimatedProperty::BackgroundGradientPosition
                                 | QiCutAnimatedProperty::BackgroundGradientSize
+                                | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
                         )
                 })
                 .map(|track| track.frames.len().saturating_add(2)),
@@ -11794,6 +11959,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                     track.property,
                     QiCutAnimatedProperty::BackgroundGradientPosition
                         | QiCutAnimatedProperty::BackgroundGradientSize
+                        | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
                 )
         })
         .map(|track| (track, false))
@@ -11831,6 +11997,81 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 "per-layer background geometry keyframes require supported local background-image layers",
             );
             continue;
+        }
+        if let QiCutAnimatedProperty::BackgroundGradientStopColorAt { index } = css_track.property {
+            let Some(layer_index) = context.background_layer_index else {
+                if qicut_page_text_gradient_is_supported(declarations) {
+                    qicut_css_animation_warning(
+                        element,
+                        diagnostics,
+                        "animated gradient stop colors on background-clip:text are not yet mapped to native text-gradient color tracks",
+                    );
+                    continue;
+                }
+                if qicut_page_background_gradient_fill(declarations).is_some() {
+                    continue;
+                }
+                qicut_css_animation_warning(
+                    element,
+                    diagnostics,
+                    "animated gradient stop colors require a native gradient background layer",
+                );
+                continue;
+            };
+            let Some(base_fill) =
+                qicut_page_background_gradient_fill_for_layer(declarations, layer_index)
+            else {
+                qicut_css_animation_warning(
+                    element,
+                    diagnostics,
+                    &format!(
+                        "animated gradient stop colors require a supported gradient at background layer {}",
+                        layer_index + 1
+                    ),
+                );
+                continue;
+            };
+            if base_fill.stops.get(usize::from(index)).is_none() {
+                qicut_css_animation_warning(
+                    element,
+                    diagnostics,
+                    &format!(
+                        "animated gradient stop {} does not exist on background layer {}",
+                        index + 1,
+                        layer_index + 1
+                    ),
+                );
+                continue;
+            }
+            let base_signature = qicut_page_gradient_stop_structure(&base_fill);
+            let base_gradient_layer_count = qicut_page_background_paints(declarations, false)
+                .0
+                .iter()
+                .filter(|paint| matches!(paint, QiCutOpenFilmPageBackgroundPaint::Gradient { .. }))
+                .count();
+            let incompatible = css_track.frames.iter().any(|frame| {
+                frame
+                    .background_gradient_signatures
+                    .as_deref()
+                    .filter(|signatures| !signatures.is_empty())
+                    .is_some_and(|signatures| {
+                        signatures.len() != base_gradient_layer_count
+                            || signatures
+                                .get(layer_index)
+                                .is_none_or(|signature| signature != &base_signature)
+                    })
+            });
+            if incompatible {
+                qicut_css_animation_warning(
+                    element,
+                    diagnostics,
+                    &format!(
+                        "animated gradient stops on background layer {} must keep the gradient kind, geometry, stop count, and stop positions unchanged",
+                        layer_index + 1
+                    ),
+                );
+                continue;
+            }
         }
         if css_track.property == QiCutAnimatedProperty::TextColor && !context.allow_text_color {
             qicut_css_animation_warning(
@@ -12220,6 +12461,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                     progress: 0.0,
                     value: baseline.clone(),
                     background_layer_values: None,
+                    background_gradient_signatures: None,
                     translate_percent_axes: 0,
                     background_size_contains_auto: false,
                     background_size_auto_layers: None,
@@ -12233,6 +12475,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 progress: 1.0,
                 value: baseline.clone(),
                 background_layer_values: None,
+                background_gradient_signatures: None,
                 translate_percent_axes: 0,
                 background_size_contains_auto: false,
                 background_size_auto_layers: None,
@@ -13590,6 +13833,16 @@ fn qicut_css_visual_animation_baseline(
                     .as_ref()
                     .map_or(100.0, |gradient| gradient.size_height_percent),
             }
+        }
+        QiCutAnimatedProperty::BackgroundGradientStopColorAt { index } => {
+            let color = background_layer_index
+                .and_then(|layer_index| {
+                    qicut_page_background_gradient_fill_for_layer(declarations, layer_index)
+                })
+                .or_else(|| qicut_page_background_gradient_fill(declarations))
+                .and_then(|gradient| gradient.stops.get(usize::from(index)).cloned())
+                .map_or_else(|| "#00000000".to_owned(), |stop| stop.color);
+            QiCutValue::Color { value: color }
         }
         QiCutAnimatedProperty::BackgroundImagePosition => {
             let layer_declarations = qicut_page_background_layer_declarations(
@@ -16143,6 +16396,7 @@ async fn qicut_append_static_page_pseudo_layers(
                                 | QiCutAnimatedProperty::StrokeTrimPercent
                                 | QiCutAnimatedProperty::BackgroundGradientPosition
                                 | QiCutAnimatedProperty::BackgroundGradientSize
+                                | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
                                 | QiCutAnimatedProperty::BackgroundImagePosition
                                 | QiCutAnimatedProperty::BackgroundImageSize
                         )

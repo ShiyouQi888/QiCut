@@ -10393,7 +10393,8 @@ fn qicut_timeline_keyframe_color(property: QiCutAnimatedProperty) -> COLORREF {
         | QiCutAnimatedProperty::BackgroundGradientPosition
         | QiCutAnimatedProperty::BackgroundImagePosition
         | QiCutAnimatedProperty::BackgroundImageSize
-        | QiCutAnimatedProperty::BackgroundGradientSize => QICUT_OVERLAY_TRACK,
+        | QiCutAnimatedProperty::BackgroundGradientSize
+        | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. } => QICUT_OVERLAY_TRACK,
         QiCutAnimatedProperty::FilterBrightness
         | QiCutAnimatedProperty::FilterContrast
         | QiCutAnimatedProperty::FilterSaturation
@@ -10429,6 +10430,24 @@ fn qicut_timeline_motion_property_label(property: QiCutAnimatedProperty) -> &'st
         QiCutAnimatedProperty::TextColor => "Text color",
         QiCutAnimatedProperty::ShapeColor => "Shape color",
         QiCutAnimatedProperty::BackgroundGradientPosition => "Background gradient position",
+        QiCutAnimatedProperty::BackgroundGradientStopColorAt { index } => match index {
+            0 => "Gradient stop 1 color",
+            1 => "Gradient stop 2 color",
+            2 => "Gradient stop 3 color",
+            3 => "Gradient stop 4 color",
+            4 => "Gradient stop 5 color",
+            5 => "Gradient stop 6 color",
+            6 => "Gradient stop 7 color",
+            7 => "Gradient stop 8 color",
+            8 => "Gradient stop 9 color",
+            9 => "Gradient stop 10 color",
+            10 => "Gradient stop 11 color",
+            11 => "Gradient stop 12 color",
+            12 => "Gradient stop 13 color",
+            13 => "Gradient stop 14 color",
+            14 => "Gradient stop 15 color",
+            _ => "Gradient stop 16 color",
+        },
         QiCutAnimatedProperty::BackgroundImagePosition => "Background image position",
         QiCutAnimatedProperty::BackgroundImageSize => "Background image size",
         QiCutAnimatedProperty::BackgroundGradientSize => "Background gradient size",

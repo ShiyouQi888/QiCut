@@ -407,10 +407,10 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations(
     if tracks.is_empty() {
         return QiCutOpenFilmAnimationCss::default();
     }
-    if duration_us == 0
-        || tracks.len() > 5
-        || tracks.iter().any(|track| {
-            !matches!(
+    let supported_tracks = tracks
+        .iter()
+        .filter(|track| {
+            matches!(
                 track.property,
                 QiCutAnimatedProperty::BackgroundGradientPosition
                     | QiCutAnimatedProperty::BackgroundGradientSize
@@ -422,21 +422,36 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations(
                     | QiCutAnimatedProperty::ShapeColor
             )
         })
-    {
+        .collect::<Vec<_>>();
+    if duration_us == 0 || supported_tracks.len() > 5 {
         return QiCutOpenFilmAnimationCss {
             diagnostics: vec![format!(
-                "CSS layer {layer_index} has unsupported animated properties."
+                "CSS layer {layer_index} has an invalid duration or too many supported animation tracks."
             )],
             ..QiCutOpenFilmAnimationCss::default()
         };
     }
 
-    let mut keyframes = Vec::with_capacity(tracks.len());
-    let mut animations = Vec::with_capacity(tracks.len());
-    let mut diagnostics = Vec::new();
+    let mut keyframes = Vec::with_capacity(supported_tracks.len());
+    let mut animations = Vec::with_capacity(supported_tracks.len());
+    let mut diagnostics = tracks
+        .iter()
+        .any(|track| {
+            matches!(
+                track.property,
+                QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
+            )
+        })
+        .then(|| {
+            format!(
+                "CSS layer {layer_index} animated gradient stop-color tracks were not serialized; the static gradient colors remain."
+            )
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
     let mut total_keyframes = 0_usize;
-    let mut seen_properties = Vec::with_capacity(3);
-    for track in tracks {
+    let mut seen_properties = Vec::with_capacity(supported_tracks.len());
+    for track in supported_tracks {
         if seen_properties.contains(&track.property) {
             return QiCutOpenFilmAnimationCss {
                 diagnostics: vec![format!(
@@ -1254,6 +1269,7 @@ fn qicut_openfilm_animation_property_name(property: QiCutAnimatedProperty) -> Op
         | QiCutAnimatedProperty::MaskFeatherPercent
         | QiCutAnimatedProperty::MaskRadiusPercent
         | QiCutAnimatedProperty::MaskCornerRadiiPercent
+        | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
         | QiCutAnimatedProperty::BackgroundGradientPosition
         | QiCutAnimatedProperty::BackgroundGradientSize
         | QiCutAnimatedProperty::BackgroundImagePosition
@@ -1595,6 +1611,7 @@ fn qicut_openfilm_animation_declaration(
         | QiCutAnimatedProperty::MaskFeatherPercent
         | QiCutAnimatedProperty::MaskRadiusPercent
         | QiCutAnimatedProperty::MaskCornerRadiiPercent
+        | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
         | QiCutAnimatedProperty::Text => return None,
     })
 }

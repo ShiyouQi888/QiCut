@@ -656,6 +656,18 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
             "Composition SVG layer imported from a standalone CSS gradient background.",
             "Linear and Bezier interpolate both background-size percentage axes; Hold keeps the prior value."
         ),
+        QiCutAnimatedPropertyDescriptor {
+            property: Property::BackgroundGradientStopColorAt { index: 0 },
+            id: "background_gradient_stop_color_at",
+            targets: QICUT_LAYER_TARGET_ONLY,
+            value_kind: "color",
+            units: "css_srgb_color",
+            value_rule: Rule::CssColor,
+            value_example: r##"{"kind":"color","value":"#FF8800"}"##,
+            target_requirements: "Composition SVG layer imported from a CSS gradient; index is the zero-based stop ordinal from 0 through 15.",
+            interpolation: "Linear and Bezier interpolate premultiplied sRGB channels and alpha; Hold keeps the prior color.",
+            property_index_range: Some([0, 15]),
+        },
         descriptor!(
             Property::BackgroundImagePosition,
             "background_image_position",
@@ -730,6 +742,10 @@ pub fn qicut_animated_property_value_is_valid(
             ("filter_drop_shadow_at", QiCutAnimatedProperty::FilterDropShadowAt { index }) => {
                 (1..=15).contains(&index)
             }
+            (
+                "background_gradient_stop_color_at",
+                QiCutAnimatedProperty::BackgroundGradientStopColorAt { index },
+            ) => index <= 15,
             (_, candidate) => descriptor.property == candidate,
         }
     }) else {

@@ -3325,7 +3325,9 @@ impl QiCutAnimationTrack {
             (QiCutValue::Color { value: left_value }, QiCutValue::Color { value: right_value })
                 if matches!(
                     self.property,
-                    QiCutAnimatedProperty::TextColor | QiCutAnimatedProperty::ShapeColor
+                    QiCutAnimatedProperty::TextColor
+                        | QiCutAnimatedProperty::ShapeColor
+                        | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
                 ) =>
             {
                 Some(QiCutValue::Color {
@@ -3426,6 +3428,10 @@ pub enum QiCutAnimatedProperty {
     StrokeTrimPercent,
     BackgroundGradientPosition,
     BackgroundGradientSize,
+    /// Color of one CSS background gradient stop, addressed by its zero-based ordinal.
+    BackgroundGradientStopColorAt {
+        index: u8,
+    },
     BackgroundImagePosition,
     BackgroundImageSize,
     TextGradientPosition,
@@ -3790,6 +3796,14 @@ impl QiCutAnimatedProperty {
         match index {
             0 => Some(Self::FilterDropShadow),
             1..=15 => Some(Self::FilterDropShadowAt { index: index as u8 }),
+            _ => None,
+        }
+    }
+
+    /// Address one of the at most sixteen CSS gradient stops supported by QiCut.
+    pub const fn background_gradient_stop_color_at(index: usize) -> Option<Self> {
+        match index {
+            0..=15 => Some(Self::BackgroundGradientStopColorAt { index: index as u8 }),
             _ => None,
         }
     }
@@ -5565,6 +5579,23 @@ impl QiCutProject {
                             "background_gradient_animation_without_gradient",
                             &animation_path,
                             "Background gradient geometry keyframes require an imported gradient SVG layer.",
+                        );
+                    }
+                    if let QiCutAnimatedProperty::BackgroundGradientStopColorAt { index } =
+                        animation.property
+                        && !matches!(
+                            &layer.content,
+                            QiCutLayerContent::Svg {
+                                background_gradient: Some(fill),
+                                ..
+                            } if usize::from(index) < fill.stops.len()
+                        )
+                    {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "background_gradient_stop_animation_without_stop",
+                            &animation_path,
+                            "Background gradient stop color keyframes require an imported gradient SVG layer with the addressed stop.",
                         );
                     }
                     if animation.property == QiCutAnimatedProperty::BackgroundImagePosition

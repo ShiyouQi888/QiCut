@@ -5896,6 +5896,7 @@ impl QiCutRenderEngine {
                                 track.property,
                                 QiCutAnimatedProperty::BackgroundGradientPosition
                                     | QiCutAnimatedProperty::BackgroundGradientSize
+                                    | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
                             ) && !track.keyframes.is_empty()
                         })
                         .collect::<Vec<_>>();
