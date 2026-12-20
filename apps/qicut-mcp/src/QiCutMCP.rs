@@ -156,8 +156,8 @@ use qicut_core::{
     QiCutRippleTrimEdge, QiCutSavedTimelinePayload, QiCutTimelineClipKeyframesBatch,
     QiCutTimelineClipboard, QiCutTimelineKeyframeMutation, QiCutTimelineKeyframeRef,
     QiCutTimelinePasteMode, QiCutTrackCaptionBatch, QiCutTrackClipBatch, QiCutTrackTransitionBatch,
-    QiCutUserMediaLocationStore, qicut_plan_media_import_timeline, qicut_remap_saved_timeline,
-    qicut_timeline_clipboard_with_captions,
+    QiCutUserMediaLocationStore, qicut_create_project_directory, qicut_plan_media_import_timeline,
+    qicut_remap_saved_timeline, qicut_timeline_clipboard_with_captions,
 };
 use qicut_elevenlabs_voice_clones::{
     qicut_elevenlabs_create_voice_clone, qicut_elevenlabs_delete_voice_clone,
@@ -631,6 +631,28 @@ fn qicut_project_package_file_name_is_valid(file_name: &str) -> bool {
     })
 }
 
+fn qicut_new_project_id_is_valid(project_id: &str) -> bool {
+    !project_id.is_empty()
+        && project_id.len() <= 128
+        && project_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+}
+
+fn qicut_project_package_directory_name_is_valid(directory_name: &str) -> bool {
+    !directory_name.is_empty()
+        && directory_name.len() <= 96
+        && directory_name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+}
+
+fn qicut_project_name_is_valid(project_name: &str) -> bool {
+    !project_name.trim().is_empty()
+        && project_name.chars().count() <= 128
+        && !project_name.chars().any(char::is_control)
+}
+
 fn qicut_gif_export_file_name_is_valid(file_name: &str) -> bool {
     let has_gif_extension = file_name
         .rsplit_once('.')
@@ -753,6 +775,21 @@ pub struct QiCutProjectPackageImportInput {
     /// Existing `.qicutpkg` filename directly under the current project's exports folder.
     pub package_file_name: String,
     /// New child directory under the current project's `projects/` folder.
+    pub destination_directory_name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectCreateInput {
+    /// Project ID authorized by the current MCP process.
+    pub project_id: String,
+    /// Stable ID for the new project, using ASCII letters, digits, '.', '_' or '-'.
+    #[schemars(length(min = 1, max = 128))]
+    pub new_project_id: String,
+    /// Human-readable project name, up to 128 characters.
+    #[schemars(length(min = 1, max = 128))]
+    pub project_name: String,
+    /// New child directory under the configured project's `projects/` folder.
+    #[schemars(length(min = 1, max = 96))]
     pub destination_directory_name: String,
 }
 
@@ -7460,6 +7497,7 @@ impl QiCutMcpServer {
                 "font.import",
                 "font.remove",
                 "asset.refresh_probe",
+                "project.create",
                 "project.package_export",
                 "project.package_import",
                 "desktop.selection_context",
@@ -9085,6 +9123,66 @@ impl QiCutMcpServer {
                 "import": report,
                 "open_with": format!("qicut open projects/{imported_project_directory_name}"),
                 "active_mcp_project_changed": false
+            })),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "project.create",
+        description = "Create a blank native QiCut project under the configured project's projects/ directory. The destination is created atomically and existing content is never replaced. Repeating the exact request is idempotent only while the matching blank manifest remains unchanged. The current MCP process stays scoped to its configured project; use the returned manifest_path to launch a new QiCut/MCP session for edits."
+    )]
+    async fn project_create(
+        &self,
+        Parameters(input): Parameters<QiCutProjectCreateInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        if !qicut_new_project_id_is_valid(&input.new_project_id) {
+            return Self::response_error(
+                "INVALID_PROJECT_ID",
+                "new_project_id must use 1-128 ASCII letters, digits, '.', '_' or '-'",
+            );
+        }
+        if input.new_project_id == self.project_id {
+            return Self::response_error(
+                "INVALID_PROJECT_ID",
+                "new_project_id must be different from the project authorized by this MCP process",
+            );
+        }
+        if !qicut_project_name_is_valid(&input.project_name) {
+            return Self::response_error(
+                "INVALID_PROJECT_NAME",
+                "project_name must contain visible text, no control characters, and at most 128 characters",
+            );
+        }
+        if !qicut_project_package_directory_name_is_valid(&input.destination_directory_name) {
+            return Self::response_error(
+                "INVALID_PROJECT_DIRECTORY",
+                "destination_directory_name must use 1-96 ASCII letters, digits, '_' or '-'",
+            );
+        }
+
+        let directory_name = input.destination_directory_name;
+        let open_with = format!("qicut open projects/{directory_name}");
+        let project = QiCutProject::empty(input.new_project_id, input.project_name);
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            qicut_create_project_directory(&store, &directory_name, project)
+        })
+        .await
+        {
+            Ok(Ok(report)) => Self::response_ok(json!({
+                "project": report,
+                "open_with": open_with,
+                "active_mcp_project_changed": false,
+                "next_mcp_session": {
+                    "project_id": report.project_id.clone(),
+                    "manifest_path": report.manifest_path.clone(),
+                    "instruction": "Launch a new QiCut MCP process against this manifest before making edits."
+                }
             })),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),

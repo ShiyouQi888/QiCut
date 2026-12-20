@@ -129,6 +129,8 @@ Project plugin bindings expose the full MCP tools/prompts/resources surface thro
 
 ## Portable QiCut project packages
 
+`project.create` creates a blank project under `projects/<destination_directory_name>/` using a caller-supplied stable project ID and name. Creation stages and validates the complete manifest before atomically adding the directory. An exact retry returns the existing report only while the blank manifest is unchanged; an edited project or unrelated destination is never overwritten. The active MCP process remains scoped to its configured project. Use the returned `manifest_path` and `project_id` to launch a new QiCut MCP session before editing the new project.
+
 `project.package_export` writes one new `.qicutpkg` directly under the configured project's `exports/` directory. The versioned `QICUTPK1` container stores a bounded JSON file index followed by uncompressed file bytes; each entry records a project-relative path, byte count, and SHA-256 digest. The package includes `QiCut.project.json`, every registered media file, every registered TTF/OTF project font, and every registered LUT. Authorized linked sources are copied into the package and their external absolute paths are cleared from the packaged manifest.
 
 `project.package_import` accepts a `.qicutpkg` directly under the current project's `exports/` and creates a new directory under `projects/<destination_directory_name>/`. It checks the package signature/version, path traversal, duplicate/unexpected files, file count and total-size limits, manifest references, and every SHA-256 digest before creating the project. The imported project gets a fresh project ID; sequence, asset, composition, Canvas and review IDs are preserved. The import does not switch the active MCP project. Open the returned manifest with `qicut open <manifest-path>` or restart the MCP host against it.
@@ -184,6 +186,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | audio.generate | Generate standalone music or a sound effect through ElevenLabs, Doubao, or Fal and import verified audio with prompt/model provenance. |
 | image.generate | Generate a raster image or edit registered image references through an OpenAI-compatible service, then import and retain prompt/provider/model/options provenance. |
 | project.inspect | Read project identity, revision, sequences, registered media assets, 3D LUTs, shared color-grade layer definitions, summary, and any automatic legacy-schema migration report. |
+| project.create | Atomically create a blank QiCut project in the configured project's `projects/` directory and return the new manifest path for a separately scoped MCP session. |
 | asset.list | Read project assets in stable order with bounded pagination, relative paths, metadata, dimensions, cached stream counts, and provenance source; absolute linked paths are omitted. |
 | asset.inspect | Read one asset and its full last-successful FFprobe snapshot; use `media.probe` for a fresh source read. |
 | font.list | Discover installed system font families, localized aliases, script groups and verified glyph samples before choosing a family for native composition text or captions. |

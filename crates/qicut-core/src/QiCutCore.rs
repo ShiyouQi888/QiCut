@@ -44,10 +44,13 @@ mod qicut_compound;
 mod qicut_media_import_placement;
 #[path = "QiCutMediaLinks.rs"]
 mod qicut_media_links;
+#[path = "QiCutProjectCreate.rs"]
+mod qicut_project_create;
 #[path = "QiCutProjectPackage.rs"]
 mod qicut_project_package;
 #[path = "QiCutSavedTimeline.rs"]
 mod qicut_saved_timeline;
+pub use qicut_project_create::{QiCutProjectCreateReport, qicut_create_project_directory};
 pub use qicut_saved_timeline::{
     QiCutRemappedSavedTimeline, QiCutSavedTimelineDependencies, QiCutSavedTimelinePayload,
     qicut_capture_saved_page, qicut_capture_saved_timeline,
