@@ -8229,7 +8229,7 @@ impl QiCutMcpServer {
                     "supported_fill_modes": ["none", "backwards", "forwards", "both"],
                     "zero_iteration_fill_modes": ["none", "backwards", "forwards", "both"],
                     "maximum_expanded_keyframes": 16384,
-                    "constraints": "finite iteration counts from 0 through 256 including fractional final cycles are truncated at the media-clip endpoint while preserving CSS fill behavior; infinite iterations expand through the media-clip endpoint subject to the 16384-keyframe budget; normal/reverse/alternate/alternate-reverse direction are expanded into ordered native keyframes; step-start, step-end, and steps(n, jump-start|jump-end|jump-none|jump-both) are expanded as held keyframe intervals, with jump-none requiring at least 2 steps and at most 16384 output keyframes per animation; border-radius keyframes use the independent element-box corner-radii track with static-baseline endpoint inheritance and CSS overlap normalization; the element-box clip composes with separate geometric masks; native CSS filter-function keyframes can start from identity when the element has no non-none static filter chain; custom filter properties animate only when a static filter chain reads the matching var(--fx-name); multiple comma-separated shorthands are accepted only when their converted visual properties do not conflict; missing 0% or 100% values inherit the static visual baseline; all four CSS fill modes preserve the underlying baseline or direction-selected first/last frame during delay and after finite completion; zero-iteration animations follow the same phase semantics; negative or out-of-range counts, infinite animation delays beyond the media endpoint or expansion beyond the keyframe budget, keyframe expansion above 16384, and unsupported properties produce migration diagnostics; blur and glow (0..64 px) are sampled at the render frame rate with FFmpeg runtime filter commands and share a one-million-command budget across each clip or composition render graph, including motion-blur branches"
+                    "constraints": "finite iteration counts from 0 through 256 including fractional final cycles are truncated at the media-clip endpoint while preserving CSS fill behavior; infinite iterations expand through the media-clip endpoint subject to the 16384-keyframe budget; normal/reverse/alternate/alternate-reverse direction are expanded into ordered native keyframes; step-start, step-end, and steps(n, jump-start|jump-end|jump-none|jump-both) are expanded as held keyframe intervals, with jump-none requiring at least 2 steps and at most 16384 output keyframes per animation; border-radius keyframes use the independent element-box corner-radii track with static-baseline endpoint inheritance and CSS overlap normalization; the element-box clip composes with separate geometric masks; native CSS filter-function keyframes can start from identity when the element has no non-none static filter chain; custom filter properties animate only when a static filter chain reads the matching var(--fx-name); multiple comma-separated shorthands are accepted; same-property animations follow CSS replace precedence in list order and compose into one native track sampled on the containing sequence frame grid, bounded to 16384 keyframes per property; missing 0% or 100% values inherit the static visual baseline; all four CSS fill modes preserve the underlying baseline or direction-selected first/last frame during delay and after finite completion; zero-iteration animations follow the same phase semantics; negative or out-of-range counts, infinite animation delays beyond the media endpoint or expansion beyond the keyframe budget, keyframe expansion above 16384, and unsupported properties produce migration diagnostics; blur and glow (0..64 px) are sampled at the render frame rate with FFmpeg runtime filter commands and share a one-million-command budget across each clip or composition render graph, including motion-blur branches"
                 },
                 "openfilm_clip_overrides": {
                     "supported": ["clip-level picture opacity fade-in/out from overrides[{fade:[in,out]}] on visual clips", "clip-level audio fade-in/out from overrides[{fade:[in,out]}] on audio/video clips"],
@@ -37349,6 +37349,7 @@ impl QiCutMcpServer {
         else {
             return Self::response_error("NOT_FOUND", "sequence_id was not found");
         };
+        let frame_rate = sequence.frame_rate;
         let create_overlay_track = input.create_overlay_track.unwrap_or(false);
         let track = sequence
             .tracks
@@ -37397,11 +37398,13 @@ impl QiCutMcpServer {
                 .build()
                 .map_err(|error| ("INTERNAL".to_owned(), error.to_string()))?;
             let imported = runtime
-                .block_on(qicut_openfilm::qicut_openfilm_import_title_template(
+                .block_on(qicut_openfilm::qicut_openfilm_import_title_template_at(
                     &input.template_id,
                     &input.composition_id,
                     &input.text_overrides,
                     &project_root,
+                    frame_rate,
+                    input.start_us,
                 ))
                 .map_err(|error| ("TITLE_TEMPLATE_IMPORT_FAILED".to_owned(), error))?;
             if !allow_partial
@@ -37616,6 +37619,7 @@ impl QiCutMcpServer {
         else {
             return Self::response_error("NOT_FOUND", "sequence_id was not found");
         };
+        let frame_rate = sequence.frame_rate;
         let create_overlay_track = input.create_overlay_track.unwrap_or(false);
         let track = sequence
             .tracks
@@ -37664,10 +37668,12 @@ impl QiCutMcpServer {
                 .build()
                 .map_err(|error| ("INTERNAL".to_owned(), error.to_string()))?;
             let imported = runtime
-                .block_on(qicut_openfilm::qicut_openfilm_import_effect_template(
+                .block_on(qicut_openfilm::qicut_openfilm_import_effect_template_at(
                     &input.template_id,
                     &input.composition_id,
                     &project_root,
+                    frame_rate,
+                    input.start_us,
                 ))
                 .map_err(|error| ("EFFECT_TEMPLATE_IMPORT_FAILED".to_owned(), error))?;
             if !allow_partial

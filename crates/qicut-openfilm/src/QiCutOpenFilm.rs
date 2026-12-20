@@ -36,7 +36,7 @@ pub use qicut_openfilm_effect_library::{
     QiCutOpenFilmEffectTemplate, qicut_openfilm_discard_effect_template_files,
     qicut_openfilm_effect_template_catalog, qicut_openfilm_effect_template_info,
     qicut_openfilm_effect_template_poster, qicut_openfilm_import_effect_template,
-    qicut_openfilm_search_effect_templates,
+    qicut_openfilm_import_effect_template_at, qicut_openfilm_search_effect_templates,
 };
 use qicut_openfilm_page_border::{
     QiCutOpenFilmPageBorder, qicut_page_border_svg, qicut_page_has_border_declaration,
@@ -53,8 +53,9 @@ use qicut_openfilm_page_layout::{
 pub use qicut_openfilm_title_library::{
     QiCutOpenFilmTitleField, QiCutOpenFilmTitleImport, QiCutOpenFilmTitleTemplate,
     qicut_openfilm_discard_title_template_files, qicut_openfilm_import_title_template,
-    qicut_openfilm_search_title_templates, qicut_openfilm_title_template_catalog,
-    qicut_openfilm_title_template_info, qicut_openfilm_title_template_poster,
+    qicut_openfilm_import_title_template_at, qicut_openfilm_search_title_templates,
+    qicut_openfilm_title_template_catalog, qicut_openfilm_title_template_info,
+    qicut_openfilm_title_template_poster,
 };
 #[path = "QiCutOpenFilmCssVariables.rs"]
 mod qicut_openfilm_css_variables;
@@ -204,6 +205,8 @@ const QICUT_CSS_MASK_IMAGE_FROM_BASELINE: &str = "__qicut_mask_image_from_baseli
 #[derive(Clone, Debug)]
 pub struct QiCutOpenFilmImporter {
     media_probe: QiCutMediaProbe,
+    sequence_frame_rate: Option<QiCutRational>,
+    animation_frame_grid_offset_us: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -228,6 +231,8 @@ pub enum QiCutOpenFilmError {
     InvalidFilmPath,
     #[error("project ID and name must not be empty")]
     InvalidProjectIdentity,
+    #[error("sequence frame rate must be a positive rational value")]
+    InvalidSequenceFrameRate,
     #[error("standalone OpenFilm page could not be imported: {0}")]
     StandalonePage(String),
 }
@@ -314,6 +319,8 @@ struct QiCutPageImportContext<'a> {
     page: QiCutStaticPageSource,
     page_duration_us: u64,
     clip_duration_us: u64,
+    frame_rate: QiCutRational,
+    timeline_start_us: u64,
     raw_overrides: Option<&'a str>,
     fallback_dimensions: (u32, u32),
     line: u64,
@@ -470,6 +477,42 @@ struct QiCutCssAnimationSpec {
 }
 
 #[derive(Clone, Copy)]
+struct QiCutCssAnimationEffect {
+    animation_index: usize,
+    delay_us: u64,
+    active_end_us: u64,
+    active_duration_us: u64,
+    phase_offset_us: u64,
+    fill_backwards: bool,
+    fill_forwards: bool,
+    paused: bool,
+}
+
+#[derive(Clone)]
+struct QiCutCssAnimationEffectTrack {
+    effect: QiCutCssAnimationEffect,
+    track: QiCutAnimationTrack,
+}
+
+impl QiCutCssAnimationEffect {
+    fn applies_at(&self, time_us: u64) -> bool {
+        if self.phase_offset_us > 0 {
+            return true;
+        }
+        if time_us < self.delay_us {
+            return self.fill_backwards;
+        }
+        if self.paused {
+            return true;
+        }
+        if self.active_duration_us == 0 {
+            return self.fill_forwards;
+        }
+        time_us <= self.active_end_us || self.fill_forwards
+    }
+}
+
+#[derive(Clone, Copy)]
 struct QiCutCssAnimationExpansion<'a> {
     duration_us: u64,
     delay_us: u64,
@@ -503,6 +546,8 @@ impl QiCutCssAnimationDirection {
 struct QiCutCssAnimationContext<'a> {
     keyframes: &'a [QiCutCssKeyframes],
     clip_duration_us: u64,
+    frame_rate: QiCutRational,
+    timeline_start_us: u64,
     stage_dimensions: (u32, u32),
     base_dimensions: (u32, u32),
     transform_reference_dimensions: (u32, u32),
@@ -528,11 +573,29 @@ struct QiCutCssVisualAnimations {
 
 impl QiCutOpenFilmImporter {
     pub fn new(media_probe: QiCutMediaProbe) -> Self {
-        Self { media_probe }
+        Self {
+            media_probe,
+            sequence_frame_rate: None,
+            animation_frame_grid_offset_us: 0,
+        }
     }
 
     pub fn from_environment() -> Self {
         Self::new(QiCutMediaProbe::from_environment())
+    }
+
+    /// Sets the imported sequence timing used to align composed CSS animations to rendered frames.
+    pub fn with_sequence_timing(
+        mut self,
+        frame_rate: QiCutRational,
+        animation_frame_grid_offset_us: u64,
+    ) -> Result<Self, QiCutOpenFilmError> {
+        if !frame_rate.is_valid() {
+            return Err(QiCutOpenFilmError::InvalidSequenceFrameRate);
+        }
+        self.sequence_frame_rate = Some(frame_rate);
+        self.animation_frame_grid_offset_us = animation_frame_grid_offset_us;
+        Ok(self)
     }
 
     pub async fn import_file(
@@ -607,19 +670,23 @@ impl QiCutOpenFilmImporter {
         let mut created_font_files = QiCutOpenFilmFontFiles::default();
         let mut font_budget = QiCutOpenFilmFontBudget::default();
         let mut project = QiCutProject::empty(project_id, project_name);
-        let (sequence_id, sequence_width, sequence_height, empty_video_track) = {
+        let (sequence_id, sequence_width, sequence_height, sequence_frame_rate, empty_video_track) = {
             let sequence = project
                 .sequences
                 .first_mut()
                 .expect("QiCutProject::empty always creates a main sequence");
             sequence.width = scan.width.unwrap_or(1920);
             sequence.height = scan.height.unwrap_or(1080);
+            if let Some(frame_rate) = self.sequence_frame_rate {
+                sequence.frame_rate = frame_rate;
+            }
             let empty_video_track = sequence.tracks[0].clone();
             sequence.tracks.clear();
             (
                 sequence.id.clone(),
                 sequence.width,
                 sequence.height,
+                sequence.frame_rate,
                 empty_video_track,
             )
         };
@@ -679,6 +746,8 @@ impl QiCutOpenFilmImporter {
                     page,
                     page_duration_us: duration_us,
                     clip_duration_us: duration_us,
+                    frame_rate: sequence_frame_rate,
+                    timeline_start_us: self.animation_frame_grid_offset_us,
                     raw_overrides: None,
                     fallback_dimensions: (sequence_width, sequence_height),
                     line: 1,
@@ -864,6 +933,10 @@ impl QiCutOpenFilmImporter {
                         page,
                         page_duration_us: source_out_us,
                         clip_duration_us,
+                        frame_rate: sequence_frame_rate,
+                        timeline_start_us: self
+                            .animation_frame_grid_offset_us
+                            .saturating_add(start_us),
                         raw_overrides: element.attrs.get("overrides").map(String::as_str),
                         fallback_dimensions: (sequence_width, sequence_height),
                         line: element.line,
@@ -929,6 +1002,10 @@ impl QiCutOpenFilmImporter {
                     QiCutCssAnimationContext {
                         keyframes: clip_css_keyframes,
                         clip_duration_us,
+                        frame_rate: sequence_frame_rate,
+                        timeline_start_us: self
+                            .animation_frame_grid_offset_us
+                            .saturating_add(start_us),
                         stage_dimensions: (composition.width, composition.height),
                         base_dimensions: visual_dimensions,
                         transform_reference_dimensions,
@@ -1247,6 +1324,10 @@ impl QiCutOpenFilmImporter {
                     QiCutCssAnimationContext {
                         keyframes: clip_css_keyframes,
                         clip_duration_us,
+                        frame_rate: sequence_frame_rate,
+                        timeline_start_us: self
+                            .animation_frame_grid_offset_us
+                            .saturating_add(start_us),
                         stage_dimensions: (sequence_width, sequence_height),
                         base_dimensions: base_visual_dimensions,
                         transform_reference_dimensions,
@@ -1624,6 +1705,8 @@ impl QiCutOpenFilmImporter {
             page: page_source,
             page_duration_us,
             clip_duration_us,
+            frame_rate,
+            timeline_start_us,
             raw_overrides,
             fallback_dimensions,
             line,
@@ -2148,6 +2231,8 @@ impl QiCutOpenFilmImporter {
                 QiCutCssAnimationContext {
                     keyframes: node_css_keyframes,
                     clip_duration_us: page_duration_us,
+                    frame_rate,
+                    timeline_start_us,
                     stage_dimensions: (page_width, page_height),
                     base_dimensions: clip_path_base_dimensions,
                     transform_reference_dimensions,
@@ -2341,6 +2426,8 @@ impl QiCutOpenFilmImporter {
                     QiCutCssAnimationContext {
                         keyframes: node_css_keyframes,
                         clip_duration_us: page_duration_us,
+                        frame_rate,
+                        timeline_start_us,
                         stage_dimensions: (page_width, page_height),
                         base_dimensions: clip_path_base_dimensions,
                         transform_reference_dimensions,
@@ -2970,6 +3057,8 @@ impl QiCutOpenFilmImporter {
                 rules: &css_rules,
                 keyframes: &css_keyframes,
                 duration_us: page_duration_us,
+                frame_rate,
+                timeline_start_us,
                 viewport_dimensions: (page_width, page_height),
             },
             &mut layers,
@@ -9942,10 +10031,10 @@ fn qicut_parse_css_visual_animations(
         );
         return QiCutCssVisualAnimations::default();
     }
-    let mut tracks = Vec::new();
+    let mut animation_tracks = Vec::new();
     let mut orthographic_rotation = false;
     for animation_index in 0..animation_count {
-        tracks.extend(qicut_parse_css_visual_animation_from_declarations(
+        animation_tracks.extend(qicut_parse_css_visual_animation_from_declarations(
             element,
             declarations,
             animation_index,
@@ -9954,24 +10043,38 @@ fn qicut_parse_css_visual_animations(
             diagnostics,
         ));
     }
-    let conflicts = tracks
-        .iter()
-        .filter(|track| {
-            tracks
-                .iter()
-                .filter(|other| other.property == track.property)
-                .count()
-                > 1
-        })
-        .map(|track| track.property)
-        .collect::<Vec<_>>();
-    if !conflicts.is_empty() {
-        qicut_css_animation_warning(
-            element,
-            diagnostics,
-            "multiple CSS animations target the same native visual property",
-        );
-        tracks.retain(|track| !conflicts.contains(&track.property));
+    let mut properties = Vec::new();
+    for animation_track in &animation_tracks {
+        if !properties.contains(&animation_track.track.property) {
+            properties.push(animation_track.track.property);
+        }
+    }
+    let mut tracks = Vec::with_capacity(properties.len());
+    for property in properties {
+        let mut matching = animation_tracks
+            .iter()
+            .filter(|animation_track| animation_track.track.property == property)
+            .collect::<Vec<_>>();
+        matching.sort_by_key(|animation_track| animation_track.effect.animation_index);
+        if matching.len() == 1 {
+            tracks.push(matching[0].track.clone());
+        } else if let Some(track) = qicut_compose_css_animation_tracks(
+            &matching,
+            context.frame_rate,
+            context.timeline_start_us,
+            context.clip_duration_us,
+        ) {
+            tracks.push(track);
+        } else if let Some(animation_track) = matching.last() {
+            qicut_css_animation_warning(
+                element,
+                diagnostics,
+                &format!(
+                    "overlapping CSS animations for {property:?} exceed the native composition frame budget"
+                ),
+            );
+            tracks.push(animation_track.track.clone());
+        }
     }
     let filter_value = declarations
         .iter()
@@ -10023,6 +10126,87 @@ fn qicut_parse_css_visual_animations(
             )
         });
     parsed
+}
+
+fn qicut_compose_css_animation_tracks(
+    animation_tracks: &[&QiCutCssAnimationEffectTrack],
+    frame_rate: QiCutRational,
+    timeline_start_us: u64,
+    clip_duration_us: u64,
+) -> Option<QiCutAnimationTrack> {
+    if animation_tracks.len() < 2 || clip_duration_us == 0 || !frame_rate.is_valid() {
+        return None;
+    }
+    let frame_denominator = 1_000_000_u128 * u128::from(frame_rate.denominator);
+    let frame_numerator = u128::from(frame_rate.numerator);
+    let timeline_end_us = timeline_start_us.checked_add(clip_duration_us)?;
+    let first_frame_index =
+        (u128::from(timeline_start_us) * frame_numerator).div_ceil(frame_denominator);
+    let frame_end_exclusive =
+        (u128::from(timeline_end_us) * frame_numerator).div_ceil(frame_denominator);
+    let last_frame_index = frame_end_exclusive.saturating_sub(1);
+    if last_frame_index >= first_frame_index
+        && last_frame_index - first_frame_index + 1
+            > QICUT_OPENFILM_MAX_EXPANDED_ANIMATION_KEYFRAMES as u128
+    {
+        return None;
+    }
+
+    let mut times = BTreeSet::from([0, clip_duration_us]);
+    for animation_track in animation_tracks {
+        for keyframe in &animation_track.track.keyframes {
+            times.insert(keyframe.at_us.min(clip_duration_us));
+            if times.len() > QICUT_OPENFILM_MAX_EXPANDED_ANIMATION_KEYFRAMES {
+                return None;
+            }
+        }
+        let effect = animation_track.effect;
+        times.insert(effect.delay_us.min(clip_duration_us));
+        times.insert(effect.active_end_us.min(clip_duration_us));
+        if effect.active_end_us < clip_duration_us {
+            times.insert(effect.active_end_us.checked_add(1)?);
+        }
+        if times.len() > QICUT_OPENFILM_MAX_EXPANDED_ANIMATION_KEYFRAMES {
+            return None;
+        }
+    }
+    if last_frame_index >= first_frame_index {
+        for frame_index in first_frame_index..=last_frame_index {
+            let frame_time_us = frame_index
+                .checked_mul(frame_denominator)?
+                .checked_add(frame_numerator / 2)?
+                .checked_div(frame_numerator)?;
+            let frame_time_us = u64::try_from(frame_time_us).ok()?;
+            if frame_time_us >= timeline_start_us && frame_time_us <= timeline_end_us {
+                times.insert(frame_time_us - timeline_start_us);
+            }
+            if times.len() > QICUT_OPENFILM_MAX_EXPANDED_ANIMATION_KEYFRAMES {
+                return None;
+            }
+        }
+    }
+
+    let property = animation_tracks.first()?.track.property;
+    let mut keyframes = Vec::with_capacity(times.len());
+    for at_us in times {
+        let source = animation_tracks
+            .iter()
+            .rev()
+            .find(|animation_track| animation_track.effect.applies_at(at_us))
+            .copied()
+            .or_else(|| animation_tracks.first().copied())?;
+        let value = source.track.sample(at_us)?;
+        keyframes.push(QiCutKeyframe {
+            at_us,
+            value,
+            easing: QiCutEasing::Linear,
+            bezier: None,
+        });
+    }
+    Some(QiCutAnimationTrack {
+        property,
+        keyframes,
+    })
 }
 
 fn qicut_css_clip_path_animation_definition<'a>(
@@ -10313,7 +10497,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
     context: &QiCutCssAnimationContext<'_>,
     orthographic_rotation: &mut bool,
     diagnostics: &mut Vec<QiCutDiagnostic>,
-) -> Vec<QiCutAnimationTrack> {
+) -> Vec<QiCutCssAnimationEffectTrack> {
     let mut effective_declarations = declarations.to_vec();
     if context.allow_text_color
         && qicut_page_css_value(&effective_declarations, "color").is_none()
@@ -10690,6 +10874,23 @@ fn qicut_parse_css_visual_animation_from_declarations(
         )
     });
     let mut static_transform_warning_emitted = false;
+    let fill_mode = fill_mode.as_deref().unwrap_or("none");
+    let animation_effect = QiCutCssAnimationEffect {
+        animation_index,
+        delay_us,
+        active_end_us: if phase_offset_us > 0 || paused {
+            context.clip_duration_us
+        } else {
+            delay_us
+                .saturating_add(active_duration_us)
+                .min(context.clip_duration_us)
+        },
+        active_duration_us,
+        phase_offset_us,
+        fill_backwards: matches!(fill_mode, "backwards" | "both"),
+        fill_forwards: matches!(fill_mode, "forwards" | "both"),
+        paused,
+    };
     let expansion = QiCutCssAnimationExpansion {
         duration_us,
         delay_us,
@@ -10702,7 +10903,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
         } else {
             context.clip_duration_us
         },
-        fill_mode: fill_mode.as_deref().unwrap_or("none"),
+        fill_mode,
     };
     let clip_path_visual_tracks = if definition.clip_path_keyframes.is_empty() {
         Vec::new()
@@ -10856,9 +11057,12 @@ fn qicut_parse_css_visual_animation_from_declarations(
                     return Vec::new();
                 }
                 expanded_keyframe_total = total;
-                converted_tracks.push(QiCutAnimationTrack {
-                    property: css_track.property,
-                    keyframes: converted,
+                converted_tracks.push(QiCutCssAnimationEffectTrack {
+                    effect: animation_effect,
+                    track: QiCutAnimationTrack {
+                        property: css_track.property,
+                        keyframes: converted,
+                    },
                 });
             }
             Some(_) => {}
@@ -11342,9 +11546,12 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 return Vec::new();
             }
             expanded_keyframe_total = total;
-            converted_tracks.push(QiCutAnimationTrack {
-                property: css_track.property,
-                keyframes: converted,
+            converted_tracks.push(QiCutCssAnimationEffectTrack {
+                effect: animation_effect,
+                track: QiCutAnimationTrack {
+                    property: css_track.property,
+                    keyframes: converted,
+                },
             });
         }
     }
@@ -14449,6 +14656,8 @@ struct QiCutStaticPagePseudoLayerContext<'a> {
     rules: &'a [QiCutCssRule],
     keyframes: &'a [QiCutCssKeyframes],
     duration_us: u64,
+    frame_rate: QiCutRational,
+    timeline_start_us: u64,
     viewport_dimensions: (u32, u32),
 }
 
@@ -14465,6 +14674,8 @@ fn qicut_append_static_page_pseudo_layers(
         rules,
         keyframes,
         duration_us,
+        frame_rate,
+        timeline_start_us,
         viewport_dimensions,
     } = context;
     for (node_index, node) in nodes.iter().enumerate() {
@@ -14846,6 +15057,8 @@ fn qicut_append_static_page_pseudo_layers(
                 QiCutCssAnimationContext {
                     keyframes,
                     clip_duration_us: duration_us,
+                    frame_rate,
+                    timeline_start_us,
                     stage_dimensions: viewport_dimensions,
                     base_dimensions: (
                         visual.width_px.unwrap_or(viewport_dimensions.0),

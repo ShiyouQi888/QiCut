@@ -30384,11 +30384,13 @@ fn qicut_apply_openfilm_page_template(
             project.revision
         ));
     }
-    let track = project
+    let sequence = project
         .sequences
         .iter()
         .find(|sequence| sequence.id == sequence_id)
-        .and_then(|sequence| sequence.tracks.iter().find(|track| track.id == track_id));
+        .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+    let frame_rate = sequence.frame_rate;
+    let track = sequence.tracks.iter().find(|track| track.id == track_id);
     if create_overlay_track {
         if track.is_some() {
             return Err(
@@ -30431,18 +30433,22 @@ fn qicut_apply_openfilm_page_template(
         .to_path_buf();
     let imported = match kind {
         QiCutOpenFilmPageTemplateKind::Title => {
-            runtime.block_on(qicut_openfilm::qicut_openfilm_import_title_template(
+            runtime.block_on(qicut_openfilm::qicut_openfilm_import_title_template_at(
                 &template_id,
                 &composition_id,
                 &BTreeMap::new(),
                 &project_root,
+                frame_rate,
+                start_us,
             ))
         }
         QiCutOpenFilmPageTemplateKind::Effect => {
-            runtime.block_on(qicut_openfilm::qicut_openfilm_import_effect_template(
+            runtime.block_on(qicut_openfilm::qicut_openfilm_import_effect_template_at(
                 &template_id,
                 &composition_id,
                 &project_root,
+                frame_rate,
+                start_us,
             ))
         }
     }

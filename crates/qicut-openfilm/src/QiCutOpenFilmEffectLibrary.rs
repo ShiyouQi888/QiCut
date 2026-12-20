@@ -13,6 +13,7 @@ use super::qicut_openfilm_title_library::{
     QiCutOpenFilmPageTemplateSource, QiCutOpenFilmTitleField, QiCutOpenFilmTitleImport,
     qicut_openfilm_discard_title_template_files, qicut_openfilm_import_bundled_page_template,
 };
+use qicut_project::QiCutRational;
 
 const QICUT_OPENFILM_EFFECT_LIBRARY_JSON: &str = include_str!("QiCut-OpenFilm-Effect-Library.json");
 const QICUT_OPENFILM_EFFECT_MAX_COUNT: usize = 256;
@@ -270,6 +271,26 @@ pub async fn qicut_openfilm_import_effect_template(
     composition_id: &str,
     project_root: &Path,
 ) -> Result<QiCutOpenFilmTitleImport, String> {
+    qicut_openfilm_import_effect_template_at(
+        id,
+        composition_id,
+        project_root,
+        QiCutRational {
+            numerator: 30,
+            denominator: 1,
+        },
+        0,
+    )
+    .await
+}
+
+pub async fn qicut_openfilm_import_effect_template_at(
+    id: &str,
+    composition_id: &str,
+    project_root: &Path,
+    frame_rate: QiCutRational,
+    timeline_start_us: u64,
+) -> Result<QiCutOpenFilmTitleImport, String> {
     let template = qicut_openfilm_effect_template_info(id)?
         .ok_or_else(|| format!("Unknown bundled OpenFilm effect template: {id}"))?;
     let text_overrides = BTreeMap::new();
@@ -287,6 +308,8 @@ pub async fn qicut_openfilm_import_effect_template(
         &text_overrides,
         composition_id,
         project_root,
+        frame_rate,
+        timeline_start_us,
     )
     .await
 }

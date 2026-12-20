@@ -13,6 +13,7 @@ use serde::Deserialize;
 use crate::{QiCutOpenFilmImporter, qicut_scan_openfilm_html};
 use qicut_project::{
     QiCutAssetProvenance, QiCutComposition, QiCutDiagnostic, QiCutLayerContent, QiCutProjectFont,
+    QiCutRational,
 };
 
 const QICUT_OPENFILM_TITLE_LIBRARY_JSON: &str = include_str!("QiCut-OpenFilm-Title-Library.json");
@@ -305,6 +306,28 @@ pub async fn qicut_openfilm_import_title_template(
     text_overrides: &BTreeMap<String, String>,
     project_root: &Path,
 ) -> Result<QiCutOpenFilmTitleImport, String> {
+    qicut_openfilm_import_title_template_at(
+        id,
+        composition_id,
+        text_overrides,
+        project_root,
+        QiCutRational {
+            numerator: 30,
+            denominator: 1,
+        },
+        0,
+    )
+    .await
+}
+
+pub async fn qicut_openfilm_import_title_template_at(
+    id: &str,
+    composition_id: &str,
+    text_overrides: &BTreeMap<String, String>,
+    project_root: &Path,
+    frame_rate: QiCutRational,
+    timeline_start_us: u64,
+) -> Result<QiCutOpenFilmTitleImport, String> {
     let template = qicut_openfilm_title_template_info(id)?
         .ok_or_else(|| format!("Unknown bundled OpenFilm title template: {id}"))?;
     qicut_openfilm_import_bundled_page_template(
@@ -321,6 +344,8 @@ pub async fn qicut_openfilm_import_title_template(
         text_overrides,
         composition_id,
         project_root,
+        frame_rate,
+        timeline_start_us,
     )
     .await
 }
@@ -330,6 +355,8 @@ pub(crate) async fn qicut_openfilm_import_bundled_page_template(
     text_overrides: &BTreeMap<String, String>,
     composition_id: &str,
     project_root: &Path,
+    frame_rate: QiCutRational,
+    timeline_start_us: u64,
 ) -> Result<QiCutOpenFilmTitleImport, String> {
     let QiCutOpenFilmPageTemplateSource {
         kind,
@@ -423,7 +450,10 @@ pub(crate) async fn qicut_openfilm_import_bundled_page_template(
     let film_path = temporary.path().join("film.html");
     fs::write(&film_path, wrapper)
         .map_err(|error| format!("Could not prepare QiCut OpenFilm {kind} wrapper: {error}"))?;
-    let imported = QiCutOpenFilmImporter::from_environment()
+    let importer = QiCutOpenFilmImporter::from_environment()
+        .with_sequence_timing(frame_rate, timeline_start_us)
+        .map_err(|error| error.to_string())?;
+    let imported = importer
         .import_file(
             &film_path,
             format!("qicut_openfilm_{kind}_{id}"),
