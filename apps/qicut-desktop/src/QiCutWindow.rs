@@ -15675,6 +15675,47 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
                     .load(std::sync::atomic::Ordering::Relaxed)
             }),
     );
+    let inspector_mode = qicut_editor::qicut_lock_state()
+        .map(|state| state.inspector_mode)
+        .unwrap_or_default();
+    let reset_section_top = match inspector_mode {
+        qicut_editor::QiCutDesktopInspectorMode::Color => Some(96),
+        qicut_editor::QiCutDesktopInspectorMode::Transform => match y {
+            106..=130 => Some(106),
+            292..=316 => Some(292),
+            456..=480 => Some(456),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(header_top) = reset_section_top
+        && {
+            let bounds =
+                qicut_workspace_layout::qicut_inspector_reset_bounds(left, right, header_top);
+            (bounds.left..bounds.right).contains(&x) && (bounds.top..bounds.bottom).contains(&y)
+        }
+    {
+        let result = match (inspector_mode, header_top) {
+            (qicut_editor::QiCutDesktopInspectorMode::Transform, 106) => {
+                qicut_editor::qicut_reset_selected_clip_transform()
+            }
+            (qicut_editor::QiCutDesktopInspectorMode::Transform, 292) => {
+                qicut_editor::qicut_reset_selected_clip_color()
+            }
+            (qicut_editor::QiCutDesktopInspectorMode::Transform, 456) => {
+                qicut_editor::qicut_reset_selected_video_stabilization()
+            }
+            (qicut_editor::QiCutDesktopInspectorMode::Color, 96) => {
+                qicut_editor::qicut_reset_selected_clip_color()
+            }
+            _ => Ok(()),
+        };
+        if let Err(error) = result {
+            qicut_set_status(format!("Inspector reset failed: {error}"));
+        }
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return true;
+    }
     if qicut_editor::qicut_lock_state()
         .is_some_and(|state| state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Color)
         && (128..300).contains(&y)

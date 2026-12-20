@@ -3618,6 +3618,17 @@ unsafe fn qicut_draw_inspector(
     }
 }
 
+unsafe fn qicut_draw_inspector_reset_button(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    left: i32,
+    right: i32,
+    header_top: i32,
+) {
+    let bounds =
+        super::qicut_workspace_layout::qicut_inspector_reset_bounds(left, right, header_top);
+    unsafe { qicut_draw_text(hdc, bounds.left + 3, bounds.top + 1, "↶", QICUT_TEXT_MUTED) };
+}
+
 unsafe fn qicut_draw_inspector_content(
     hdc: windows_sys::Win32::Graphics::Gdi::HDC,
     state: &QiCutDesktopState,
@@ -3873,6 +3884,7 @@ unsafe fn qicut_draw_inspector_content(
         }
         if state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Color {
             qicut_draw_text(hdc, left + 16, 98, "Color correction", QICUT_TEXT);
+            qicut_draw_inspector_reset_button(hdc, left, right, 96);
             let color = qicut_editor::qicut_inspector_shared_color_grade_layer(state)
                 .map_or(&clip.visual.color_adjust, |layer| &layer.grade.color_adjust);
             for (index, (label, value, limit)) in [
@@ -3904,6 +3916,7 @@ unsafe fn qicut_draw_inspector_content(
             && matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
         {
             qicut_draw_text(hdc, left + 16, 108, "Transform", QICUT_TEXT);
+            qicut_draw_inspector_reset_button(hdc, left, right, 106);
             qicut_draw_text(hdc, right - 28, 108, "⌄", QICUT_TEXT_MUTED);
             for (index, label) in ["X", "Y", "W", "H"].into_iter().enumerate() {
                 let field =
@@ -3941,6 +3954,7 @@ unsafe fn qicut_draw_inspector_content(
                 QICUT_BORDER,
             );
             qicut_draw_text(hdc, left + 16, 294, "Color correction", QICUT_TEXT);
+            qicut_draw_inspector_reset_button(hdc, left, right, 292);
             let color = qicut_editor::qicut_inspector_shared_color_grade_layer(state)
                 .map_or(&clip.visual.color_adjust, |layer| &layer.grade.color_adjust);
             for (index, (label, value, limit, display)) in [
@@ -3995,6 +4009,7 @@ unsafe fn qicut_draw_inspector_content(
                 QICUT_BORDER,
             );
             qicut_draw_text(hdc, left + 16, 458, "Stabilization", QICUT_TEXT);
+            qicut_draw_inspector_reset_button(hdc, left, right, 456);
             qicut_draw_text(hdc, right - 28, 458, "⌄", QICUT_TEXT_MUTED);
             let stabilized = clip
                 .visual

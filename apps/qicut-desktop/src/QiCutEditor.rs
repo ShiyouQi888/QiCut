@@ -21966,6 +21966,22 @@ pub(super) fn qicut_toggle_selected_video_stabilization() -> Result<(), String> 
         qicut_add_selected_clip_effect(QiCutEffect::VideoStabilization {})
     }
 }
+
+pub(super) fn qicut_reset_selected_video_stabilization() -> Result<(), String> {
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    if let Some(index) = clip
+        .visual
+        .effects
+        .iter()
+        .position(|effect| matches!(effect, QiCutEffect::VideoStabilization {}))
+    {
+        qicut_remove_selected_clip_effect(index)
+    } else {
+        Ok(())
+    }
+}
+
 pub(super) fn qicut_apply_selected_clip_lut(lut_id: String) -> Result<(), String> {
     qicut_add_selected_clip_effect(QiCutEffect::Lut3d { lut_id })
 }
@@ -24221,6 +24237,31 @@ pub(super) fn qicut_reset_selected_clip_crop() -> Result<(), String> {
             visual,
         },
         "Reset clip crop and framing".to_owned(),
+    )
+}
+
+pub(super) fn qicut_reset_selected_clip_transform() -> Result<(), String> {
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    let mut visual = clip.visual.clone();
+    let defaults = qicut_project::QiCutClipVisual::default();
+    visual.x_px = defaults.x_px;
+    visual.y_px = defaults.y_px;
+    visual.width_px = defaults.width_px;
+    visual.height_px = defaults.height_px;
+    visual.rotation_deg = defaults.rotation_deg;
+    visual.anchor = defaults.anchor;
+    visual.transform_3d = defaults.transform_3d;
+    visual.opacity = defaults.opacity;
+    if visual == clip.visual {
+        return Ok(());
+    }
+    qicut_apply_command(
+        QiCutEditCommand::SetClipVisual {
+            clip_id: clip.id,
+            visual,
+        },
+        "Reset clip transform".to_owned(),
     )
 }
 

@@ -182,6 +182,16 @@ pub(super) fn qicut_transform_field_bounds(left: i32, right: i32, index: usize) 
     }
 }
 
+pub(super) fn qicut_inspector_reset_bounds(left: i32, right: i32, header_top: i32) -> RECT {
+    let icon_right = (right - 38).max(left + 52);
+    RECT {
+        left: icon_right - 22,
+        top: header_top + 2,
+        right: icon_right,
+        bottom: header_top + 24,
+    }
+}
+
 pub(super) fn qicut_transform_field_value_bounds(field: RECT) -> RECT {
     RECT {
         left: field.left + 38,

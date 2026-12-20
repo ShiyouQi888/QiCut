@@ -88,6 +88,7 @@
 
 - 用户再次指定的 2880 × 1800 深色剪辑器截图，与原生 1440 × 900 工作区截图 `target\QiCut-Workspace-User-Reference-Current.png` 按 2× 缩放后对照：Media、Program、Inspector 三栏宽度和上方工作区/底部时间线分界基本重合；顶栏、预览传输控制、检查器与五轨时间线的层级一致。
 - 当前捕获使用 QiCut 工程里的实际内容；素材和工程标题不是写死的旅行演示数据。该截图用于确认布局外观，不能证明分享/协作或所有剪辑交互均已验收。
+- Transform、Color correction、Stabilization 标题旁现显示复位箭头；`target\QiCut-Workspace-Inspector-Reset-Controls.png` 是以五轨审阅工程新编译捕获的 1440 × 900 Win32 窗口。绘制位置已核对，复位点击及撤销结果还没有手工操作验收。
 
 ## 检查器验收条件
 
