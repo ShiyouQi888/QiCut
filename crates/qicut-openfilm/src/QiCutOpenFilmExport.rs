@@ -1552,14 +1552,23 @@ fn qicut_openfilm_custom_mask_image_url(
     mask: &QiCutCustomMaskCss,
     asset_paths: &BTreeMap<String, String>,
 ) -> Option<String> {
-    let [asset_id] = mask.image_asset_ids.as_slice() else {
-        return None;
-    };
-    let image = mask.image.trim();
-    super::qicut_parse_static_css_url(image).ok().flatten()?;
-    let path = asset_paths.get(asset_id)?;
-    let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
-    Some(format!("url(\"{escaped}\")"))
+    let mut asset_ids = mask.image_asset_ids.iter();
+    let mut layers = Vec::new();
+    for layer in super::qicut_css_split_top_level(&mask.image, ',') {
+        if super::qicut_parse_static_css_url(layer.trim())
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            let asset_id = asset_ids.next()?;
+            let path = asset_paths.get(asset_id)?;
+            let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
+            layers.push(format!("url(\"{escaped}\")"));
+        } else {
+            layers.push(layer.trim().to_owned());
+        }
+    }
+    asset_ids.next().is_none().then(|| layers.join(", "))
 }
 
 fn qicut_openfilm_crop_is_empty(crop: qicut_project::QiCutCrop) -> bool {

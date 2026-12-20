@@ -117,9 +117,9 @@ pub use qicut_color_scopes::{
 };
 use qicut_core::{QiCutCoreError, QiCutProjectStore};
 use qicut_custom_mask_css::{
-    QiCutCustomMaskCssImageRequest, qicut_custom_mask_css_animation_filter,
-    qicut_custom_mask_css_filter, qicut_custom_mask_css_image_asset_id,
-    qicut_render_custom_mask_css_image,
+    QiCutCustomMaskCssImageAsset, QiCutCustomMaskCssImageRequest,
+    qicut_custom_mask_css_animation_filter, qicut_custom_mask_css_filter,
+    qicut_custom_mask_css_image_asset_ids, qicut_render_custom_mask_css_image,
 };
 use qicut_hue_curves::qicut_hue_curves_cube;
 use qicut_loudness::{QiCutAudioPlaybackBus, qicut_process_f32le_file};
@@ -11596,38 +11596,54 @@ fn qicut_custom_mask_visual_filter(
     assets: &HashMap<String, QiCutRenderCustomMaskImageAsset>,
     temp_dir: Option<&Path>,
 ) -> Result<QiCutVisualFilter, String> {
-    let Some(asset_id) = qicut_custom_mask_css_image_asset_id(mask)? else {
+    let Some(asset_ids) = qicut_custom_mask_css_image_asset_ids(mask)? else {
         return qicut_custom_mask_css_filter(mask, width, height, padding)
             .map(QiCutVisualFilter::Chain);
     };
-    let asset = assets
-        .get(asset_id)
-        .ok_or_else(|| format!("custom CSS mask image asset {asset_id} is unavailable"))?;
+    let image_assets = asset_ids
+        .iter()
+        .map(|asset_id| {
+            let asset = assets
+                .get(*asset_id)
+                .ok_or_else(|| format!("custom CSS mask image asset {asset_id} is unavailable"))?;
+            let (source_path, source_width, source_height) =
+                if qicut_render_path_is_svg(&asset.path) {
+                    let source_raster_path = temp_dir
+                        .map(|temp_dir| {
+                            temp_dir.join(format!(
+                                "QiCut-mask-source-{:016x}.png",
+                                qicut_cache_digest(asset_id.as_bytes())
+                            ))
+                        })
+                        .ok_or_else(|| {
+                            "custom CSS mask image workspace is unavailable during native rendering"
+                                .to_owned()
+                        })?;
+                    let (source_width, source_height) =
+                        qicut_render_static_svg_file_png(&asset.path, &source_raster_path)?;
+                    (source_raster_path, source_width, source_height)
+                } else {
+                    (asset.path.clone(), asset.width, asset.height)
+                };
+            Ok(QiCutCustomMaskCssImageAsset {
+                source_path,
+                source_width,
+                source_height,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     let temp_dir = temp_dir.ok_or_else(|| {
         "custom CSS mask image workspace is unavailable during native rendering".to_owned()
     })?;
-    let cache_key = format!("{object_id}:{asset_id}:{width}x{height}:{padding}");
+    let cache_key = format!("{object_id}:{mask:?}:{asset_ids:?}:{width}x{height}:{padding}");
     let mask_path = temp_dir.join(format!(
         "QiCut-mask-image-{:016x}.png",
         qicut_cache_digest(cache_key.as_bytes())
     ));
     if !mask_path.is_file() {
-        let (source_path, source_width, source_height) = if qicut_render_path_is_svg(&asset.path) {
-            let source_raster_path = temp_dir.join(format!(
-                "QiCut-mask-source-{:016x}.png",
-                qicut_cache_digest(asset_id.as_bytes())
-            ));
-            let (source_width, source_height) =
-                qicut_render_static_svg_file_png(&asset.path, &source_raster_path)?;
-            (source_raster_path, source_width, source_height)
-        } else {
-            (asset.path.clone(), asset.width, asset.height)
-        };
         qicut_render_custom_mask_css_image(QiCutCustomMaskCssImageRequest {
             mask,
-            source_path: &source_path,
-            source_width,
-            source_height,
+            assets: &image_assets,
             width,
             height,
             padding,

@@ -3,7 +3,7 @@ use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutCustomMaskCss, QiCutValue,
     qicut_css_color_srgb_rgba,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const QICUT_CSS_MASK_MAX_LAYERS: usize = 8;
 pub const QICUT_CSS_MASK_MAX_STOPS: usize = 32;
@@ -169,34 +169,41 @@ pub(super) fn qicut_custom_mask_css_filter(
     Ok(qicut_alpha_mask_filter(&coverage))
 }
 
-pub(super) fn qicut_custom_mask_css_image_asset_id(
+pub(super) fn qicut_custom_mask_css_image_asset_ids(
     mask: &QiCutCustomMaskCss,
-) -> Result<Option<&str>, String> {
+) -> Result<Option<Vec<&str>>, String> {
     let layers = qicut_split_css_layers(&mask.image);
-    if !layers
+    let image_layer_count = layers
         .iter()
-        .any(|layer| qicut_css_mask_is_url_image(layer))
-    {
+        .filter(|layer| qicut_css_mask_is_url_image(layer))
+        .count();
+    if image_layer_count == 0 {
         return Ok(None);
     }
-    if layers.len() != 1 {
+    if image_layer_count != layers.len() {
         return Err(
-            "URL-backed custom CSS masks currently require exactly one image layer".to_owned(),
+            "native custom CSS masks currently require URL image layers to be separate from gradient layers".to_owned(),
         );
     }
-    if mask.image_asset_ids.len() != 1 {
-        return Err(
-            "a URL-backed custom CSS mask needs one registered QiCut image asset".to_owned(),
-        );
+    if mask.image_asset_ids.len() != image_layer_count {
+        return Err(format!(
+            "a URL-backed custom CSS mask needs {image_layer_count} registered QiCut image assets"
+        ));
     }
-    Ok(mask.image_asset_ids.first().map(String::as_str))
+    Ok(Some(
+        mask.image_asset_ids.iter().map(String::as_str).collect(),
+    ))
+}
+
+pub(super) struct QiCutCustomMaskCssImageAsset {
+    pub source_path: PathBuf,
+    pub source_width: u32,
+    pub source_height: u32,
 }
 
 pub(super) struct QiCutCustomMaskCssImageRequest<'a> {
     pub mask: &'a QiCutCustomMaskCss,
-    pub source_path: &'a Path,
-    pub source_width: u32,
-    pub source_height: u32,
+    pub assets: &'a [QiCutCustomMaskCssImageAsset],
     pub width: u32,
     pub height: u32,
     pub padding: u32,
@@ -208,17 +215,119 @@ pub(super) fn qicut_render_custom_mask_css_image(
 ) -> Result<bool, String> {
     let QiCutCustomMaskCssImageRequest {
         mask,
-        source_path,
-        source_width,
-        source_height,
+        assets,
         width,
         height,
         padding,
         output_path,
     } = request;
-    let Some(_) = qicut_custom_mask_css_image_asset_id(mask)? else {
+    let Some(asset_ids) = qicut_custom_mask_css_image_asset_ids(mask)? else {
         return Ok(false);
     };
+    let layer_count = qicut_split_css_layers(&mask.image).len();
+    if assets.len() != layer_count || asset_ids.len() != layer_count {
+        return Err("custom CSS mask image asset count does not match its layers".to_owned());
+    }
+    if width == 0 || height == 0 {
+        return Err("custom CSS mask target dimensions are invalid".to_owned());
+    }
+    let operations = qicut_parse_mask_composite(mask.composite.as_deref(), layer_count)?;
+    let sizes = qicut_css_mask_property_layers(
+        mask.size.as_deref(),
+        "auto auto",
+        layer_count,
+        "mask-size",
+    )?;
+    let positions = qicut_css_mask_property_layers(
+        mask.position.as_deref(),
+        "0% 0%",
+        layer_count,
+        "mask-position",
+    )?;
+    let repeats = qicut_css_mask_property_layers(
+        mask.repeat.as_deref(),
+        "repeat",
+        layer_count,
+        "mask-repeat",
+    )?;
+    let origins = qicut_css_mask_property_layers(
+        mask.origin.as_deref(),
+        "border-box",
+        layer_count,
+        "mask-origin",
+    )?;
+    let clips = qicut_css_mask_property_layers(
+        mask.clip.as_deref(),
+        "border-box",
+        layer_count,
+        "mask-clip",
+    )?;
+    let modes = qicut_css_mask_modes(mask.mode.as_deref(), layer_count)?;
+    let layers = qicut_split_css_layers(&mask.image);
+    let mut coverage: Option<image::GrayImage> = None;
+    for index in (0..layer_count).rev() {
+        let layer_mask = QiCutCustomMaskCss {
+            image: layers[index].to_owned(),
+            image_asset_ids: vec![asset_ids[index].to_owned()],
+            composite: None,
+            mode: Some(
+                match modes[index] {
+                    QiCutCssMaskMode::Alpha => "alpha",
+                    QiCutCssMaskMode::Luminance => "luminance",
+                }
+                .to_owned(),
+            ),
+            size: Some(sizes[index].to_owned()),
+            position: Some(positions[index].to_owned()),
+            repeat: Some(repeats[index].to_owned()),
+            origin: Some(origins[index].to_owned()),
+            clip: Some(clips[index].to_owned()),
+        };
+        let asset = &assets[index];
+        let source = qicut_render_custom_mask_css_image_layer(
+            &layer_mask,
+            &asset.source_path,
+            asset.source_width,
+            asset.source_height,
+            width,
+            height,
+            padding,
+        )?;
+        if let Some(destination) = coverage.as_mut() {
+            for (source_pixel, destination_pixel) in source.pixels().zip(destination.pixels_mut()) {
+                let source = f64::from(source_pixel.0[0]) / 255.0;
+                let destination = f64::from(destination_pixel.0[0]) / 255.0;
+                let value = match operations[index] {
+                    QiCutMaskComposite::Add => source + destination * (1.0 - source),
+                    QiCutMaskComposite::Intersect => source * destination,
+                    QiCutMaskComposite::Subtract => source * (1.0 - destination),
+                    QiCutMaskComposite::Exclude => {
+                        source * (1.0 - destination) + destination * (1.0 - source)
+                    }
+                };
+                destination_pixel.0[0] = (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        } else {
+            coverage = Some(source);
+        }
+    }
+    let coverage = coverage.ok_or_else(|| "custom CSS mask has no image layers".to_owned())?;
+    coverage
+        .save_with_format(output_path, ImageFormat::Png)
+        .map_err(|error| format!("custom CSS mask image could not be cached: {error}"))?;
+    Ok(true)
+}
+
+fn qicut_render_custom_mask_css_image_layer(
+    mask: &QiCutCustomMaskCss,
+    source_path: &Path,
+    source_width: u32,
+    source_height: u32,
+    width: u32,
+    height: u32,
+    padding: u32,
+) -> Result<image::GrayImage, String> {
+    let _ = qicut_custom_mask_css_image_asset_ids(mask)?;
     let source_pixels = u64::from(source_width) * u64::from(source_height);
     if source_width == 0
         || source_height == 0
@@ -373,10 +482,7 @@ pub(super) fn qicut_render_custom_mask_css_image(
             );
         }
     }
-    output
-        .save_with_format(output_path, ImageFormat::Png)
-        .map_err(|error| format!("custom CSS mask image could not be cached: {error}"))?;
-    Ok(true)
+    Ok(output)
 }
 
 fn qicut_css_mask_image_tile_coordinate(

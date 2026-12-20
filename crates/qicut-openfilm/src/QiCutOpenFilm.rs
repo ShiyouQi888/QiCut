@@ -2213,8 +2213,16 @@ impl QiCutOpenFilmImporter {
                     continue;
                 }
             };
-            if let Some(mask_image_sources) = qicut_static_page_mask_image_sources(declarations) {
-                if mask_image_sources.len() == 1 {
+            if let Some(mask_image_sources) =
+                match qicut_static_page_mask_image_sources(declarations) {
+                    Ok(sources) => sources,
+                    Err(message) => {
+                        qicut_css_warning(&mut page.diagnostics, element, "mask-image", &message);
+                        None
+                    }
+                }
+            {
+                if mask_image_sources.len() <= 8 {
                     let mut asset_context = QiCutStaticPageImageAssetContext {
                         root,
                         page_dir,
@@ -2228,34 +2236,48 @@ impl QiCutOpenFilmImporter {
                         asset_indices,
                         media_infos,
                     };
-                    match qicut_static_page_image_asset_id(
-                        &mut asset_context,
-                        &mask_image_sources[0],
-                        used_ids,
-                    )
-                    .await
-                    {
-                        Ok(asset_id) => {
-                            if let Some(mask) = layer_visual.custom_mask_css.as_mut() {
-                                mask.image_asset_ids = vec![asset_id.clone()];
-                            }
-                            if let Some(mask) = clip_visual.custom_mask_css.as_mut() {
-                                mask.image_asset_ids = vec![asset_id];
+                    let asset_checkpoint = asset_context.assets.len();
+                    let mut asset_ids = Vec::with_capacity(mask_image_sources.len());
+                    for image_source in &mask_image_sources {
+                        match qicut_static_page_image_asset_id(
+                            &mut asset_context,
+                            image_source,
+                            used_ids,
+                        )
+                        .await
+                        {
+                            Ok(asset_id) => asset_ids.push(asset_id),
+                            Err(message) => {
+                                qicut_static_page_rollback_image_assets(
+                                    &mut asset_context,
+                                    asset_checkpoint,
+                                    used_ids,
+                                );
+                                qicut_css_warning(
+                                    &mut page.diagnostics,
+                                    element,
+                                    "mask-image",
+                                    &message,
+                                );
+                                asset_ids.clear();
+                                break;
                             }
                         }
-                        Err(message) => qicut_css_warning(
-                            &mut page.diagnostics,
-                            element,
-                            "mask-image",
-                            &message,
-                        ),
+                    }
+                    if asset_ids.len() == mask_image_sources.len() {
+                        if let Some(mask) = layer_visual.custom_mask_css.as_mut() {
+                            mask.image_asset_ids.clone_from(&asset_ids);
+                        }
+                        if let Some(mask) = clip_visual.custom_mask_css.as_mut() {
+                            mask.image_asset_ids = asset_ids;
+                        }
                     }
                 } else {
                     qicut_css_warning(
                         &mut page.diagnostics,
                         element,
                         "mask-image",
-                        "static page layers support one local URL mask image per layer",
+                        "static page layers support up to eight local URL mask images",
                     );
                 }
             }
@@ -16489,25 +16511,50 @@ async fn qicut_append_static_page_pseudo_layers(
                     continue;
                 }
             };
-            if let Some(mask_image_sources) = qicut_static_page_mask_image_sources(&declarations) {
-                if mask_image_sources.len() == 1 {
-                    match qicut_static_page_image_asset_id(
-                        &mut asset_context,
-                        &mask_image_sources[0],
-                        used_ids,
-                    )
-                    .await
-                    {
-                        Ok(asset_id) => {
-                            if let Some(mask) = visual.custom_mask_css.as_mut() {
-                                mask.image_asset_ids = vec![asset_id.clone()];
-                            }
-                            if let Some(mask) = clip_visual.custom_mask_css.as_mut() {
-                                mask.image_asset_ids = vec![asset_id];
+            if let Some(mask_image_sources) =
+                match qicut_static_page_mask_image_sources(&declarations) {
+                    Ok(sources) => sources,
+                    Err(message) => {
+                        qicut_css_warning(diagnostics, &node.element, "mask-image", &message);
+                        None
+                    }
+                }
+            {
+                if mask_image_sources.len() <= 8 {
+                    let asset_checkpoint = asset_context.assets.len();
+                    let mut asset_ids = Vec::with_capacity(mask_image_sources.len());
+                    for image_source in &mask_image_sources {
+                        match qicut_static_page_image_asset_id(
+                            &mut asset_context,
+                            image_source,
+                            used_ids,
+                        )
+                        .await
+                        {
+                            Ok(asset_id) => asset_ids.push(asset_id),
+                            Err(message) => {
+                                qicut_static_page_rollback_image_assets(
+                                    &mut asset_context,
+                                    asset_checkpoint,
+                                    used_ids,
+                                );
+                                qicut_css_warning(
+                                    diagnostics,
+                                    &node.element,
+                                    "mask-image",
+                                    &message,
+                                );
+                                asset_ids.clear();
+                                break;
                             }
                         }
-                        Err(message) => {
-                            qicut_css_warning(diagnostics, &node.element, "mask-image", &message)
+                    }
+                    if asset_ids.len() == mask_image_sources.len() {
+                        if let Some(mask) = visual.custom_mask_css.as_mut() {
+                            mask.image_asset_ids.clone_from(&asset_ids);
+                        }
+                        if let Some(mask) = clip_visual.custom_mask_css.as_mut() {
+                            mask.image_asset_ids = asset_ids;
                         }
                     }
                 } else {
@@ -16515,7 +16562,7 @@ async fn qicut_append_static_page_pseudo_layers(
                         diagnostics,
                         &node.element,
                         "mask-image",
-                        "static page pseudo-elements support one local URL mask image per layer",
+                        "static page pseudo-elements support up to eight local URL mask images",
                     );
                 }
             }
@@ -17281,17 +17328,33 @@ fn qicut_static_page_background_image_sources(
         .collect()
 }
 
-fn qicut_static_page_mask_image_sources(declarations: &[(String, String)]) -> Option<Vec<String>> {
-    let image = qicut_page_css_value(declarations, "mask-image")
-        .or_else(|| qicut_page_css_value(declarations, "-webkit-mask-image"))?
-        .trim();
+fn qicut_static_page_mask_image_sources(
+    declarations: &[(String, String)],
+) -> Result<Option<Vec<String>>, String> {
+    let Some(image) = qicut_page_css_value(declarations, "mask-image")
+        .or_else(|| qicut_page_css_value(declarations, "-webkit-mask-image"))
+    else {
+        return Ok(None);
+    };
+    let image = image.trim();
     if image.is_empty() || image.eq_ignore_ascii_case("none") {
-        return None;
+        return Ok(None);
     }
-    qicut_css_split_top_level(image, ',')
+    let layers = qicut_css_split_top_level(image, ',');
+    if layers.is_empty() || layers.len() > 8 {
+        return Err("static page CSS masks support one to eight local URL image layers".to_owned());
+    }
+    let sources = layers
         .into_iter()
-        .map(|image| qicut_parse_static_css_url(image.trim()).ok().flatten())
-        .collect()
+        .map(|image| qicut_parse_static_css_url(image.trim()))
+        .collect::<Result<Vec<_>, _>>()?;
+    if sources.iter().all(Option::is_some) {
+        Ok(Some(sources.into_iter().flatten().collect()))
+    } else if sources.iter().any(Option::is_some) {
+        Err("static page CSS mask layers must all be local url() images; mixing URL images and gradients is not supported yet".to_owned())
+    } else {
+        Ok(None)
+    }
 }
 
 async fn qicut_openfilm_import_static_clip_mask_image(
@@ -17307,40 +17370,58 @@ async fn qicut_openfilm_import_static_clip_mask_image(
     if !mask.image_asset_ids.is_empty() {
         return;
     }
-    let image_source = match qicut_openfilm_static_mask_url_source(&mask.image) {
-        Ok(Some(image_source)) => image_source,
+    let image_sources = match qicut_openfilm_static_mask_url_sources(&mask.image) {
+        Ok(Some(image_sources)) => image_sources,
         Ok(None) => return,
         Err(message) => {
             qicut_css_warning(diagnostics, element, "mask-image", &message);
             return;
         }
     };
-    match qicut_static_page_image_asset_id(asset_context, &image_source, used_ids).await {
-        Ok(asset_id) => mask.image_asset_ids.push(asset_id),
-        Err(message) => qicut_css_warning(diagnostics, element, "mask-image", &message),
+    if image_sources.len() > 8 {
+        qicut_css_warning(
+            diagnostics,
+            element,
+            "mask-image",
+            "timeline clip CSS masks support up to eight local URL image layers",
+        );
+        return;
     }
+    let asset_checkpoint = asset_context.assets.len();
+    let mut asset_ids = Vec::with_capacity(image_sources.len());
+    for image_source in &image_sources {
+        match qicut_static_page_image_asset_id(asset_context, image_source, used_ids).await {
+            Ok(asset_id) => asset_ids.push(asset_id),
+            Err(message) => {
+                qicut_static_page_rollback_image_assets(asset_context, asset_checkpoint, used_ids);
+                qicut_css_warning(diagnostics, element, "mask-image", &message);
+                return;
+            }
+        }
+    }
+    mask.image_asset_ids = asset_ids;
 }
 
-fn qicut_openfilm_static_mask_url_source(image: &str) -> Result<Option<String>, String> {
+fn qicut_openfilm_static_mask_url_sources(image: &str) -> Result<Option<Vec<String>>, String> {
     if !image.to_ascii_lowercase().contains("url(") {
         return Ok(None);
     }
     let layers = qicut_css_split_top_level(image, ',');
-    if layers.len() != 1 {
+    if layers.is_empty() || layers.len() > 8 {
         return Err(
-            "timeline clip CSS masks support one local url() image layer; multiple and mixed URL layers remain unsupported"
-                .to_owned(),
+            "timeline clip CSS masks support one to eight local URL image layers".to_owned(),
         );
     }
-    qicut_parse_static_css_url(layers[0].trim())?.map_or_else(
-        || {
-            Err(
-                "timeline clip CSS masks need a single url() image layer without gradients"
-                    .to_owned(),
-            )
-        },
-        |source| Ok(Some(source)),
-    )
+    layers
+        .into_iter()
+        .map(|layer| {
+            qicut_parse_static_css_url(layer.trim())?.ok_or_else(|| {
+                "timeline clip CSS mask image layers must all be local url() images; mixed gradients are not supported yet"
+                    .to_owned()
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
 }
 
 fn qicut_openfilm_filter_animated_url_mask_tracks(
@@ -17507,6 +17588,23 @@ async fn qicut_static_page_image_asset_id(
     asset_indices.insert(asset_key.clone(), asset_index);
     media_infos.insert(asset_key, media);
     Ok(asset_id)
+}
+
+fn qicut_static_page_rollback_image_assets(
+    context: &mut QiCutStaticPageImageAssetContext<'_>,
+    asset_checkpoint: usize,
+    used_ids: &mut BTreeSet<String>,
+) {
+    for asset in context.assets.drain(asset_checkpoint..) {
+        used_ids.remove(&asset.id);
+    }
+    context
+        .asset_indices
+        .retain(|_, asset_index| *asset_index < asset_checkpoint);
+    let asset_indices = &context.asset_indices;
+    context
+        .media_infos
+        .retain(|asset_key, _| asset_indices.contains_key(asset_key));
 }
 
 fn qicut_static_page_image_path(
