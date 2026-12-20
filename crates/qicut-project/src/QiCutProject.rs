@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 #[path = "QiCutCssColor.rs"]
 mod qicut_css_color;
 pub use qicut_css_color::{
-    qicut_css_color_rgba, qicut_css_named_color_hex, qicut_interpolate_css_color,
+    qicut_css_color_rgba, qicut_css_color_srgb_rgba, qicut_css_color_to_hex,
+    qicut_css_named_color_hex, qicut_interpolate_css_color,
 };
 
 const QICUT_CUSTOM_MASK_CSS_ANIMATION_KEYFRAME_LIMIT: usize = 32;

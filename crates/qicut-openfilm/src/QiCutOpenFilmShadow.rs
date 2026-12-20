@@ -1,6 +1,6 @@
 //! Bounded parser for interoperable CSS drop-shadow filter functions.
 
-use qicut_project::{QiCutEffect, QiCutValue};
+use qicut_project::{QiCutEffect, QiCutValue, qicut_css_color_rgba, qicut_css_color_to_hex};
 
 pub(super) fn qicut_parse_css_drop_shadow_value(
     arguments: &str,
@@ -139,186 +139,25 @@ fn qicut_css_length(value: &str) -> Result<f64, String> {
 }
 
 pub(super) fn qicut_parse_css_shadow_color(value: &str) -> Option<(String, f64)> {
-    let value = value.trim().to_ascii_lowercase();
-    let named = match value.as_str() {
-        "black" => Some(("000000".to_owned(), 1.0)),
-        "white" => Some(("FFFFFF".to_owned(), 1.0)),
-        "red" => Some(("FF0000".to_owned(), 1.0)),
-        "green" => Some(("008000".to_owned(), 1.0)),
-        "blue" => Some(("0000FF".to_owned(), 1.0)),
-        "transparent" => Some(("000000".to_owned(), 0.0)),
-        _ => None,
-    };
-    if named.is_some() {
-        return named;
-    }
-    if let Some(hex) = value.strip_prefix('#') {
-        if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return None;
-        }
-        let expand_nibble =
-            |character: u8| -> Option<u8> { Some((character as char).to_digit(16)? as u8 * 17) };
-        let (rgb, alpha) = match hex.len() {
-            3 => {
-                let bytes = hex.as_bytes();
-                let red = expand_nibble(*bytes.first()?)?;
-                let green = expand_nibble(*bytes.get(1)?)?;
-                let blue = expand_nibble(*bytes.get(2)?)?;
-                (format!("{red:02X}{green:02X}{blue:02X}"), 1.0)
-            }
-            4 => {
-                let bytes = hex.as_bytes();
-                let red = expand_nibble(*bytes.first()?)?;
-                let green = expand_nibble(*bytes.get(1)?)?;
-                let blue = expand_nibble(*bytes.get(2)?)?;
-                let alpha = f64::from(expand_nibble(*bytes.get(3)?)?) / 255.0;
-                (format!("{red:02X}{green:02X}{blue:02X}"), alpha)
-            }
-            6 | 8 => {
-                let alpha = if hex.len() == 8 {
-                    f64::from(u8::from_str_radix(&hex[6..8], 16).ok()?) / 255.0
-                } else {
-                    1.0
-                };
-                (hex[..6].to_ascii_uppercase(), alpha)
-            }
-            _ => return None,
-        };
-        return Some((rgb, alpha));
-    }
-    let open = value.find('(')?;
-    let name = &value[..open];
-    if name == "hsl" || name == "hsla" {
-        return qicut_parse_css_hsl_color(name, value.get(open + 1..)?.strip_suffix(')')?);
-    }
-    if name != "rgb" && name != "rgba" {
-        return None;
-    }
-    let inside = value.get(open + 1..)?.strip_suffix(')')?;
-    let normalized = inside.replace(',', " ").replace('/', " / ");
-    let tokens = normalized.split_whitespace().collect::<Vec<_>>();
-    let slash = tokens.iter().position(|token| *token == "/");
-    let (channels, alpha_token) = match slash {
-        Some(index) if index == 3 && tokens.len() == 5 => (&tokens[..3], Some(tokens[4])),
-        None if tokens.len() == 3 => (&tokens[..3], None),
-        None if name == "rgba" && tokens.len() == 4 => (&tokens[..3], Some(tokens[3])),
-        _ => return None,
-    };
-    let mut rgb = [0_u8; 3];
-    for (index, channel) in channels.iter().enumerate() {
-        let number = if let Some(percent) = channel.strip_suffix('%') {
-            percent.parse::<f64>().ok()? * 2.55
-        } else {
-            channel.parse::<f64>().ok()?
-        };
-        if !number.is_finite() {
-            return None;
-        }
-        rgb[index] = number.clamp(0.0, 255.0).round() as u8;
-    }
-    let alpha = alpha_token.map_or(Some(1.0), |token| {
-        let amount = if let Some(percent) = token.strip_suffix('%') {
-            percent.parse::<f64>().ok()? / 100.0
-        } else {
-            token.parse::<f64>().ok()?
-        };
-        amount.is_finite().then_some(amount.clamp(0.0, 1.0))
-    })?;
-    Some((format!("{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]), alpha))
-}
-
-fn qicut_parse_css_hsl_color(name: &str, inside: &str) -> Option<(String, f64)> {
-    let normalized = inside.replace(',', " ").replace('/', " / ");
-    let tokens = normalized.split_whitespace().collect::<Vec<_>>();
-    let slash = tokens.iter().position(|token| *token == "/");
-    let (channels, alpha_token) = match slash {
-        Some(index) if index == 3 && tokens.len() == 5 => (&tokens[..3], Some(tokens[4])),
-        None if tokens.len() == 3 => (&tokens[..3], None),
-        None if name == "hsla" && tokens.len() == 4 => (&tokens[..3], Some(tokens[3])),
-        _ => return None,
-    };
-    let hue_token = *channels.first()?;
-    let hue = if let Some(value) = hue_token.strip_suffix("deg") {
-        value.parse::<f64>().ok()?
-    } else if let Some(value) = hue_token.strip_suffix("grad") {
-        value.parse::<f64>().ok()? * 0.9
-    } else if let Some(value) = hue_token.strip_suffix("rad") {
-        value.parse::<f64>().ok()?.to_degrees()
-    } else if let Some(value) = hue_token.strip_suffix("turn") {
-        value.parse::<f64>().ok()? * 360.0
-    } else {
-        hue_token.parse::<f64>().ok()?
-    };
-    let parse_percent = |token: &str| {
-        let percent = token.strip_suffix('%')?.parse::<f64>().ok()?;
-        percent
-            .is_finite()
-            .then_some((percent / 100.0).clamp(0.0, 1.0))
-    };
-    if !hue.is_finite() {
-        return None;
-    }
-    let saturation = parse_percent(channels.get(1)?)?;
-    let lightness = parse_percent(channels.get(2)?)?;
-    let alpha = alpha_token.map_or(Some(1.0), |token| {
-        let amount = if let Some(percent) = token.strip_suffix('%') {
-            percent.parse::<f64>().ok()? / 100.0
-        } else {
-            token.parse::<f64>().ok()?
-        };
-        amount.is_finite().then_some(amount.clamp(0.0, 1.0))
-    })?;
-    let hue = hue.rem_euclid(360.0) / 360.0;
-    let channels = qicut_hsl_to_rgb(hue, saturation, lightness);
+    let rgba = qicut_css_color_rgba(value)?;
     Some((
-        format!("{:02X}{:02X}{:02X}", channels[0], channels[1], channels[2]),
-        alpha,
+        format!("{:02X}{:02X}{:02X}", rgba[0], rgba[1], rgba[2]),
+        f64::from(rgba[3]) / 255.0,
     ))
-}
-
-fn qicut_hsl_to_rgb(hue: f64, saturation: f64, lightness: f64) -> [u8; 3] {
-    if saturation == 0.0 {
-        let channel = (lightness * 255.0).round() as u8;
-        return [channel; 3];
-    }
-    let upper = if lightness < 0.5 {
-        lightness * (1.0 + saturation)
-    } else {
-        lightness + saturation - lightness * saturation
-    };
-    let lower = 2.0 * lightness - upper;
-    let channel = |offset: f64| {
-        let position = (hue + offset).rem_euclid(1.0);
-        let value = if position < 1.0 / 6.0 {
-            lower + (upper - lower) * 6.0 * position
-        } else if position < 0.5 {
-            upper
-        } else if position < 2.0 / 3.0 {
-            lower + (upper - lower) * 6.0 * (2.0 / 3.0 - position)
-        } else {
-            lower
-        };
-        (value * 255.0).round().clamp(0.0, 255.0) as u8
-    };
-    [channel(1.0 / 3.0), channel(0.0), channel(-1.0 / 3.0)]
 }
 
 pub(super) fn qicut_css_function_color_to_hex(value: &str) -> Option<String> {
     let function = value.trim().split_once('(')?.0.trim();
-    if !["rgb", "rgba", "hsl", "hsla"]
-        .iter()
-        .any(|supported| function.eq_ignore_ascii_case(supported))
+    if ![
+        "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color",
+    ]
+    .iter()
+    .any(|supported| function.eq_ignore_ascii_case(supported))
     {
         return None;
     }
-    let (rgb, alpha) = qicut_parse_css_shadow_color(value)?;
-    if alpha >= 1.0 {
-        Some(format!("#{rgb}"))
-    } else {
-        Some(format!("#{rgb}{:02X}", (alpha * 255.0).round() as u8))
-    }
+    qicut_css_color_to_hex(value)
 }
-
 fn qicut_css_whitespace_tokens(value: &str) -> Vec<&str> {
     let mut tokens = Vec::new();
     let bytes = value.as_bytes();
