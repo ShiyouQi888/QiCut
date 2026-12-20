@@ -11813,6 +11813,215 @@ fn qicut_track_library_menu(hwnd: HWND, menu: HMENU) -> Result<u32, String> {
 const QICUT_MEDIA_CONTEXT_INSPECT_INFO: i32 = 4_559;
 const QICUT_MEDIA_CONTEXT_EDIT_METADATA: i32 = 4_560;
 const QICUT_MEDIA_CONTEXT_MANAGE_LOCATIONS: i32 = 4_561;
+const QICUT_MEDIA_FOLDER_MENU_ROOT: u32 = 29_999;
+const QICUT_MEDIA_FOLDER_MENU_NAV_BASE: u32 = 30_000;
+const QICUT_MEDIA_FOLDER_MENU_CREATE: u32 = 34_100;
+const QICUT_MEDIA_FOLDER_MENU_RENAME: u32 = 34_101;
+const QICUT_MEDIA_FOLDER_MENU_DELETE: u32 = 34_102;
+const QICUT_MEDIA_FOLDER_MENU_MOVE_ROOT: u32 = 40_999;
+const QICUT_MEDIA_FOLDER_MENU_MOVE_BASE: u32 = 41_000;
+
+fn qicut_media_folder_menu_label(path: &str) -> String {
+    let mut characters = path.chars();
+    let mut label = characters.by_ref().take(75).collect::<String>();
+    if characters.next().is_some() {
+        label.push('…');
+    }
+    label
+}
+
+unsafe fn qicut_open_media_folder_menu(hwnd: HWND, client_x: i32, client_y: i32) -> bool {
+    let folders = qicut_editor::qicut_media_folder_menu_entries();
+    let current = qicut_editor::qicut_media_folder_current_snapshot();
+    let selected_asset_count = qicut_editor::qicut_selected_media_asset_ids().len();
+    let menu = unsafe { CreatePopupMenu() };
+    let navigation = unsafe { CreatePopupMenu() };
+    if menu.is_null() || navigation.is_null() {
+        if !menu.is_null() {
+            unsafe { DestroyMenu(menu) };
+        }
+        if !navigation.is_null() {
+            unsafe { DestroyMenu(navigation) };
+        }
+        qicut_set_status("Windows could not open the project folder menu".to_owned());
+        return true;
+    }
+
+    let root_flags = MF_STRING | if current.is_none() { MF_CHECKED } else { 0 };
+    unsafe {
+        AppendMenuW(
+            navigation,
+            root_flags,
+            QICUT_MEDIA_FOLDER_MENU_ROOT as usize,
+            qicut_wide("Project bin").as_ptr(),
+        );
+    }
+    for (index, (folder_id, path)) in folders.iter().enumerate() {
+        let checked = current
+            .as_ref()
+            .is_some_and(|(current_id, _, _)| current_id == folder_id);
+        let label = qicut_wide(&qicut_media_folder_menu_label(path));
+        unsafe {
+            AppendMenuW(
+                navigation,
+                MF_STRING | if checked { MF_CHECKED } else { 0 },
+                (QICUT_MEDIA_FOLDER_MENU_NAV_BASE + index as u32) as usize,
+                label.as_ptr(),
+            );
+        }
+    }
+    if folders.is_empty() {
+        unsafe {
+            AppendMenuW(
+                navigation,
+                MF_STRING | MF_GRAYED,
+                0,
+                qicut_wide("No project folders yet").as_ptr(),
+            );
+        }
+    }
+    unsafe {
+        AppendMenuW(
+            menu,
+            MF_POPUP | MF_STRING,
+            navigation as usize,
+            qicut_wide("Open folder").as_ptr(),
+        );
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            QICUT_MEDIA_FOLDER_MENU_CREATE as usize,
+            qicut_wide("New folder…").as_ptr(),
+        );
+        if current.is_some() {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                QICUT_MEDIA_FOLDER_MENU_RENAME as usize,
+                qicut_wide("Rename current folder…").as_ptr(),
+            );
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                QICUT_MEDIA_FOLDER_MENU_DELETE as usize,
+                qicut_wide("Delete current folder").as_ptr(),
+            );
+        }
+    }
+
+    if selected_asset_count > 0 {
+        let move_menu = unsafe { CreatePopupMenu() };
+        if !move_menu.is_null() {
+            unsafe {
+                AppendMenuW(
+                    move_menu,
+                    MF_STRING,
+                    QICUT_MEDIA_FOLDER_MENU_MOVE_ROOT as usize,
+                    qicut_wide("Project bin").as_ptr(),
+                );
+            }
+            for (index, (_, path)) in folders.iter().enumerate() {
+                let label = qicut_wide(&qicut_media_folder_menu_label(path));
+                unsafe {
+                    AppendMenuW(
+                        move_menu,
+                        MF_STRING,
+                        (QICUT_MEDIA_FOLDER_MENU_MOVE_BASE + index as u32) as usize,
+                        label.as_ptr(),
+                    );
+                }
+            }
+            unsafe {
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                AppendMenuW(
+                    menu,
+                    MF_POPUP | MF_STRING,
+                    move_menu as usize,
+                    qicut_wide(&format!("Move {selected_asset_count} selected to")).as_ptr(),
+                );
+            }
+        }
+    }
+
+    let mut screen_point = POINT {
+        x: client_x,
+        y: client_y,
+    };
+    unsafe { ClientToScreen(hwnd, &mut screen_point) };
+    let selection = unsafe {
+        TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            screen_point.x,
+            screen_point.y,
+            0,
+            hwnd,
+            null(),
+        ) as u32
+    };
+    unsafe { DestroyMenu(menu) };
+
+    if selection == QICUT_MEDIA_FOLDER_MENU_ROOT {
+        if let Err(error) = qicut_editor::qicut_set_media_folder(None) {
+            qicut_set_status(error);
+        }
+    } else if let Some(index) = selection
+        .checked_sub(QICUT_MEDIA_FOLDER_MENU_NAV_BASE)
+        .and_then(|index| folders.get(index as usize))
+    {
+        if let Err(error) = qicut_editor::qicut_set_media_folder(Some(index.0.clone())) {
+            qicut_set_status(error);
+        }
+    } else if selection == QICUT_MEDIA_FOLDER_MENU_CREATE {
+        match qicut_saved_media_name_dialog::qicut_prompt(
+            hwnd,
+            "QiCut — New Media Folder",
+            "Folder name",
+            "",
+        ) {
+            Ok(Some(name)) if !name.is_empty() => {
+                if let Err(error) = qicut_editor::qicut_create_media_folder(name) {
+                    qicut_set_status(format!("Could not create folder: {error}"));
+                }
+            }
+            Ok(_) => {}
+            Err(error) => qicut_set_status(format!("Could not create folder: {error}")),
+        }
+    } else if selection == QICUT_MEDIA_FOLDER_MENU_RENAME {
+        if let Some((_, current_name, _)) = current {
+            match qicut_saved_media_name_dialog::qicut_prompt(
+                hwnd,
+                "QiCut — Rename Media Folder",
+                "Folder name",
+                &current_name,
+            ) {
+                Ok(Some(name)) if !name.is_empty() => {
+                    if let Err(error) = qicut_editor::qicut_rename_current_media_folder(name) {
+                        qicut_set_status(format!("Could not rename folder: {error}"));
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => qicut_set_status(format!("Could not rename folder: {error}")),
+            }
+        }
+    } else if selection == QICUT_MEDIA_FOLDER_MENU_DELETE {
+        if let Err(error) = qicut_editor::qicut_delete_current_media_folder() {
+            qicut_set_status(format!("Could not delete folder: {error}"));
+        }
+    } else if selection == QICUT_MEDIA_FOLDER_MENU_MOVE_ROOT {
+        if let Err(error) = qicut_editor::qicut_move_selected_media_to_folder(None) {
+            qicut_set_status(format!("Could not move media: {error}"));
+        }
+    } else if let Some(index) = selection
+        .checked_sub(QICUT_MEDIA_FOLDER_MENU_MOVE_BASE)
+        .and_then(|index| folders.get(index as usize))
+        && let Err(error) = qicut_editor::qicut_move_selected_media_to_folder(Some(index.0.clone()))
+    {
+        qicut_set_status(format!("Could not move media: {error}"));
+    }
+    true
+}
 
 unsafe fn qicut_handle_media_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let x = (lparam as i16) as i32;
@@ -11835,6 +12044,12 @@ unsafe fn qicut_handle_media_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
     } else {
         timeline_top - QICUT_MEDIA_BOTTOM_RESERVE
     };
+    if !local_grid_active
+        && (media_list_top - 23..media_list_top).contains(&y)
+        && (8..qicut_media_panel_width() - 96).contains(&x)
+    {
+        return unsafe { qicut_open_media_folder_menu(hwnd, x, y) };
+    }
     if local_grid_active
         || !(8..qicut_media_panel_width() - 8).contains(&x)
         || !(media_list_top..list_bottom).contains(&y)
@@ -11848,13 +12063,23 @@ unsafe fn qicut_handle_media_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
     }
     let scroll = qicut_editor::qicut_lock_state().map_or(0, |state| state.media_asset_scroll);
     let column = usize::from(x >= qicut_media_grid_column_divider(qicut_media_panel_width()));
+    let slot = scroll.saturating_add(row * QICUT_MEDIA_GRID_COLUMNS + column);
+    let folders = qicut_editor::qicut_visible_media_bin_folders();
+    if let Some((folder_id, _, _)) = folders.get(slot) {
+        if let Err(error) = qicut_editor::qicut_set_media_folder(Some(folder_id.clone())) {
+            qicut_set_status(format!("Could not open folder: {error}"));
+        }
+        return unsafe { qicut_open_media_folder_menu(hwnd, x, y) };
+    }
     let Some(asset) = qicut_editor::qicut_visible_media_assets()
         .into_iter()
-        .nth(scroll.saturating_add(row * QICUT_MEDIA_GRID_COLUMNS + column))
+        .nth(slot.saturating_sub(folders.len()))
     else {
         return false;
     };
-    qicut_editor::qicut_select_media_asset(asset.id, false, false);
+    if !qicut_editor::qicut_selected_media_asset_ids().contains(&asset.id) {
+        qicut_editor::qicut_select_media_asset(asset.id, false, false);
+    }
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
         qicut_set_status("Windows could not open the media context menu".to_owned());
@@ -12377,6 +12602,12 @@ unsafe fn qicut_handle_media_click(hwnd: HWND, lparam: LPARAM) -> bool {
     } else {
         timeline_top - QICUT_MEDIA_BOTTOM_RESERVE
     };
+    if !local_grid_active
+        && (media_list_top - 23..media_list_top).contains(&y)
+        && (8..qicut_media_panel_width() - 96).contains(&x)
+    {
+        return unsafe { qicut_open_media_folder_menu(hwnd, x, y) };
+    }
     if !(8..qicut_media_panel_width() - 8).contains(&x)
         || !(media_list_top..list_bottom).contains(&y)
     {
@@ -12407,9 +12638,17 @@ unsafe fn qicut_handle_media_click(hwnd: HWND, lparam: LPARAM) -> bool {
     }
     let scroll = qicut_editor::qicut_lock_state().map_or(0, |state| state.media_asset_scroll);
     let column = usize::from(x >= qicut_media_grid_column_divider(qicut_media_panel_width()));
+    let slot = scroll.saturating_add(row * QICUT_MEDIA_GRID_COLUMNS + column);
+    let folders = qicut_editor::qicut_visible_media_bin_folders();
+    if let Some((folder_id, _, _)) = folders.get(slot) {
+        if let Err(error) = qicut_editor::qicut_set_media_folder(Some(folder_id.clone())) {
+            qicut_set_status(format!("Could not open folder: {error}"));
+        }
+        return true;
+    }
     let Some(asset) = qicut_editor::qicut_visible_media_assets()
         .into_iter()
-        .nth(scroll.saturating_add(row * QICUT_MEDIA_GRID_COLUMNS + column))
+        .nth(slot.saturating_sub(folders.len()))
     else {
         return false;
     };

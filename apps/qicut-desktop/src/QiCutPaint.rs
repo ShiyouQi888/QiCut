@@ -1749,15 +1749,27 @@ unsafe fn qicut_draw_media_panel(
             let assets: Vec<_> = project
                 .assets
                 .iter()
-                .filter(|asset| super::qicut_editor::qicut_asset_matches_search(asset, &filter))
+                .filter(|asset| {
+                    asset.folder_id == state.media_folder_id
+                        && super::qicut_editor::qicut_asset_matches_search(asset, &filter)
+                })
                 .collect();
-            let filtered_count = assets.len();
+            let folders = super::qicut_editor::qicut_media_bin_folders_for_state(state, project);
+            let filtered_count = assets.len() + folders.len();
             let media_list_top = super::qicut_media_list_top(state.library_preview_title.is_some());
+            let folder_label = state
+                .media_folder_id
+                .as_deref()
+                .and_then(|folder_id| {
+                    super::qicut_editor::qicut_media_folder_path(project, folder_id)
+                })
+                .unwrap_or_else(|| "Project bin".to_owned());
+            let bin_summary = format!("{folder_label} ▾ · {filtered_count} items");
             qicut_draw_text(
                 hdc,
                 16,
                 media_list_top - 19,
-                &format!("Project bin · {filtered_count} items"),
+                &qicut_canvas_truncate(&bin_summary, ((panel_width - 120) / 7).max(8) as usize),
                 QICUT_TEXT,
             );
             qicut_draw_text(
@@ -1992,16 +2004,68 @@ unsafe fn qicut_draw_media_panel(
             } else {
                 let visible_rows = ((list_bottom - media_list_top).max(0)
                     / super::qicut_media_row_height()) as usize;
-                let start = state.media_asset_scroll.min(assets.len());
+                let start = state.media_asset_scroll;
+                let visible_slots = visible_rows * super::QICUT_MEDIA_GRID_COLUMNS;
                 let cell_width = (panel_width - 16) / super::QICUT_MEDIA_GRID_COLUMNS as i32;
-                for (index, asset) in assets
-                    .iter()
-                    .skip(start)
-                    .take(visible_rows * super::QICUT_MEDIA_GRID_COLUMNS)
-                    .enumerate()
+                for (index, (_, name, item_count)) in
+                    folders.iter().skip(start).take(visible_slots).enumerate()
                 {
                     let column = index % super::QICUT_MEDIA_GRID_COLUMNS;
                     let row = index / super::QICUT_MEDIA_GRID_COLUMNS;
+                    let x = 17 + column as i32 * cell_width;
+                    let y = media_list_top + row as i32 * super::qicut_media_row_height();
+                    let image = RECT {
+                        left: x + 2,
+                        top: y + 2,
+                        right: x + cell_width - 8,
+                        bottom: y + 2 + super::qicut_media_image_height(panel_width),
+                    };
+                    qicut_fill_rect(hdc, image, QICUT_PANEL_ALT);
+                    qicut_draw_panel_border(hdc, image);
+                    let folder_body = RECT {
+                        left: image.left + 18,
+                        top: image.top + 26,
+                        right: (image.left + 94).min(image.right - 12),
+                        bottom: image.bottom - 18,
+                    };
+                    qicut_fill_rect(hdc, folder_body, QICUT_ACCENT);
+                    qicut_fill_rect(
+                        hdc,
+                        RECT {
+                            left: folder_body.left,
+                            top: folder_body.top - 7,
+                            right: (folder_body.left + 32).min(folder_body.right),
+                            bottom: folder_body.top + 2,
+                        },
+                        QICUT_ACCENT,
+                    );
+                    qicut_draw_text(
+                        hdc,
+                        image.right - 62,
+                        image.bottom - 19,
+                        &format!("{item_count} items"),
+                        QICUT_TEXT,
+                    );
+                    qicut_draw_text(
+                        hdc,
+                        x + 3,
+                        image.bottom + 5,
+                        &qicut_canvas_truncate(name, ((cell_width - 8) / 7).max(1) as usize),
+                        QICUT_TEXT,
+                    );
+                }
+                let visible_folder_slots = folders.len().saturating_sub(start).min(visible_slots);
+                let visible_asset_slots = visible_slots.saturating_sub(visible_folder_slots);
+                let asset_start = start.saturating_sub(folders.len());
+                for (index, asset) in assets
+                    .iter()
+                    .skip(asset_start)
+                    .take(visible_asset_slots)
+                    .enumerate()
+                {
+                    let grid_slot = visible_folder_slots + index;
+                    let column = grid_slot % super::QICUT_MEDIA_GRID_COLUMNS;
+                    let row = grid_slot / super::QICUT_MEDIA_GRID_COLUMNS;
                     let x = 17 + column as i32 * cell_width;
                     let y = media_list_top + row as i32 * super::qicut_media_row_height();
                     let selected = state.selected_asset_ids.contains(&asset.id)
@@ -2071,13 +2135,15 @@ unsafe fn qicut_draw_media_panel(
                         if selected { QICUT_ACCENT } else { QICUT_TEXT },
                     );
                 }
-                if assets.is_empty() {
+                if assets.is_empty() && folders.is_empty() {
                     qicut_draw_text(
                         hdc,
                         16,
                         media_list_top + 6,
                         if project.assets.is_empty() {
                             "Use Import to add footage."
+                        } else if state.media_folder_id.is_some() && state.media_search.is_empty() {
+                            "No media in this folder. Use the folder menu to add or browse."
                         } else {
                             "No assets match this filter."
                         },
