@@ -380,7 +380,6 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                     || visual.mask_fade.is_some()
                     || visual.mask_stroke.is_some()))
             || visual.border_radius_percent.is_some()
-            || visual.blend_mode != Default::default()
             || !qicut_openfilm_page_effects_supported(&visual.effects)
         {
             return None;
@@ -799,6 +798,9 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 qicut_openfilm_page_number(visual.crop.bottom_percent),
                 qicut_openfilm_page_number(visual.crop.left_percent),
             ));
+        }
+        if visual.blend_mode != Default::default() {
+            styles.push(format!("mix-blend-mode:{}", visual.blend_mode.as_css_str()));
         }
         if visual.rotation_deg.abs() > f64::EPSILON {
             styles.push(format!(
