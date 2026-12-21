@@ -8,9 +8,51 @@ use super::{QiCutCssPseudoElement, QiCutOpenFilmNode};
 
 const QICUT_STATIC_PAGE_COUNTER_NAME_LIMIT: usize = 256;
 const QICUT_STATIC_PAGE_COUNTER_DIRECTIVES_PER_RULE_LIMIT: usize = 64;
+const QICUT_STATIC_PAGE_REVERSED_COUNTER_SCAN_BUDGET: usize = 2_000_000;
 const QICUT_STATIC_PAGE_QUOTE_DEPTH_LIMIT: i32 = 4096;
 
 pub(super) type QiCutStaticPageCounterValues = BTreeMap<String, Vec<i64>>;
+
+#[derive(Clone, Copy)]
+struct QiCutStaticPageCounter {
+    value: i64,
+}
+
+struct QiCutStaticPageCounterDirective {
+    name: String,
+    value: Option<i64>,
+    reversed: bool,
+}
+
+type QiCutStaticPageCounterScope = BTreeMap<String, QiCutStaticPageCounter>;
+
+#[derive(Default)]
+struct QiCutStaticPageCounterInitials {
+    element: Vec<BTreeMap<String, i64>>,
+    before: Vec<BTreeMap<String, i64>>,
+    after: Vec<BTreeMap<String, i64>>,
+}
+
+#[derive(Default)]
+struct QiCutStaticPageCounterDeclarations {
+    resets: std::collections::BTreeSet<String>,
+    reversed_resets: std::collections::BTreeSet<String>,
+    implicit_reversed_resets: std::collections::BTreeSet<String>,
+    increments: BTreeMap<String, usize>,
+}
+
+#[derive(Clone, Copy)]
+enum QiCutStaticPageCounterVirtualKind {
+    Element,
+    Before,
+    After,
+}
+
+struct QiCutStaticPageCounterVirtualNode {
+    source_index: usize,
+    kind: QiCutStaticPageCounterVirtualKind,
+    parent: Option<usize>,
+}
 
 pub(super) struct QiCutStaticPageCounterSnapshots {
     pub(super) before: Vec<QiCutStaticPageCounterValues>,
@@ -68,7 +110,22 @@ pub(super) fn qicut_static_page_counter_snapshots(
         rules,
     };
     let mut rendered_nodes = Vec::<bool>::with_capacity(nodes.len());
-    let mut scopes = Vec::<BTreeMap<String, i64>>::new();
+    for (node_index, node) in nodes.iter().enumerate() {
+        let node_declarations = node_styles.get(node_index).map_or(&[][..], Vec::as_slice);
+        let parent_is_rendered = node
+            .parent
+            .and_then(|parent_index| rendered_nodes.get(parent_index))
+            .copied()
+            .unwrap_or(true);
+        rendered_nodes.push(
+            parent_is_rendered
+                && !super::qicut_page_css_value(node_declarations, "display")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("none")),
+        );
+    }
+    let reversed_counter_initials =
+        qicut_static_page_counter_initials(&counter_context, &rendered_nodes, diagnostics);
+    let mut scopes = Vec::<QiCutStaticPageCounterScope>::new();
     let mut quote_depth = 0_i32;
     for (node_index, node) in nodes.iter().enumerate() {
         let depth = depths[node_index];
@@ -86,6 +143,7 @@ pub(super) fn qicut_static_page_counter_snapshots(
                         closed_node,
                         QiCutCssPseudoElement::After,
                         &mut scopes,
+                        &reversed_counter_initials,
                         quote_depth,
                         diagnostics,
                     );
@@ -104,15 +162,7 @@ pub(super) fn qicut_static_page_counter_snapshots(
         }
 
         let node_declarations = node_styles.get(node_index).map_or(&[][..], Vec::as_slice);
-        let parent_is_rendered = node
-            .parent
-            .and_then(|parent_index| rendered_nodes.get(parent_index))
-            .copied()
-            .unwrap_or(true);
-        let is_rendered = parent_is_rendered
-            && !super::qicut_page_css_value(node_declarations, "display")
-                .is_some_and(|value| value.eq_ignore_ascii_case("none"));
-        rendered_nodes.push(is_rendered);
+        let is_rendered = rendered_nodes[node_index];
         let declarations = if is_rendered {
             node_declarations
         } else {
@@ -120,16 +170,16 @@ pub(super) fn qicut_static_page_counter_snapshots(
         };
         let mut own_scope = BTreeMap::new();
         if let Some(value) = super::qicut_page_css_value(declarations, "counter-reset") {
-            match qicut_static_page_counter_directives(value, "counter-reset", 0) {
+            match qicut_static_page_counter_directives(value, "counter-reset") {
                 Ok(directives) => {
-                    for (name, initial_value) in directives {
+                    for directive in directives {
                         let active_counter_count = scopes
                             .iter()
                             .map(BTreeMap::len)
                             .sum::<usize>()
                             .saturating_add(own_scope.len());
                         if active_counter_count >= QICUT_STATIC_PAGE_COUNTER_NAME_LIMIT
-                            && !own_scope.contains_key(&name)
+                            && !own_scope.contains_key(&directive.name)
                         {
                             qicut_static_page_counter_warning(
                                 diagnostics,
@@ -139,7 +189,20 @@ pub(super) fn qicut_static_page_counter_snapshots(
                             );
                             break;
                         }
-                        own_scope.insert(name, initial_value);
+                        let default_initial = if directive.reversed {
+                            reversed_counter_initials.element[node_index]
+                                .get(&directive.name)
+                                .copied()
+                                .unwrap_or(0)
+                        } else {
+                            0
+                        };
+                        own_scope.insert(
+                            directive.name,
+                            QiCutStaticPageCounter {
+                                value: directive.value.unwrap_or(default_initial),
+                            },
+                        );
                     }
                 }
                 Err(message) => {
@@ -151,13 +214,13 @@ pub(super) fn qicut_static_page_counter_snapshots(
         open_nodes.push(node_index);
 
         if let Some(value) = super::qicut_page_css_value(declarations, "counter-set") {
-            match qicut_static_page_counter_directives(value, "counter-set", 0) {
+            match qicut_static_page_counter_directives(value, "counter-set") {
                 Ok(directives) => {
-                    for (name, set_value) in directives {
+                    for directive in directives {
                         qicut_static_page_counter_set(
                             &mut scopes,
-                            name,
-                            set_value,
+                            directive.name,
+                            directive.value.unwrap_or(0),
                             diagnostics,
                             node,
                         );
@@ -170,13 +233,13 @@ pub(super) fn qicut_static_page_counter_snapshots(
         }
 
         if let Some(value) = super::qicut_page_css_value(declarations, "counter-increment") {
-            match qicut_static_page_counter_directives(value, "counter-increment", 1) {
+            match qicut_static_page_counter_directives(value, "counter-increment") {
                 Ok(directives) => {
-                    for (name, amount) in directives {
+                    for directive in directives {
                         qicut_static_page_counter_increment(
                             &mut scopes,
-                            name,
-                            amount,
+                            directive.name,
+                            directive.value,
                             diagnostics,
                             node,
                         );
@@ -199,6 +262,7 @@ pub(super) fn qicut_static_page_counter_snapshots(
                 node_index,
                 QiCutCssPseudoElement::Before,
                 &mut scopes,
+                &reversed_counter_initials,
                 quote_depth,
                 diagnostics,
             );
@@ -219,6 +283,7 @@ pub(super) fn qicut_static_page_counter_snapshots(
                 closed_node,
                 QiCutCssPseudoElement::After,
                 &mut scopes,
+                &reversed_counter_initials,
                 quote_depth,
                 diagnostics,
             );
@@ -232,11 +297,360 @@ pub(super) fn qicut_static_page_counter_snapshots(
     snapshots
 }
 
+fn qicut_static_page_counter_initials(
+    context: &QiCutStaticPageCounterContext<'_>,
+    rendered_nodes: &[bool],
+    diagnostics: &mut Vec<QiCutDiagnostic>,
+) -> QiCutStaticPageCounterInitials {
+    let node_count = context.nodes.len();
+    let mut initials = QiCutStaticPageCounterInitials {
+        element: (0..node_count).map(|_| BTreeMap::new()).collect(),
+        before: (0..node_count).map(|_| BTreeMap::new()).collect(),
+        after: (0..node_count).map(|_| BTreeMap::new()).collect(),
+    };
+    if node_count == 0 {
+        return initials;
+    }
+    let has_implicit_reversed_counter_reset = context.node_styles.iter().any(|declarations| {
+        super::qicut_page_css_value(declarations, "counter-reset").is_some_and(|value| {
+            qicut_static_page_counter_directives(value, "counter-reset").is_ok_and(|directives| {
+                directives
+                    .iter()
+                    .any(|directive| directive.reversed && directive.value.is_none())
+            })
+        })
+    }) || context.rules.iter().any(|rule| {
+        rule.parsed_selector.pseudo_element().is_some()
+            && rule.declarations.iter().any(|(property, value)| {
+                property == "counter-reset"
+                    && qicut_static_page_counter_directives(value, "counter-reset").is_ok_and(
+                        |directives| {
+                            directives
+                                .iter()
+                                .any(|directive| directive.reversed && directive.value.is_none())
+                        },
+                    )
+            })
+    });
+    if !has_implicit_reversed_counter_reset {
+        return initials;
+    }
+    let has_pseudo_counter_directives = context.rules.iter().any(|rule| {
+        rule.parsed_selector.pseudo_element().is_some()
+            && rule.declarations.iter().any(|(property, _)| {
+                matches!(property.as_str(), "counter-reset" | "counter-increment")
+            })
+    });
+
+    let mut element = Vec::with_capacity(node_count);
+    let mut before = Vec::with_capacity(node_count);
+    let mut after = Vec::with_capacity(node_count);
+    for node_index in 0..node_count {
+        let element_declarations = if rendered_nodes.get(node_index).copied().unwrap_or(false) {
+            context
+                .node_styles
+                .get(node_index)
+                .map_or(&[][..], Vec::as_slice)
+        } else {
+            &[][..]
+        };
+        element.push(qicut_static_page_counter_declarations(element_declarations));
+        if has_pseudo_counter_directives {
+            before.push(qicut_static_page_pseudo_counter_declarations(
+                context,
+                node_index,
+                QiCutCssPseudoElement::Before,
+                rendered_nodes.get(node_index).copied().unwrap_or(false),
+            ));
+            after.push(qicut_static_page_pseudo_counter_declarations(
+                context,
+                node_index,
+                QiCutCssPseudoElement::After,
+                rendered_nodes.get(node_index).copied().unwrap_or(false),
+            ));
+        } else {
+            before.push(QiCutStaticPageCounterDeclarations::default());
+            after.push(QiCutStaticPageCounterDeclarations::default());
+        }
+    }
+
+    let mut virtual_nodes = Vec::<QiCutStaticPageCounterVirtualNode>::new();
+    let mut virtual_children = Vec::<Vec<usize>>::new();
+    let mut depths = vec![0_usize; node_count];
+    for (node_index, node) in context.nodes.iter().enumerate() {
+        depths[node_index] = node
+            .parent
+            .filter(|parent_index| *parent_index < node_index)
+            .map_or(0, |parent_index| depths[parent_index].saturating_add(1));
+    }
+    let mut open_nodes = Vec::<Option<usize>>::new();
+    for (node_index, _) in context.nodes.iter().enumerate() {
+        let depth = depths[node_index];
+        while open_nodes.len() > depth {
+            if let Some(element_virtual_index) = open_nodes.pop().flatten() {
+                let source_index = virtual_nodes[element_virtual_index].source_index;
+                if !after[source_index].resets.is_empty()
+                    || !after[source_index].increments.is_empty()
+                {
+                    qicut_static_page_counter_virtual_node_add(
+                        &mut virtual_nodes,
+                        &mut virtual_children,
+                        Some(element_virtual_index),
+                        QiCutStaticPageCounterVirtualKind::After,
+                        source_index,
+                    );
+                }
+            }
+        }
+        if open_nodes.len() < depth {
+            open_nodes.clear();
+        }
+        if !rendered_nodes.get(node_index).copied().unwrap_or(false) {
+            open_nodes.push(None);
+            continue;
+        }
+        let parent_virtual_index = open_nodes.iter().rev().find_map(|entry| *entry);
+        let element_virtual_index = qicut_static_page_counter_virtual_node_add(
+            &mut virtual_nodes,
+            &mut virtual_children,
+            parent_virtual_index,
+            QiCutStaticPageCounterVirtualKind::Element,
+            node_index,
+        );
+        open_nodes.push(Some(element_virtual_index));
+        if !before[node_index].resets.is_empty() || !before[node_index].increments.is_empty() {
+            qicut_static_page_counter_virtual_node_add(
+                &mut virtual_nodes,
+                &mut virtual_children,
+                Some(element_virtual_index),
+                QiCutStaticPageCounterVirtualKind::Before,
+                node_index,
+            );
+        }
+    }
+    while let Some(element_virtual_index) = open_nodes.pop().flatten() {
+        let source_index = virtual_nodes[element_virtual_index].source_index;
+        if !after[source_index].resets.is_empty() || !after[source_index].increments.is_empty() {
+            qicut_static_page_counter_virtual_node_add(
+                &mut virtual_nodes,
+                &mut virtual_children,
+                Some(element_virtual_index),
+                QiCutStaticPageCounterVirtualKind::After,
+                source_index,
+            );
+        }
+    }
+
+    let mut reversed_names = std::collections::BTreeSet::<String>::new();
+    for declarations in &element {
+        reversed_names.extend(declarations.implicit_reversed_resets.iter().cloned());
+    }
+    for declarations in before.iter().chain(&after) {
+        reversed_names.extend(declarations.implicit_reversed_resets.iter().cloned());
+    }
+
+    let scan_cost = virtual_nodes.len().saturating_mul(3).max(1);
+    let mut scan_budget = QICUT_STATIC_PAGE_REVERSED_COUNTER_SCAN_BUDGET;
+    let mut exceeded_names = std::collections::BTreeSet::<String>::new();
+    for name in reversed_names {
+        if scan_budget < scan_cost {
+            exceeded_names.insert(name);
+            continue;
+        }
+        scan_budget -= scan_cost;
+        let mut subtree_increments = vec![0_usize; virtual_nodes.len()];
+        let mut following_increments = vec![0_usize; virtual_nodes.len()];
+        let mut sibling_suffix_increments = vec![0_usize; virtual_nodes.len()];
+        let mut root_suffix_increments = 0_usize;
+        for virtual_index in (0..virtual_nodes.len()).rev() {
+            let declarations = qicut_static_page_counter_virtual_declarations(
+                &virtual_nodes[virtual_index],
+                &element,
+                &before,
+                &after,
+            );
+            let mut increment_count = declarations
+                .increments
+                .get(&name)
+                .copied()
+                .unwrap_or_default();
+            for child_index in &virtual_children[virtual_index] {
+                let child_declarations = qicut_static_page_counter_virtual_declarations(
+                    &virtual_nodes[*child_index],
+                    &element,
+                    &before,
+                    &after,
+                );
+                if !child_declarations.resets.contains(&name) {
+                    increment_count =
+                        increment_count.saturating_add(subtree_increments[*child_index]);
+                }
+            }
+            subtree_increments[virtual_index] = increment_count;
+
+            let following_count = virtual_nodes[virtual_index]
+                .parent
+                .map_or(root_suffix_increments, |parent_index| {
+                    sibling_suffix_increments[parent_index]
+                });
+            following_increments[virtual_index] = following_count;
+            if !declarations.resets.contains(&name) {
+                if let Some(parent_index) = virtual_nodes[virtual_index].parent {
+                    sibling_suffix_increments[parent_index] =
+                        sibling_suffix_increments[parent_index].saturating_add(increment_count);
+                } else {
+                    root_suffix_increments = root_suffix_increments.saturating_add(increment_count);
+                }
+            }
+        }
+
+        for (virtual_index, virtual_node) in virtual_nodes.iter().enumerate() {
+            let declarations = qicut_static_page_counter_virtual_declarations(
+                virtual_node,
+                &element,
+                &before,
+                &after,
+            );
+            if !declarations.reversed_resets.contains(&name) {
+                continue;
+            }
+            let count = subtree_increments[virtual_index]
+                .saturating_add(following_increments[virtual_index])
+                .saturating_add(1)
+                .min(i64::MAX as usize) as i64;
+            let target = match virtual_node.kind {
+                QiCutStaticPageCounterVirtualKind::Element => {
+                    &mut initials.element[virtual_node.source_index]
+                }
+                QiCutStaticPageCounterVirtualKind::Before => {
+                    &mut initials.before[virtual_node.source_index]
+                }
+                QiCutStaticPageCounterVirtualKind::After => {
+                    &mut initials.after[virtual_node.source_index]
+                }
+            };
+            target.insert(name.clone(), count);
+        }
+    }
+    for (node_index, declarations) in element.iter().enumerate() {
+        let has_exceeded_reset = declarations
+            .implicit_reversed_resets
+            .iter()
+            .any(|name| exceeded_names.contains(name))
+            || before[node_index]
+                .implicit_reversed_resets
+                .iter()
+                .any(|name| exceeded_names.contains(name))
+            || after[node_index]
+                .implicit_reversed_resets
+                .iter()
+                .any(|name| exceeded_names.contains(name));
+        if has_exceeded_reset {
+            qicut_static_page_counter_warning(
+                diagnostics,
+                &context.nodes[node_index],
+                "counter-reset",
+                "the reversed-counter scope scan budget was exceeded; its implicit initial value is treated as zero",
+            );
+        }
+    }
+    initials
+}
+
+fn qicut_static_page_counter_virtual_node_add(
+    virtual_nodes: &mut Vec<QiCutStaticPageCounterVirtualNode>,
+    virtual_children: &mut Vec<Vec<usize>>,
+    parent_virtual_index: Option<usize>,
+    kind: QiCutStaticPageCounterVirtualKind,
+    source_index: usize,
+) -> usize {
+    let virtual_index = virtual_nodes.len();
+    virtual_nodes.push(QiCutStaticPageCounterVirtualNode {
+        source_index,
+        kind,
+        parent: parent_virtual_index,
+    });
+    virtual_children.push(Vec::new());
+    if let Some(parent_virtual_index) = parent_virtual_index {
+        virtual_children[parent_virtual_index].push(virtual_index);
+    }
+    virtual_index
+}
+
+fn qicut_static_page_counter_virtual_declarations<'a>(
+    virtual_node: &QiCutStaticPageCounterVirtualNode,
+    element: &'a [QiCutStaticPageCounterDeclarations],
+    before: &'a [QiCutStaticPageCounterDeclarations],
+    after: &'a [QiCutStaticPageCounterDeclarations],
+) -> &'a QiCutStaticPageCounterDeclarations {
+    match virtual_node.kind {
+        QiCutStaticPageCounterVirtualKind::Element => &element[virtual_node.source_index],
+        QiCutStaticPageCounterVirtualKind::Before => &before[virtual_node.source_index],
+        QiCutStaticPageCounterVirtualKind::After => &after[virtual_node.source_index],
+    }
+}
+
+fn qicut_static_page_counter_declarations(
+    declarations: &[(String, String)],
+) -> QiCutStaticPageCounterDeclarations {
+    let mut result = QiCutStaticPageCounterDeclarations::default();
+    if let Some(value) = super::qicut_page_css_value(declarations, "counter-reset")
+        && let Ok(directives) = qicut_static_page_counter_directives(value, "counter-reset")
+    {
+        for directive in directives {
+            result.resets.insert(directive.name.clone());
+            if directive.reversed {
+                result.reversed_resets.insert(directive.name.clone());
+                if directive.value.is_none() {
+                    result.implicit_reversed_resets.insert(directive.name);
+                }
+            }
+        }
+    }
+    if let Some(value) = super::qicut_page_css_value(declarations, "counter-increment")
+        && let Ok(directives) = qicut_static_page_counter_directives(value, "counter-increment")
+    {
+        for directive in directives {
+            let count = result.increments.entry(directive.name).or_default();
+            *count = count.saturating_add(1);
+        }
+    }
+    result
+}
+
+fn qicut_static_page_pseudo_counter_declarations(
+    context: &QiCutStaticPageCounterContext<'_>,
+    node_index: usize,
+    pseudo_element: QiCutCssPseudoElement,
+    node_is_rendered: bool,
+) -> QiCutStaticPageCounterDeclarations {
+    if !node_is_rendered {
+        return QiCutStaticPageCounterDeclarations::default();
+    }
+    let declarations = super::qicut_css_page_pseudo_declarations(
+        node_index,
+        pseudo_element,
+        context.node_styles,
+        context.rules,
+    );
+    if declarations.is_empty()
+        || super::qicut_page_css_value(&declarations, "display")
+            .is_some_and(|value| value.eq_ignore_ascii_case("none"))
+        || super::qicut_page_css_value(&declarations, "content").is_none_or(|value| {
+            value.eq_ignore_ascii_case("none") || value.eq_ignore_ascii_case("normal")
+        })
+    {
+        return QiCutStaticPageCounterDeclarations::default();
+    }
+    qicut_static_page_counter_declarations(&declarations)
+}
+
 fn qicut_static_page_pseudo_counter_snapshot(
     context: &QiCutStaticPageCounterContext<'_>,
     node_index: usize,
     pseudo_element: QiCutCssPseudoElement,
-    scopes: &mut Vec<BTreeMap<String, i64>>,
+    scopes: &mut Vec<QiCutStaticPageCounterScope>,
+    counter_initials: &QiCutStaticPageCounterInitials,
     quote_depth: i32,
     diagnostics: &mut Vec<QiCutDiagnostic>,
 ) -> (QiCutStaticPageCounterValues, i32) {
@@ -261,12 +675,14 @@ fn qicut_static_page_pseudo_counter_snapshot(
 
     scopes.push(BTreeMap::new());
     if let Some(value) = super::qicut_page_css_value(&declarations, "counter-reset") {
-        match qicut_static_page_counter_directives(value, "counter-reset", 0) {
+        match qicut_static_page_counter_directives(value, "counter-reset") {
             Ok(directives) => {
-                for (name, initial_value) in directives {
+                for directive in directives {
                     let active_counter_count = scopes.iter().map(BTreeMap::len).sum::<usize>();
                     if active_counter_count >= QICUT_STATIC_PAGE_COUNTER_NAME_LIMIT
-                        && scopes.last().is_none_or(|scope| !scope.contains_key(&name))
+                        && scopes
+                            .last()
+                            .is_none_or(|scope| !scope.contains_key(&directive.name))
                     {
                         qicut_static_page_counter_warning(
                             diagnostics,
@@ -276,8 +692,22 @@ fn qicut_static_page_pseudo_counter_snapshot(
                         );
                         break;
                     }
+                    let initial_values = match pseudo_element {
+                        QiCutCssPseudoElement::Before => &counter_initials.before[node_index],
+                        QiCutCssPseudoElement::After => &counter_initials.after[node_index],
+                    };
+                    let default_initial = if directive.reversed {
+                        initial_values.get(&directive.name).copied().unwrap_or(0)
+                    } else {
+                        0
+                    };
                     if let Some(scope) = scopes.last_mut() {
-                        scope.insert(name, initial_value);
+                        scope.insert(
+                            directive.name,
+                            QiCutStaticPageCounter {
+                                value: directive.value.unwrap_or(default_initial),
+                            },
+                        );
                     }
                 }
             }
@@ -287,10 +717,16 @@ fn qicut_static_page_pseudo_counter_snapshot(
         }
     }
     if let Some(value) = super::qicut_page_css_value(&declarations, "counter-set") {
-        match qicut_static_page_counter_directives(value, "counter-set", 0) {
+        match qicut_static_page_counter_directives(value, "counter-set") {
             Ok(directives) => {
-                for (name, set_value) in directives {
-                    qicut_static_page_counter_set(scopes, name, set_value, diagnostics, node);
+                for directive in directives {
+                    qicut_static_page_counter_set(
+                        scopes,
+                        directive.name,
+                        directive.value.unwrap_or(0),
+                        diagnostics,
+                        node,
+                    );
                 }
             }
             Err(message) => {
@@ -299,10 +735,16 @@ fn qicut_static_page_pseudo_counter_snapshot(
         }
     }
     if let Some(value) = super::qicut_page_css_value(&declarations, "counter-increment") {
-        match qicut_static_page_counter_directives(value, "counter-increment", 1) {
+        match qicut_static_page_counter_directives(value, "counter-increment") {
             Ok(directives) => {
-                for (name, amount) in directives {
-                    qicut_static_page_counter_increment(scopes, name, amount, diagnostics, node);
+                for directive in directives {
+                    qicut_static_page_counter_increment(
+                        scopes,
+                        directive.name,
+                        directive.value,
+                        diagnostics,
+                        node,
+                    );
                 }
             }
             Err(message) => {
@@ -574,8 +1016,7 @@ fn qicut_static_page_quote_pair_at(pairs: &[(String, String)], depth: i32) -> Op
 fn qicut_static_page_counter_directives(
     value: &str,
     property: &str,
-    default_value: i64,
-) -> Result<Vec<(String, i64)>, String> {
+) -> Result<Vec<QiCutStaticPageCounterDirective>, String> {
     let tokens = super::qicut_css_whitespace_tokens(value);
     if tokens.len() == 1 && tokens[0].eq_ignore_ascii_case("none") {
         return Ok(Vec::new());
@@ -593,27 +1034,50 @@ fn qicut_static_page_counter_directives(
     let mut directives = Vec::new();
     let mut cursor = 0;
     while cursor < tokens.len() {
-        let name = tokens[cursor].trim();
-        if name.to_ascii_lowercase().starts_with("reversed(") {
-            return Err("reversed() CSS counters are not supported".to_owned());
-        }
+        let token = tokens[cursor].trim();
+        let (name, reversed) = if property == "counter-reset" {
+            match qicut_static_page_reversed_counter_name(token) {
+                Some(name) if qicut_static_page_counter_name_is_valid(name) => (name, true),
+                Some(_) => {
+                    return Err(
+                        "reversed() requires one simple static CSS counter identifier".to_owned(),
+                    );
+                }
+                None => (token, false),
+            }
+        } else if token.to_ascii_lowercase().starts_with("reversed(") {
+            return Err(format!("reversed() is only valid in {property}"));
+        } else {
+            (token, false)
+        };
         if !qicut_static_page_counter_name_is_valid(name) {
             return Err(format!(
                 "{property} requires simple static CSS counter identifiers"
             ));
         }
         cursor += 1;
-        let value = if cursor < tokens.len() {
+        let explicit_value = if cursor < tokens.len() {
             if let Ok(value) = tokens[cursor].parse::<i64>() {
                 cursor += 1;
-                value
+                Some(value)
             } else {
-                default_value
+                None
             }
         } else {
-            default_value
+            None
         };
-        directives.push((name.to_owned(), value));
+        let value = explicit_value.or_else(|| {
+            if property == "counter-increment" || reversed {
+                None
+            } else {
+                Some(0)
+            }
+        });
+        directives.push(QiCutStaticPageCounterDirective {
+            name: name.to_owned(),
+            value,
+            reversed,
+        });
     }
     if directives.len() > QICUT_STATIC_PAGE_COUNTER_DIRECTIVES_PER_RULE_LIMIT {
         return Err(format!(
@@ -622,6 +1086,18 @@ fn qicut_static_page_counter_directives(
         ));
     }
     Ok(directives)
+}
+
+fn qicut_static_page_reversed_counter_name(token: &str) -> Option<&str> {
+    if token.len() < 10
+        || !token
+            .get(..9)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("reversed("))
+        || !token.ends_with(')')
+    {
+        return None;
+    }
+    token.get(9..token.len() - 1)
 }
 
 fn qicut_static_page_counter_name_is_valid(name: &str) -> bool {
@@ -640,19 +1116,22 @@ fn qicut_static_page_counter_name_is_valid(name: &str) -> bool {
 }
 
 fn qicut_static_page_counter_snapshot(
-    scopes: &[BTreeMap<String, i64>],
+    scopes: &[QiCutStaticPageCounterScope],
 ) -> QiCutStaticPageCounterValues {
     let mut snapshot = BTreeMap::<String, Vec<i64>>::new();
     for scope in scopes {
-        for (name, value) in scope {
-            snapshot.entry(name.clone()).or_default().push(*value);
+        for (name, counter) in scope {
+            snapshot
+                .entry(name.clone())
+                .or_default()
+                .push(counter.value);
         }
     }
     snapshot
 }
 
 fn qicut_static_page_counter_set(
-    scopes: &mut [BTreeMap<String, i64>],
+    scopes: &mut [QiCutStaticPageCounterScope],
     name: String,
     value: i64,
     diagnostics: &mut Vec<QiCutDiagnostic>,
@@ -663,7 +1142,9 @@ fn qicut_static_page_counter_set(
         .rev()
         .find(|scope| scope.contains_key(&name))
     {
-        scope.insert(name, value);
+        if let Some(counter) = scope.get_mut(&name) {
+            counter.value = value;
+        }
         return;
     }
     let active_names = scopes
@@ -680,14 +1161,14 @@ fn qicut_static_page_counter_set(
         return;
     }
     if let Some(scope) = scopes.last_mut() {
-        scope.insert(name, value);
+        scope.insert(name, QiCutStaticPageCounter { value });
     }
 }
 
 fn qicut_static_page_counter_increment(
-    scopes: &mut [BTreeMap<String, i64>],
+    scopes: &mut [QiCutStaticPageCounterScope],
     name: String,
-    amount: i64,
+    amount: Option<i64>,
     diagnostics: &mut Vec<QiCutDiagnostic>,
     node: &QiCutOpenFilmNode,
 ) {
@@ -696,8 +1177,8 @@ fn qicut_static_page_counter_increment(
         .rev()
         .find(|scope| scope.contains_key(&name))
     {
-        if let Some(value) = scope.get_mut(&name) {
-            *value = value.saturating_add(amount);
+        if let Some(counter) = scope.get_mut(&name) {
+            counter.value = counter.value.saturating_add(amount.unwrap_or(1));
         }
         return;
     }
@@ -715,7 +1196,12 @@ fn qicut_static_page_counter_increment(
         return;
     }
     if let Some(scope) = scopes.last_mut() {
-        scope.insert(name, amount);
+        scope.insert(
+            name,
+            QiCutStaticPageCounter {
+                value: amount.unwrap_or(1),
+            },
+        );
     }
 }
 
