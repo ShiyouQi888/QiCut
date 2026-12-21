@@ -5159,7 +5159,7 @@ fn qicut_run_waveform_worker(hwnd_token: usize) {
                     &job.asset_id,
                     *start_us,
                     *end_us,
-                    20,
+                    40,
                 )),
                 Err(_) => {
                     succeeded = false;

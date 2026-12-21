@@ -11289,7 +11289,7 @@ unsafe fn qicut_draw_audio_waveform(
     if width < 4 || layout.row_height_px < 9 || source_duration_us == 0 {
         return;
     }
-    let columns = super::qicut_timeline_waveform::peak_columns(
+    let columns = super::qicut_timeline_waveform::qicut_rms_columns(
         points,
         layout.source_in_us..layout.source_out_us,
         width,
@@ -11316,11 +11316,11 @@ unsafe fn qicut_draw_audio_waveform(
         let center_y = layout.row_y + layout.row_height_px / 2;
         let top_limit = layout.row_y + 4;
         let bottom_limit = layout.row_y + layout.row_height_px - 4;
-        for (index, bounds) in columns.into_iter().enumerate() {
-            let Some((low, high)) = bounds else {
+        for (index, rms_amplitude) in columns.into_iter().enumerate() {
+            let Some(amplitude) = rms_amplitude else {
                 continue;
             };
-            let amplitude = low.abs().max(high.abs()).clamp(0.0, 1.0);
+            let amplitude = amplitude.clamp(0.0, 1.0);
             if amplitude == 0.0 || layout.peak_reference <= 0.0 || volume <= 0.0 {
                 continue;
             }

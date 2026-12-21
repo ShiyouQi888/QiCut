@@ -108,6 +108,7 @@ pub(super) fn visible_source(source: Range<u64>, duration: u64, visible: Range<u
     )
 }
 
+#[cfg(test)]
 pub(super) fn peak_columns(
     points: &[QiCutWaveformPoint],
     source: Range<u64>,
@@ -133,6 +134,36 @@ pub(super) fn peak_columns(
             let bounds = column.get_or_insert((low, high));
             bounds.0 = bounds.0.min(low);
             bounds.1 = bounds.1.max(high);
+        }
+    }
+    columns
+}
+
+/// Project window RMS energy into display columns for a readable audio envelope.
+/// Source peaks remain the normalization reference; per-window peaks are too dense to draw
+/// directly at timeline zoom levels because even quiet music bins contain short transients.
+pub(super) fn qicut_rms_columns(
+    points: &[QiCutWaveformPoint],
+    source: Range<u64>,
+    width: usize,
+) -> Vec<Option<f32>> {
+    let mut columns = vec![None; width];
+    let span = u128::from(source.end.saturating_sub(source.start));
+    if span == 0 || width == 0 {
+        return columns;
+    }
+    let project = |time: u64| u128::from(time - source.start) * width as u128;
+    for point in points {
+        let start = point.start_us.max(source.start);
+        let end = point.end_us.min(source.end);
+        if start >= end || !point.rms_amplitude.is_finite() {
+            continue;
+        }
+        let left = (project(start) / span) as usize;
+        let right = project(end).div_ceil(span) as usize;
+        let rms = point.rms_amplitude.clamp(0.0, 1.0);
+        for column in &mut columns[left..right] {
+            *column = Some(column.unwrap_or(0.0_f32).max(rms));
         }
     }
     columns
