@@ -6873,8 +6873,20 @@ fn qicut_page_background_paints_with_geometry(
     let mut paints = Vec::new();
     let mut unsupported = None;
     let mut background_color_fill = None;
-    let background_color = qicut_page_css_value(declarations, "background-color")
-        .filter(|value| !value.eq_ignore_ascii_case("transparent"));
+    let background_color_index = declarations
+        .iter()
+        .rposition(|(property, _)| property == "background-color");
+    let background_index = declarations
+        .iter()
+        .rposition(|(property, _)| property == "background");
+    let background_color = if background_index
+        .is_some_and(|background| background_color_index.is_none_or(|color| background > color))
+    {
+        None
+    } else {
+        qicut_page_css_value(declarations, "background-color")
+            .filter(|value| !value.eq_ignore_ascii_case("transparent"))
+    };
     if let Some(color) = background_color {
         if let Some(fill) = qicut_page_color_to_native(color) {
             background_color_fill = Some(fill);
@@ -6885,18 +6897,17 @@ fn qicut_page_background_paints_with_geometry(
             );
         }
     }
+    if let Some(color) = qicut_static_page_background_shorthand_color(declarations) {
+        background_color_fill = Some(color);
+    }
 
-    let background_image = qicut_page_css_value(declarations, "background-image")
-        .filter(|value| !value.eq_ignore_ascii_case("none"));
-    let background = qicut_page_css_value(declarations, "background")
-        .filter(|value| !value.eq_ignore_ascii_case("none"));
-    let (image_list, is_background_shorthand) = if let Some(image) = background_image {
-        (Some(qicut_css_split_top_level(image, ',')), false)
-    } else if let Some(background) = background {
-        (Some(qicut_css_split_top_level(background, ',')), true)
-    } else {
-        (None, false)
-    };
+    let (image_list, is_background_shorthand) =
+        qicut_static_page_background_image_value(declarations)
+            .filter(|(_, value)| !value.eq_ignore_ascii_case("none"))
+            .map(|(is_shorthand, value)| {
+                (Some(qicut_css_split_top_level(value, ',')), is_shorthand)
+            })
+            .unwrap_or((None, false));
     if let Some(image_list) = image_list {
         if image_list.len() > QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS {
             unsupported = Some(format!(
@@ -6913,6 +6924,25 @@ fn qicut_page_background_paints_with_geometry(
             .rev()
         {
             let image = image.trim();
+            if is_background_shorthand {
+                match qicut_static_page_background_shorthand_image(image) {
+                    Ok(Some(shorthand_image)) => {
+                        if shorthand_image.color.is_some() && index + 1 != image_list.len() {
+                            unsupported = Some(
+                                "CSS background color is supported only on the final shorthand layer"
+                                    .to_owned(),
+                            );
+                        }
+                        continue;
+                    }
+                    Err(message) => {
+                        unsupported =
+                            Some(format!("background image layer {}: {message}", index + 1));
+                        continue;
+                    }
+                    Ok(None) => {}
+                }
+            }
             let layer_declarations = qicut_page_background_layer_declarations(declarations, index);
             let layer_geometry =
                 resolved_dimensions.map_or(geometry, |(box_dimensions, viewport)| {
@@ -6972,7 +7002,7 @@ fn qicut_page_background_layer_declarations(
     declarations: &[(String, String)],
     layer_index: usize,
 ) -> Vec<(String, String)> {
-    declarations
+    let mut layer_declarations = declarations
         .iter()
         .map(|(property, value)| {
             if matches!(
@@ -6986,7 +7016,35 @@ fn qicut_page_background_layer_declarations(
             }
             (property.clone(), value.clone())
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let Some((background_index, background)) = declarations
+        .iter()
+        .enumerate()
+        .rfind(|(_, (property, _))| property == "background")
+    else {
+        return layer_declarations;
+    };
+    let shorthand_layers = qicut_static_page_background_shorthand_layers(&background.1);
+    let Some(shorthand_layer) = shorthand_layers.get(layer_index) else {
+        return layer_declarations;
+    };
+    let Some(shorthand_layer) = shorthand_layer.as_ref() else {
+        return layer_declarations;
+    };
+    for (property, value) in [
+        ("background-position", shorthand_layer.position.as_str()),
+        ("background-size", shorthand_layer.size.as_str()),
+        ("background-repeat", shorthand_layer.repeat.as_str()),
+    ] {
+        let has_later_longhand = declarations
+            .iter()
+            .enumerate()
+            .any(|(index, (name, _))| index > background_index && name == property);
+        if !has_later_longhand {
+            layer_declarations.push((property.to_owned(), value.to_owned()));
+        }
+    }
+    layer_declarations
 }
 
 fn qicut_page_has_background(declarations: &[(String, String)], has_text: bool) -> bool {
@@ -17607,10 +17665,188 @@ fn qicut_parse_static_css_url(value: &str) -> Result<Option<String>, String> {
     Ok(Some(source))
 }
 
+#[derive(Clone, Debug)]
+struct QiCutStaticPageBackgroundShorthandImage {
+    source: String,
+    position: String,
+    size: String,
+    repeat: String,
+    color: Option<String>,
+}
+
+fn qicut_static_page_background_shorthand_layers(
+    value: &str,
+) -> Vec<Option<QiCutStaticPageBackgroundShorthandImage>> {
+    qicut_css_split_top_level(value, ',')
+        .into_iter()
+        .map(|layer| {
+            qicut_static_page_background_shorthand_image(layer)
+                .ok()
+                .flatten()
+        })
+        .collect()
+}
+
+fn qicut_static_page_background_shorthand_image(
+    value: &str,
+) -> Result<Option<QiCutStaticPageBackgroundShorthandImage>, String> {
+    let slash_parts = qicut_css_split_top_level(value, '/');
+    let head = slash_parts.first().copied().unwrap_or_default();
+    let head_tokens = qicut_page_css_space_tokens(head);
+    let tail_tokens = slash_parts
+        .get(1)
+        .map(|tail| qicut_page_css_space_tokens(tail))
+        .unwrap_or_default();
+    let mut source = None;
+    let mut position_tokens = Vec::new();
+    let mut size_tokens = Vec::new();
+    let mut repeat_tokens = Vec::new();
+    let mut color = None;
+
+    for (is_size, tokens) in [
+        (false, head_tokens.as_slice()),
+        (true, tail_tokens.as_slice()),
+    ] {
+        for token in tokens {
+            if let Some(image_source) = qicut_parse_static_css_url(token)? {
+                if source.replace(image_source).is_some() {
+                    return Err(
+                        "a background shorthand layer can contain only one local url() image"
+                            .to_owned(),
+                    );
+                }
+                continue;
+            }
+            if token.eq_ignore_ascii_case("no-repeat") {
+                repeat_tokens.push(*token);
+                continue;
+            }
+            if qicut_page_color_to_native(token).is_some() {
+                if color.replace(token.to_string()).is_some() {
+                    return Err(
+                        "a background shorthand layer can contain only one background color"
+                            .to_owned(),
+                    );
+                }
+                continue;
+            }
+            if is_size {
+                size_tokens.push(*token);
+            } else {
+                position_tokens.push(*token);
+            }
+        }
+    }
+
+    let Some(source) = source else {
+        return Ok(None);
+    };
+    if slash_parts.len() != 2 {
+        return Err("local CSS background shorthand images require an explicit / size".to_owned());
+    }
+    if repeat_tokens.is_empty() || repeat_tokens.len() > 2 {
+        return Err("local CSS background shorthand images require no-repeat".to_owned());
+    }
+    if position_tokens.len() > 2 {
+        return Err("background shorthand image positions support one or two percentage or edge-keyword values".to_owned());
+    }
+    let position = if position_tokens.is_empty() {
+        "0% 0%".to_owned()
+    } else {
+        position_tokens.join(" ")
+    };
+    if qicut_page_parse_background_position(&position).is_none() {
+        return Err("background shorthand image positions support percentages, zero, and standard edge keywords".to_owned());
+    }
+    let size = size_tokens.join(" ");
+    let supported_size = match qicut_page_css_space_tokens(&size).as_slice() {
+        [keyword] => {
+            keyword.eq_ignore_ascii_case("cover") || keyword.eq_ignore_ascii_case("contain")
+        }
+        [width, height] => *width == "100%" && *height == "100%",
+        _ => false,
+    };
+    if !supported_size {
+        return Err(
+            "local CSS background shorthand size supports cover, contain, or 100% 100%".to_owned(),
+        );
+    }
+    let repeat = if repeat_tokens.len() == 1 {
+        "no-repeat".to_owned()
+    } else {
+        "no-repeat no-repeat".to_owned()
+    };
+    Ok(Some(QiCutStaticPageBackgroundShorthandImage {
+        source,
+        position,
+        size,
+        repeat,
+        color,
+    }))
+}
+
+fn qicut_static_page_background_image_value(
+    declarations: &[(String, String)],
+) -> Option<(bool, &str)> {
+    let background_index = declarations
+        .iter()
+        .rposition(|(property, _)| property == "background");
+    let background_image_index = declarations
+        .iter()
+        .rposition(|(property, _)| property == "background-image");
+    if background_index
+        .is_some_and(|background| background_image_index.is_none_or(|image| background > image))
+    {
+        return qicut_page_css_value(declarations, "background").map(|value| (true, value));
+    }
+    if let Some(background_image) = qicut_page_css_value(declarations, "background-image") {
+        return Some((false, background_image));
+    }
+    qicut_page_css_value(declarations, "background").map(|value| (true, value))
+}
+
+fn qicut_static_page_background_shorthand_color(
+    declarations: &[(String, String)],
+) -> Option<String> {
+    let background_index = declarations
+        .iter()
+        .rposition(|(property, _)| property == "background")?;
+    let background_color_index = declarations
+        .iter()
+        .rposition(|(property, _)| property == "background-color");
+    if background_color_index.is_some_and(|color| color > background_index) {
+        return None;
+    }
+    let background = qicut_page_css_value(declarations, "background")?;
+    let final_layer = qicut_css_split_top_level(background, ',').last()?.trim();
+    let color = qicut_static_page_background_shorthand_image(final_layer)
+        .ok()
+        .flatten()
+        .and_then(|image| image.color)
+        .or_else(|| qicut_page_color_to_native(final_layer).map(|_| final_layer.to_owned()))?;
+    let fill = qicut_page_color_to_native(&color)?;
+    (!qicut_page_color_is_transparent(&fill)).then_some(fill)
+}
+
 fn qicut_static_page_background_image_sources(
     declarations: &[(String, String)],
 ) -> Option<Vec<(usize, String)>> {
-    let image = qicut_page_css_value(declarations, "background-image")?.trim();
+    let (is_shorthand, image) = qicut_static_page_background_image_value(declarations)?;
+    let image = image.trim();
+    if is_shorthand {
+        let sources = qicut_css_split_top_level(image, ',')
+            .into_iter()
+            .enumerate()
+            .take(QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS)
+            .filter_map(|(css_layer_index, layer)| {
+                qicut_static_page_background_shorthand_image(layer)
+                    .ok()
+                    .flatten()
+                    .map(|image| (css_layer_index, image.source))
+            })
+            .collect::<Vec<_>>();
+        return (!sources.is_empty()).then_some(sources);
+    }
     if image.is_empty() || image.eq_ignore_ascii_case("none") {
         return None;
     }
@@ -17796,6 +18032,7 @@ fn qicut_static_page_inline_background_image_declared(element: &QiCutOpenFilmEle
     element.attrs.get("style").is_some_and(|style| {
         let declarations = qicut_parse_css_declarations(style);
         qicut_page_css_value(&declarations, "background-image").is_some()
+            || qicut_static_page_background_image_sources(&declarations).is_some()
     })
 }
 
@@ -17803,9 +18040,10 @@ fn qicut_static_page_background_image_visual(
     declarations: &[(String, String)],
     visual: &QiCutLayerVisual,
 ) -> Result<QiCutLayerVisual, String> {
-    if qicut_page_css_value(declarations, "background")
-        .is_some_and(|value| qicut_page_color_to_native(value).is_none())
-    {
+    if qicut_page_css_value(declarations, "background").is_some_and(|value| {
+        qicut_page_color_to_native(value).is_none()
+            && qicut_static_page_background_image_sources(declarations).is_none()
+    }) {
         return Err(
             "URL images combined with non-color background shorthand values are not imported"
                 .to_owned(),
