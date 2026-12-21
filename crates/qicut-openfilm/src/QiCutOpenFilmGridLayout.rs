@@ -731,7 +731,48 @@ fn qicut_page_grid_line_names_from_tokens(
                 if repeat_count.eq_ignore_ascii_case("auto-fill")
                     || repeat_count.eq_ignore_ascii_case("auto-fit")
                 {
-                    auto_repeat_track_count?
+                    let repeated_track_count = auto_repeat_track_count?;
+                    let pattern_tokens = qicut_page_grid_track_tokens(pattern)?;
+                    let pattern_track_count = qicut_page_grid_track_list_with_auto_repeat(
+                        Some(pattern),
+                        available,
+                        0.0,
+                        viewport,
+                        font_size,
+                        false,
+                    )?
+                    .len();
+                    if pattern_track_count == 0
+                        || repeated_track_count == 0
+                        || !repeated_track_count.is_multiple_of(pattern_track_count)
+                    {
+                        return None;
+                    }
+                    let repeat_count = repeated_track_count / pattern_track_count;
+                    let (pattern_line_names, expanded_pattern_track_count) =
+                        qicut_page_grid_line_names_from_tokens(
+                            &pattern_tokens,
+                            available,
+                            0.0,
+                            viewport,
+                            font_size,
+                            None,
+                            depth + 1,
+                        )?;
+                    if expanded_pattern_track_count != pattern_track_count {
+                        return None;
+                    }
+                    for repetition in 0..repeat_count {
+                        let line_offset = track_count
+                            .checked_add(pattern_track_count.checked_mul(repetition)?)?;
+                        line_names.extend(pattern_line_names.iter().map(|line_name| {
+                            QiCutOpenFilmGridNamedLine {
+                                name: line_name.name.clone(),
+                                line: line_offset + line_name.line,
+                            }
+                        }));
+                    }
+                    repeated_track_count
                 } else {
                     let repeat_count = repeat_count.parse::<usize>().ok()?;
                     if repeat_count == 0 || repeat_count > 12 {
