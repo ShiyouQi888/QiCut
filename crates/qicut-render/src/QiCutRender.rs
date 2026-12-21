@@ -122,6 +122,7 @@ use qicut_custom_mask_css::{
     qicut_custom_mask_css_animation_filter, qicut_custom_mask_css_filter,
     qicut_custom_mask_css_image_asset_ids, qicut_custom_mask_css_render_layers,
     qicut_render_custom_mask_css_image, qicut_render_custom_mask_css_image_layer_file,
+    qicut_render_custom_mask_css_inline_svg_layer_file,
 };
 use qicut_hue_curves::qicut_hue_curves_cube;
 use qicut_loudness::{QiCutAudioPlaybackBus, qicut_process_f32le_file};
@@ -11786,10 +11787,13 @@ fn qicut_custom_mask_visual_filter(
         "custom CSS mask image workspace is unavailable during native rendering".to_owned()
     })?;
     let cache_key = format!("{object_id}:{mask:?}:{asset_ids:?}:{width}x{height}:{padding}");
-    if render_layers
-        .iter()
-        .any(|layer| matches!(layer, QiCutCustomMaskCssRenderLayer::Gradient { .. }))
-    {
+    if render_layers.iter().any(|layer| {
+        matches!(
+            layer,
+            QiCutCustomMaskCssRenderLayer::Gradient { .. }
+                | QiCutCustomMaskCssRenderLayer::InlineSvg { .. }
+        )
+    }) {
         let mut layers = Vec::with_capacity(render_layers.len());
         for (layer_index, layer) in render_layers.into_iter().enumerate() {
             match layer {
@@ -11826,6 +11830,34 @@ fn qicut_custom_mask_visual_filter(
                     }
                     layers.push(QiCutRenderCustomMaskLayer {
                         coverage: QiCutRenderCustomMaskLayerCoverage::Image(path),
+                        composite,
+                    });
+                }
+                QiCutCustomMaskCssRenderLayer::InlineSvg { svg, composite } => {
+                    let layer_key = format!("{cache_key}:{layer_index}:inline-svg");
+                    let source_path = temp_dir.join(format!(
+                        "QiCut-mask-inline-svg-{:016x}.png",
+                        qicut_cache_digest(layer_key.as_bytes())
+                    ));
+                    let output_path = temp_dir.join(format!(
+                        "QiCut-mask-inline-svg-layer-{:016x}.png",
+                        qicut_cache_digest(layer_key.as_bytes())
+                    ));
+                    if !output_path.is_file() {
+                        let (source_width, source_height) =
+                            qicut_svg::qicut_render_static_svg_png(&svg, &source_path)?;
+                        qicut_render_custom_mask_css_inline_svg_layer_file(
+                            mask,
+                            layer_index,
+                            &source_path,
+                            (source_width, source_height),
+                            (width, height),
+                            padding,
+                            &output_path,
+                        )?;
+                    }
+                    layers.push(QiCutRenderCustomMaskLayer {
+                        coverage: QiCutRenderCustomMaskLayerCoverage::Image(output_path),
                         composite,
                     });
                 }

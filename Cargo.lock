@@ -1605,6 +1605,7 @@ dependencies = [
 name = "qicut-project"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "qicut-color",
  "roxmltree 0.21.1",
  "schemars",

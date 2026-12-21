@@ -1,7 +1,7 @@
 use image::{ImageFormat, ImageReader, imageops::FilterType};
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutCustomMaskCss, QiCutValue,
-    qicut_css_color_srgb_rgba,
+    qicut_css_color_srgb_rgba, qicut_decode_css_svg_data_url,
 };
 use std::path::{Path, PathBuf};
 
@@ -173,16 +173,23 @@ pub(super) fn qicut_custom_mask_css_image_asset_ids(
     mask: &QiCutCustomMaskCss,
 ) -> Result<Option<Vec<&str>>, String> {
     let layers = qicut_split_css_layers(&mask.image);
-    let image_layer_count = layers
-        .iter()
-        .filter(|layer| qicut_css_mask_is_url_image(layer))
-        .count();
-    if image_layer_count == 0 {
+    let mut has_image_layer = false;
+    let mut registered_image_layer_count = 0;
+    for layer in &layers {
+        if !qicut_css_mask_is_url_image(layer) {
+            continue;
+        }
+        has_image_layer = true;
+        if qicut_css_mask_inline_svg(layer)?.is_none() {
+            registered_image_layer_count += 1;
+        }
+    }
+    if !has_image_layer {
         return Ok(None);
     }
-    if mask.image_asset_ids.len() != image_layer_count {
+    if mask.image_asset_ids.len() != registered_image_layer_count {
         return Err(format!(
-            "a URL-backed custom CSS mask needs {image_layer_count} registered QiCut image assets"
+            "a URL-backed custom CSS mask needs {registered_image_layer_count} registered QiCut image assets"
         ));
     }
     Ok(Some(
@@ -194,6 +201,10 @@ pub(super) fn qicut_custom_mask_css_image_asset_ids(
 pub(super) enum QiCutCustomMaskCssRenderLayer {
     UrlImage {
         asset_id: String,
+        composite: QiCutMaskComposite,
+    },
+    InlineSvg {
+        svg: String,
         composite: QiCutMaskComposite,
     },
     Gradient {
@@ -230,6 +241,9 @@ pub(super) fn qicut_custom_mask_css_render_layers(
         .zip(operations)
         .map(|(((image, layout), mode), composite)| {
             if qicut_css_mask_is_url_image(image) {
+                if let Some(svg) = qicut_css_mask_inline_svg(image)? {
+                    return Ok(QiCutCustomMaskCssRenderLayer::InlineSvg { svg, composite });
+                }
                 let asset_id = asset_ids
                     .get(asset_index)
                     .ok_or_else(|| {
@@ -412,11 +426,12 @@ pub(super) fn qicut_render_custom_mask_css_image_layer_file(
     }
     let asset_ids = qicut_custom_mask_css_image_asset_ids(mask)?
         .ok_or_else(|| "custom CSS mask has no registered URL image layers".to_owned())?;
-    let asset_index = layers[..=layer_index]
-        .iter()
-        .filter(|layer| qicut_css_mask_is_url_image(layer))
-        .count()
-        .saturating_sub(1);
+    let mut asset_index = 0_usize;
+    for layer in &layers[..layer_index] {
+        if qicut_css_mask_is_url_image(layer) && qicut_css_mask_inline_svg(layer)?.is_none() {
+            asset_index += 1;
+        }
+    }
     let asset_id = asset_ids
         .get(asset_index)
         .ok_or_else(|| "custom CSS mask URL layer has no registered image asset".to_owned())?;
@@ -480,6 +495,87 @@ pub(super) fn qicut_render_custom_mask_css_image_layer_file(
     coverage
         .save_with_format(output_path, ImageFormat::Png)
         .map_err(|error| format!("custom CSS mask layer could not be cached: {error}"))
+}
+
+pub(super) fn qicut_render_custom_mask_css_inline_svg_layer_file(
+    mask: &QiCutCustomMaskCss,
+    layer_index: usize,
+    source_path: &Path,
+    source_dimensions: (u32, u32),
+    output_dimensions: (u32, u32),
+    padding: u32,
+    output_path: &Path,
+) -> Result<(), String> {
+    let (source_width, source_height) = source_dimensions;
+    let (width, height) = output_dimensions;
+    let layers = qicut_split_css_layers(&mask.image);
+    let layer_count = layers.len();
+    let image = layers
+        .get(layer_index)
+        .ok_or_else(|| "custom CSS mask inline SVG layer index is invalid".to_owned())?;
+    if qicut_css_mask_inline_svg(image)?.is_none() {
+        return Err("custom CSS mask layer is not an inline SVG data URL".to_owned());
+    }
+    let sizes = qicut_css_mask_property_layers(
+        mask.size.as_deref(),
+        "auto auto",
+        layer_count,
+        "mask-size",
+    )?;
+    let positions = qicut_css_mask_property_layers(
+        mask.position.as_deref(),
+        "0% 0%",
+        layer_count,
+        "mask-position",
+    )?;
+    let repeats = qicut_css_mask_property_layers(
+        mask.repeat.as_deref(),
+        "repeat",
+        layer_count,
+        "mask-repeat",
+    )?;
+    let origins = qicut_css_mask_property_layers(
+        mask.origin.as_deref(),
+        "border-box",
+        layer_count,
+        "mask-origin",
+    )?;
+    let clips = qicut_css_mask_property_layers(
+        mask.clip.as_deref(),
+        "border-box",
+        layer_count,
+        "mask-clip",
+    )?;
+    let modes = qicut_css_mask_modes(mask.mode.as_deref(), layer_count)?;
+    let layer_mask = QiCutCustomMaskCss {
+        image: (*image).to_owned(),
+        image_asset_ids: Vec::new(),
+        composite: None,
+        mode: Some(
+            match modes[layer_index] {
+                QiCutCssMaskMode::Alpha => "alpha",
+                QiCutCssMaskMode::Luminance => "luminance",
+            }
+            .to_owned(),
+        ),
+        size: Some(sizes[layer_index].to_owned()),
+        position: Some(positions[layer_index].to_owned()),
+        repeat: Some(repeats[layer_index].to_owned()),
+        origin: Some(origins[layer_index].to_owned()),
+        clip: Some(clips[layer_index].to_owned()),
+    };
+    let coverage = qicut_render_custom_mask_css_image_layer(
+        &layer_mask,
+        source_path,
+        source_width,
+        source_height,
+        width,
+        height,
+        padding,
+    )?;
+    coverage
+        .save_with_format(output_path, ImageFormat::Png)
+        .map_err(|error| format!("custom inline SVG mask layer could not be cached: {error}"))
 }
 
 fn qicut_render_custom_mask_css_image_layer(
@@ -681,6 +777,37 @@ fn qicut_css_mask_is_url_image(value: &str) -> bool {
         .get(..4)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("url("))
         && value.ends_with(')')
+}
+
+fn qicut_css_mask_inline_svg(value: &str) -> Result<Option<String>, String> {
+    let value = value.trim();
+    if !qicut_css_mask_is_url_image(value) {
+        return Ok(None);
+    }
+    let arguments = value
+        .get(4..value.len() - 1)
+        .ok_or_else(|| "custom CSS mask url() layer is malformed".to_owned())?
+        .trim();
+    let source = if let Some(quote) = arguments
+        .as_bytes()
+        .first()
+        .copied()
+        .filter(|quote| matches!(quote, b'\'' | b'"'))
+    {
+        if arguments.as_bytes().last().copied() != Some(quote) || arguments.len() < 2 {
+            return Err("custom CSS mask url() layer has an unclosed quote".to_owned());
+        }
+        &arguments[1..arguments.len() - 1]
+    } else {
+        arguments
+    };
+    if !source
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+    {
+        return Ok(None);
+    }
+    qicut_decode_css_svg_data_url(source)
 }
 
 pub(super) fn qicut_custom_mask_css_animation_filter(

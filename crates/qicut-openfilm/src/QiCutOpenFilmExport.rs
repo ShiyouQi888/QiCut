@@ -1558,11 +1558,23 @@ pub(super) fn qicut_openfilm_custom_mask_image_url(
     let mut asset_ids = mask.image_asset_ids.iter();
     let mut layers = Vec::new();
     for layer in super::qicut_css_split_top_level(&mask.image, ',') {
-        if super::qicut_parse_static_css_url(layer.trim())
-            .ok()
-            .flatten()
-            .is_some()
-        {
+        let source = match super::qicut_parse_static_css_url(layer.trim()) {
+            Ok(source) => source,
+            Err(_) => return None,
+        };
+        if source.as_deref().is_some_and(|source| {
+            source
+                .get(..5)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+        }) {
+            let source = source.as_deref()?;
+            super::qicut_decode_css_svg_data_url(source)
+                .ok()
+                .flatten()?;
+            layers.push(layer.trim().to_owned());
+            continue;
+        }
+        if source.is_some() {
             let asset_id = asset_ids.next()?;
             let path = asset_paths.get(asset_id)?;
             let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");

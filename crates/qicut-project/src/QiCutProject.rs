@@ -136,6 +136,9 @@ pub use qicut_svg::{
     qicut_vector_svg_stroke_trim_percent, qicut_vector_svg_supports_stroke_trim,
     qicut_vector_svg_with_stroke_trim,
 };
+#[path = "QiCutSvgDataUrl.rs"]
+mod qicut_svg_data_url;
+pub use qicut_svg_data_url::qicut_decode_css_svg_data_url;
 #[path = "QiCutAnimationPresets.rs"]
 mod qicut_animation_presets;
 pub use qicut_animation_presets::{

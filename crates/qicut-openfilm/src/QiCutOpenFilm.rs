@@ -189,8 +189,8 @@ use qicut_project::{
     QiCutTextGradientStop, QiCutTextOrder, QiCutTextPreset, QiCutTextSplit, QiCutTextTransform,
     QiCutTextWhiteSpace, QiCutTrack, QiCutTrackKind, QiCutTransform3d, QiCutTransformProjection,
     QiCutValue, qicut_animated_property_value_is_valid, qicut_css_color_rgba,
-    qicut_interpolate_css_color, qicut_interpolate_css_color_in_srgb_linear,
-    qicut_parse_webvtt_document,
+    qicut_decode_css_svg_data_url, qicut_interpolate_css_color,
+    qicut_interpolate_css_color_in_srgb_linear, qicut_parse_webvtt_document,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -18235,10 +18235,16 @@ fn qicut_openfilm_mask_url_sources(image: &str) -> Result<Option<Vec<String>>, S
     if !image.to_ascii_lowercase().contains("url(") {
         return Ok(None);
     }
+    let mut has_url_layer = false;
     let mut image_sources = Vec::new();
     for layer in layers {
         match qicut_parse_static_css_url(layer.trim())? {
-            Some(source) => image_sources.push(source),
+            Some(source) => {
+                has_url_layer = true;
+                if qicut_decode_css_svg_data_url(&source)?.is_none() {
+                    image_sources.push(source);
+                }
+            }
             None if layer.to_ascii_lowercase().contains("url(") => {
                 return Err(
                     "CSS mask image URLs must be direct local url() layers, not nested functions"
@@ -18248,7 +18254,7 @@ fn qicut_openfilm_mask_url_sources(image: &str) -> Result<Option<Vec<String>>, S
             None => {}
         }
     }
-    if image_sources.is_empty() {
+    if !has_url_layer {
         return Err("CSS mask image URL layers are not supported".to_owned());
     }
     Ok(Some(image_sources))
