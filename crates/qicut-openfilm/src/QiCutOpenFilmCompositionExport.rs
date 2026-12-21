@@ -293,6 +293,41 @@ fn qicut_openfilm_composition_crop_is_empty(crop: qicut_project::QiCutCrop) -> b
     .all(|percent| percent.abs() <= f64::EPSILON)
 }
 
+fn qicut_openfilm_composition_corner_radii_are_supported(
+    radii: qicut_project::QiCutCornerRadii,
+) -> bool {
+    let corners = [
+        radii.top_left,
+        radii.top_right,
+        radii.bottom_right,
+        radii.bottom_left,
+    ];
+    corners
+        .iter()
+        .flat_map(|radius| [radius.x_percent, radius.y_percent])
+        .all(|percent| percent.is_finite() && (0.0..=100.0).contains(&percent))
+        && radii.top_left.x_percent + radii.top_right.x_percent <= 100.0 + 1e-9
+        && radii.bottom_left.x_percent + radii.bottom_right.x_percent <= 100.0 + 1e-9
+        && radii.top_left.y_percent + radii.bottom_left.y_percent <= 100.0 + 1e-9
+        && radii.top_right.y_percent + radii.bottom_right.y_percent <= 100.0 + 1e-9
+}
+
+fn qicut_openfilm_composition_ellipse_radius_is_redundant(
+    radii: qicut_project::QiCutCornerRadii,
+) -> bool {
+    [
+        radii.top_left,
+        radii.top_right,
+        radii.bottom_right,
+        radii.bottom_left,
+    ]
+    .into_iter()
+    .all(|radius| {
+        (radius.x_percent - 50.0).abs() <= f64::EPSILON
+            && (radius.y_percent - 50.0).abs() <= f64::EPSILON
+    })
+}
+
 fn qicut_openfilm_composition_mask_asset_ids(
     project: &QiCutProject,
     mask: &qicut_project::QiCutCustomMaskCss,
@@ -379,7 +414,16 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                 && (visual.mask.is_some()
                     || visual.mask_fade.is_some()
                     || visual.mask_stroke.is_some()))
-            || visual.border_radius_percent.is_some()
+            || visual.border_radius_percent.is_some_and(|radii| {
+                !qicut_openfilm_composition_corner_radii_are_supported(radii)
+                    || (matches!(
+                        &layer.content,
+                        QiCutLayerContent::Shape {
+                            shape: QiCutShape::Ellipse,
+                            ..
+                        }
+                    ) && !qicut_openfilm_composition_ellipse_radius_is_redundant(radii))
+            })
             || !qicut_openfilm_page_effects_supported(&visual.effects)
         {
             return None;
@@ -798,6 +842,32 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 qicut_openfilm_page_number(visual.crop.bottom_percent),
                 qicut_openfilm_page_number(visual.crop.left_percent),
             ));
+        }
+        if let Some(radii) = visual.border_radius_percent {
+            let x = [
+                radii.top_left.x_percent,
+                radii.top_right.x_percent,
+                radii.bottom_right.x_percent,
+                radii.bottom_left.x_percent,
+            ];
+            let y = [
+                radii.top_left.y_percent,
+                radii.top_right.y_percent,
+                radii.bottom_right.y_percent,
+                radii.bottom_left.y_percent,
+            ];
+            styles.push(format!(
+                "border-radius:{}% {}% {}% {}% / {}% {}% {}% {}%",
+                qicut_openfilm_page_number(x[0]),
+                qicut_openfilm_page_number(x[1]),
+                qicut_openfilm_page_number(x[2]),
+                qicut_openfilm_page_number(x[3]),
+                qicut_openfilm_page_number(y[0]),
+                qicut_openfilm_page_number(y[1]),
+                qicut_openfilm_page_number(y[2]),
+                qicut_openfilm_page_number(y[3]),
+            ));
+            styles.push("overflow:hidden".to_owned());
         }
         if visual.blend_mode != Default::default() {
             styles.push(format!("mix-blend-mode:{}", visual.blend_mode.as_css_str()));
