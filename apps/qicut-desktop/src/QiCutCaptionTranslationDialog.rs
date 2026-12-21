@@ -19,8 +19,8 @@ use windows_sys::Win32::{
             CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
             ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, GetClientRect, GetDlgItem,
             GetWindowTextLengthW, GetWindowTextW, IDC_ARROW, LoadCursorW, MoveWindow, PostMessageW,
-            RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow,
-            WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
+            RegisterClassW, SW_HIDE, SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowTextW,
+            ShowWindow, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
             WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_NCDESTROY, WM_SIZE, WNDCLASSW, WS_CHILD,
             WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
             WS_VSCROLL,
@@ -44,6 +44,7 @@ const QICUT_CAPTION_TRANSLATION_SOURCE_LANGUAGE: u16 = 4605;
 const QICUT_CAPTION_TRANSLATION_TRACK_NAME: u16 = 4606;
 const QICUT_CAPTION_TRANSLATION_INSTRUCTIONS: u16 = 4607;
 const QICUT_CAPTION_TRANSLATION_STATUS: u16 = 4608;
+const QICUT_CAPTION_TRANSLATION_PATH: u16 = 4609;
 const QICUT_CAPTION_TRANSLATION_RUN: u16 = 4610;
 const QICUT_CAPTION_TRANSLATION_CLOSE: u16 = 4611;
 const QICUT_CAPTION_TRANSLATION_TARGET_LABEL: u16 = 4621;
@@ -54,6 +55,7 @@ const QICUT_CAPTION_TRANSLATION_SOURCE_LABEL: u16 = 4625;
 const QICUT_CAPTION_TRANSLATION_NAME_LABEL: u16 = 4626;
 const QICUT_CAPTION_TRANSLATION_INSTRUCTIONS_LABEL: u16 = 4627;
 const QICUT_CAPTION_TRANSLATION_INFO: u16 = 4628;
+const QICUT_CAPTION_TRANSLATION_PATH_LABEL: u16 = 4629;
 
 const QICUT_CAPTION_TRANSLATION_LANGUAGES: &[(&str, &str)] = &[
     ("en", "English"),
@@ -285,6 +287,7 @@ unsafe fn qicut_create_controls(window: HWND) {
         (QICUT_CAPTION_TRANSLATION_SERVICE_LABEL, "Service"),
         (QICUT_CAPTION_TRANSLATION_PROVIDER_LABEL, "Provider"),
         (QICUT_CAPTION_TRANSLATION_MODEL_LABEL, "Model"),
+        (QICUT_CAPTION_TRANSLATION_PATH_LABEL, "Endpoint path"),
         (QICUT_CAPTION_TRANSLATION_SOURCE_LABEL, "Source language"),
         (QICUT_CAPTION_TRANSLATION_NAME_LABEL, "New track name"),
         (QICUT_CAPTION_TRANSLATION_INSTRUCTIONS_LABEL, "Instructions"),
@@ -347,6 +350,7 @@ unsafe fn qicut_create_controls(window: HWND) {
         }
     }
     for (id, multiline) in [
+        (QICUT_CAPTION_TRANSLATION_PATH, false),
         (QICUT_CAPTION_TRANSLATION_SOURCE_LANGUAGE, false),
         (QICUT_CAPTION_TRANSLATION_TRACK_NAME, false),
         (QICUT_CAPTION_TRANSLATION_INSTRUCTIONS, true),
@@ -502,9 +506,10 @@ unsafe fn qicut_layout_controls(window: HWND) {
         (QICUT_CAPTION_TRANSLATION_SERVICE_LABEL, 98, 26),
         (QICUT_CAPTION_TRANSLATION_PROVIDER_LABEL, 144, 26),
         (QICUT_CAPTION_TRANSLATION_MODEL_LABEL, 190, 26),
-        (QICUT_CAPTION_TRANSLATION_SOURCE_LABEL, 236, 26),
-        (QICUT_CAPTION_TRANSLATION_NAME_LABEL, 282, 26),
-        (QICUT_CAPTION_TRANSLATION_INSTRUCTIONS_LABEL, 328, 26),
+        (QICUT_CAPTION_TRANSLATION_PATH_LABEL, 236, 26),
+        (QICUT_CAPTION_TRANSLATION_SOURCE_LABEL, 282, 26),
+        (QICUT_CAPTION_TRANSLATION_NAME_LABEL, 328, 26),
+        (QICUT_CAPTION_TRANSLATION_INSTRUCTIONS_LABEL, 374, 26),
     ] {
         unsafe {
             MoveWindow(
@@ -522,8 +527,9 @@ unsafe fn qicut_layout_controls(window: HWND) {
         (QICUT_CAPTION_TRANSLATION_SERVICE, 94),
         (QICUT_CAPTION_TRANSLATION_PROVIDER, 140),
         (QICUT_CAPTION_TRANSLATION_MODEL, 186),
-        (QICUT_CAPTION_TRANSLATION_SOURCE_LANGUAGE, 232),
-        (QICUT_CAPTION_TRANSLATION_TRACK_NAME, 278),
+        (QICUT_CAPTION_TRANSLATION_PATH, 232),
+        (QICUT_CAPTION_TRANSLATION_SOURCE_LANGUAGE, 278),
+        (QICUT_CAPTION_TRANSLATION_TRACK_NAME, 324),
     ] {
         unsafe {
             MoveWindow(
@@ -548,7 +554,7 @@ unsafe fn qicut_layout_controls(window: HWND) {
         MoveWindow(
             GetDlgItem(window, i32::from(QICUT_CAPTION_TRANSLATION_INSTRUCTIONS)),
             control_left,
-            324,
+            370,
             control_width,
             96,
             1,
@@ -556,9 +562,9 @@ unsafe fn qicut_layout_controls(window: HWND) {
         MoveWindow(
             GetDlgItem(window, i32::from(QICUT_CAPTION_TRANSLATION_STATUS)),
             left,
-            438,
+            474,
             width - left * 2,
-            (height - 508).max(30),
+            (height - 544).max(30),
             1,
         );
         MoveWindow(
@@ -605,6 +611,21 @@ fn qicut_sync_model_choices(window: HWND) {
     else {
         return;
     };
+    let path_visibility = if provider.id == "openai_compatible" {
+        SW_SHOW
+    } else {
+        SW_HIDE
+    };
+    unsafe {
+        ShowWindow(
+            GetDlgItem(window, i32::from(QICUT_CAPTION_TRANSLATION_PATH_LABEL)),
+            path_visibility,
+        );
+        ShowWindow(
+            GetDlgItem(window, i32::from(QICUT_CAPTION_TRANSLATION_PATH)),
+            path_visibility,
+        );
+    }
     let model = unsafe { GetDlgItem(window, i32::from(QICUT_CAPTION_TRANSLATION_MODEL)) };
     unsafe { SendMessageW(model, CB_RESETCONTENT, 0, 0) };
     for option in &provider.models {
@@ -625,7 +646,7 @@ fn qicut_sync_model_choices(window: HWND) {
     let status = if !has_service {
         "No service is configured. Add an HTTP service from File → AI and Media Services."
     } else if provider.id == "openai_compatible" {
-        "Enter a model ID supported by the selected service's OpenAI-compatible endpoint."
+        "Enter a compatible model ID. Endpoint path is optional; blank uses /v1/chat/completions."
     } else {
         "The fixed native route only accepts one of the listed models and its matching service."
     };
@@ -703,6 +724,19 @@ fn qicut_start(window: HWND) {
     let source_language = qicut_read_text(window, QICUT_CAPTION_TRANSLATION_SOURCE_LANGUAGE);
     let track_name = qicut_read_text(window, QICUT_CAPTION_TRANSLATION_TRACK_NAME);
     let instructions = qicut_read_text(window, QICUT_CAPTION_TRANSLATION_INSTRUCTIONS);
+    let path = if provider == "openai_compatible" {
+        qicut_read_text(window, QICUT_CAPTION_TRANSLATION_PATH)
+    } else {
+        String::new()
+    };
+    if path.chars().count() > 8192 {
+        qicut_write_status(window, "Endpoint path is limited to 8192 characters");
+        return;
+    }
+    if path.chars().any(char::is_control) {
+        qicut_write_status(window, "Endpoint path cannot contain control characters");
+        return;
+    }
     let (operation_id, output_track_id) = match qicut_operation_ids() {
         Ok(ids) => ids,
         Err(error) => {
@@ -730,6 +764,9 @@ fn qicut_start(window: HWND) {
     }
     if !instructions.trim().is_empty() {
         arguments["instructions"] = json!(instructions.trim());
+    }
+    if !path.trim().is_empty() {
+        arguments["path"] = json!(path.trim());
     }
     if let Ok(mut state) = qicut_caption_translation_context().lock()
         && let Some(state) = state.as_mut()
@@ -905,6 +942,7 @@ fn qicut_set_busy(window: HWND, busy: bool) {
         QICUT_CAPTION_TRANSLATION_SERVICE,
         QICUT_CAPTION_TRANSLATION_PROVIDER,
         QICUT_CAPTION_TRANSLATION_MODEL,
+        QICUT_CAPTION_TRANSLATION_PATH,
         QICUT_CAPTION_TRANSLATION_SOURCE_LANGUAGE,
         QICUT_CAPTION_TRANSLATION_TRACK_NAME,
         QICUT_CAPTION_TRANSLATION_INSTRUCTIONS,
