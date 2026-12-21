@@ -7105,13 +7105,27 @@ fn qicut_page_has_animated_background_color(
             .map(str::to_owned)
             .collect::<Vec<_>>()
     };
+    let baseline_color = qicut_page_background_paints(declarations, false)
+        .0
+        .into_iter()
+        .find_map(|paint| match paint {
+            QiCutOpenFilmPageBackgroundPaint::Solid(fill) => Some(fill),
+            QiCutOpenFilmPageBackgroundPaint::Gradient { .. } => None,
+        })
+        .unwrap_or_else(|| "#00000000".to_owned());
+    let baseline_value = QiCutValue::Color {
+        value: baseline_color,
+    };
     animation_names.iter().any(|name| {
         keyframes.iter().any(|definition| {
             definition.name == *name
-                && definition
-                    .tracks
-                    .iter()
-                    .any(|track| track.property == QiCutAnimatedProperty::ShapeColor)
+                && definition.tracks.iter().any(|track| {
+                    track.property == QiCutAnimatedProperty::ShapeColor
+                        && track
+                            .frames
+                            .iter()
+                            .any(|frame| frame.value != baseline_value)
+                })
         })
     })
 }
@@ -9749,11 +9763,13 @@ fn qicut_parse_css_background_geometry_keyframe_value(
 struct QiCutCssBackgroundShorthandKeyframeGeometry {
     positions: Vec<(usize, QiCutValue)>,
     sizes: Option<Vec<(usize, QiCutValue)>>,
+    color: QiCutValue,
 }
 
 fn qicut_css_background_shorthand_position_keyframe_values(
     base_declarations: &[(String, String)],
     keyframe_declarations: &[(String, String)],
+    allow_background_color: bool,
 ) -> Result<QiCutCssBackgroundShorthandKeyframeGeometry, String> {
     let background_properties = keyframe_declarations
         .iter()
@@ -9782,17 +9798,6 @@ fn qicut_css_background_shorthand_position_keyframe_values(
     let Some((_, keyframe_background)) = background_properties.first() else {
         return Err("background shorthand keyframe value is missing".to_owned());
     };
-    if qicut_static_page_background_shorthand_color(base_declarations).is_some()
-        || qicut_page_css_value(base_declarations, "background-color")
-            .and_then(qicut_page_color_to_native)
-            .is_some_and(|color| !qicut_page_color_is_transparent(&color))
-    {
-        return Err(
-            "background shorthand keyframes with local images do not animate the background color"
-                .to_owned(),
-        );
-    }
-
     let keyframe_layers = qicut_css_split_top_level(keyframe_background, ',');
     if keyframe_layers.is_empty()
         || keyframe_layers.len() > QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS
@@ -9812,6 +9817,7 @@ fn qicut_css_background_shorthand_position_keyframe_values(
     let mut positions = Vec::with_capacity(keyframe_layers.len());
     let mut keyframe_sizes = Vec::with_capacity(keyframe_layers.len());
     let mut size_changed = false;
+    let mut keyframe_color = "#00000000".to_owned();
     for (layer_index, layer) in keyframe_layers.iter().enumerate() {
         let image = qicut_css_background_shorthand_keyframe_image(layer)?.ok_or_else(|| {
             format!(
@@ -9819,16 +9825,15 @@ fn qicut_css_background_shorthand_position_keyframe_values(
                 layer_index + 1
             )
         })?;
-        if image
-            .color
-            .as_deref()
-            .and_then(qicut_page_color_to_native)
-            .is_some_and(|color| !qicut_page_color_is_transparent(&color))
-        {
-            return Err(
-                "background shorthand keyframes with local images do not animate the background color"
-                    .to_owned(),
-            );
+        if let Some(color) = image.color.as_deref() {
+            if layer_index + 1 != keyframe_layers.len() {
+                return Err(
+                    "background shorthand keyframe color must be on the final layer".to_owned(),
+                );
+            }
+            keyframe_color = qicut_page_color_to_native(color).ok_or_else(|| {
+                "background shorthand keyframe color is not a supported CSS color".to_owned()
+            })?;
         }
         if !base_sources
             .iter()
@@ -9903,6 +9908,23 @@ fn qicut_css_background_shorthand_position_keyframe_values(
         keyframe_sizes.push((layer_index, image.size));
     }
 
+    if !allow_background_color {
+        let base_color = qicut_page_background_paints(base_declarations, false)
+            .0
+            .into_iter()
+            .find_map(|paint| match paint {
+                QiCutOpenFilmPageBackgroundPaint::Solid(fill) => Some(fill),
+                QiCutOpenFilmPageBackgroundPaint::Gradient { .. } => None,
+            })
+            .unwrap_or_else(|| "#00000000".to_owned());
+        if base_color != keyframe_color {
+            return Err(
+                "background shorthand keyframes change the background color, which is not enabled for this element"
+                    .to_owned(),
+            );
+        }
+    }
+
     let sizes = if size_changed {
         if keyframe_sizes.iter().any(|(layer_index, _)| {
             let layer_declarations =
@@ -9935,7 +9957,13 @@ fn qicut_css_background_shorthand_position_keyframe_values(
         None
     };
 
-    Ok(QiCutCssBackgroundShorthandKeyframeGeometry { positions, sizes })
+    Ok(QiCutCssBackgroundShorthandKeyframeGeometry {
+        positions,
+        sizes,
+        color: QiCutValue::Color {
+            value: keyframe_color,
+        },
+    })
 }
 
 fn qicut_css_filter_keyframe_property(
@@ -10466,8 +10494,12 @@ fn qicut_parse_css_keyframe_values(
             match qicut_css_background_shorthand_position_keyframe_values(
                 declarations,
                 keyframe_declarations,
+                allow_background_color,
             ) {
                 Ok(layer_values) => {
+                    if allow_background_color {
+                        values.push((QiCutAnimatedProperty::ShapeColor, false, layer_values.color));
+                    }
                     let property = QiCutAnimatedProperty::BackgroundGradientPosition;
                     if let Some((_, value)) = layer_values.positions.first() {
                         values.push((property, false, value.clone()));
@@ -10492,12 +10524,15 @@ fn qicut_parse_css_keyframe_values(
                 Err(message) => {
                     invalid.push(QiCutAnimatedProperty::BackgroundGradientPosition);
                     invalid.push(QiCutAnimatedProperty::BackgroundGradientSize);
+                    if allow_background_color {
+                        invalid.push(QiCutAnimatedProperty::ShapeColor);
+                    }
                     qicut_push_diagnostic(
                         diagnostics,
                         "unsupported_css_background_shorthand_keyframe",
                         1,
                         format!(
-                            "@keyframes {animation_name} background shorthand geometry was not imported: {message}."
+                            "@keyframes {animation_name} background shorthand values were not imported: {message}."
                         ),
                     );
                 }
@@ -13563,6 +13598,11 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 );
                 continue;
             };
+            if css_track.property == QiCutAnimatedProperty::ShapeColor
+                && converted.iter().all(|keyframe| keyframe.value == baseline)
+            {
+                continue;
+            }
             let Some(total) = expanded_keyframe_total.checked_add(converted.len()) else {
                 qicut_css_animation_warning(
                     element,
