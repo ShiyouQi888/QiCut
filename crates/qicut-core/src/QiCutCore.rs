@@ -20,15 +20,16 @@ use qicut_project::{
     QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorGradeLayer, QiCutColorWheel,
     QiCutColorWheelPatch, QiCutColorWheels, QiCutColorWheelsPatch, QiCutComposition, QiCutCrop,
     QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutLayer,
-    QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual, QiCutLut, QiCutLutSourceFormat,
-    QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutMediaFolder, QiCutProject, QiCutProjectFont,
-    QiCutRational, QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation,
-    QiCutTimelineMarker, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
-    QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor,
-    qicut_apply_canvas_edits, qicut_apply_clip_motion_preset, qicut_canvas_id_is_valid,
-    qicut_canvas_node_asset_ids, qicut_clear_clip_motion_preset,
-    qicut_convert_ctf_lut_to_cube_with_quality, qicut_effect_is_valid,
-    qicut_forget_clip_motion_properties, qicut_parse_cube_lut, qicut_snap_clip_start,
+    QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual, QiCutLut,
+    QiCutLutInterpolation, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskStroke,
+    QiCutMediaFolder, QiCutProject, QiCutProjectFont, QiCutRational, QiCutReviewAnnotation,
+    QiCutReviewReply, QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker,
+    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
+    QiCutTrackKind, QiCutTransformAnchor, qicut_apply_canvas_edits, qicut_apply_clip_motion_preset,
+    qicut_canvas_id_is_valid, qicut_canvas_node_asset_ids, qicut_clear_clip_motion_preset,
+    qicut_convert_ctf_lut_to_cube_with_quality, qicut_ctf_direct_lut3d_interpolation,
+    qicut_effect_is_valid, qicut_forget_clip_motion_properties, qicut_parse_cube_lut,
+    qicut_snap_clip_start,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -2279,6 +2280,7 @@ impl QiCutProjectStore {
                             id: lut.lut_id,
                             title: metadata.title,
                             source_format: Some(QiCutLutSourceFormat::Cube),
+                            interpolation: QiCutLutInterpolation::Tetrahedral,
                             relative_path,
                             size: metadata.size,
                         });
@@ -2677,11 +2679,19 @@ impl QiCutProjectStore {
             ));
         }
         let source_text = fs::read_to_string(source)?;
-        let cube_text = match source_format.as_str() {
-            "cube" => source_text,
+        let (cube_text, interpolation) = match source_format.as_str() {
+            "cube" => (source_text, QiCutLutInterpolation::Tetrahedral),
             "ctf" | "clf" => {
-                qicut_convert_ctf_lut_to_cube_with_quality(&source_text, &source_format, quality)
-                    .map_err(QiCutCoreError::InvalidOperation)?
+                let interpolation =
+                    qicut_ctf_direct_lut3d_interpolation(&source_text, &source_format)
+                        .map_err(QiCutCoreError::InvalidOperation)?;
+                let cube = qicut_convert_ctf_lut_to_cube_with_quality(
+                    &source_text,
+                    &source_format,
+                    quality,
+                )
+                .map_err(QiCutCoreError::InvalidOperation)?;
+                (cube, interpolation)
             }
             _ => unreachable!("the source format is checked above"),
         };
@@ -2689,6 +2699,7 @@ impl QiCutProjectStore {
             lut_id,
             &cube_text,
             Some(import_format),
+            interpolation,
             expected_revision,
             operation_id,
         )
@@ -2705,6 +2716,7 @@ impl QiCutProjectStore {
             lut_id,
             cube_text,
             None,
+            QiCutLutInterpolation::Tetrahedral,
             expected_revision,
             operation_id,
         )
@@ -2723,6 +2735,26 @@ impl QiCutProjectStore {
             lut_id,
             cube_text,
             Some(source_format),
+            QiCutLutInterpolation::Tetrahedral,
+            expected_revision,
+            operation_id,
+        )
+    }
+
+    pub fn import_lut_cube_text_with_interpolation(
+        &self,
+        lut_id: &str,
+        cube_text: &str,
+        source_format: QiCutLutSourceFormat,
+        interpolation: QiCutLutInterpolation,
+        expected_revision: u64,
+        operation_id: &str,
+    ) -> Result<(QiCutLut, QiCutMutationResult), QiCutCoreError> {
+        self.import_lut_text_with_source_format(
+            lut_id,
+            cube_text,
+            Some(source_format),
+            interpolation,
             expected_revision,
             operation_id,
         )
@@ -2733,6 +2765,7 @@ impl QiCutProjectStore {
         lut_id: &str,
         cube_text: &str,
         source_format: Option<QiCutLutSourceFormat>,
+        interpolation: QiCutLutInterpolation,
         expected_revision: u64,
         operation_id: &str,
     ) -> Result<(QiCutLut, QiCutMutationResult), QiCutCoreError> {
@@ -2781,6 +2814,7 @@ impl QiCutProjectStore {
             id: lut_id.to_owned(),
             title: metadata.title,
             source_format,
+            interpolation,
             relative_path,
             size: metadata.size,
         };

@@ -10,10 +10,10 @@ use std::{
 use qicut_media::qicut_openfilm_filter_effect;
 use qicut_project::{
     QiCutColorGradeLayer, QiCutColorTransformChainEntry, QiCutColorTransformChainRole,
-    QiCutColorTransformChainTarget, QiCutEffect, QiCutLut, QiCutLutSourceFormat,
-    QiCutOpenFilmFilterCtf, qicut_convert_ctf_lut_to_cube,
-    qicut_convert_openfilm_lut_chain_to_cube, qicut_openfilm_filter_interpolate,
-    qicut_parse_cube_lut, qicut_parse_openfilm_filter_ctf,
+    QiCutColorTransformChainTarget, QiCutEffect, QiCutLut, QiCutLutInterpolation,
+    QiCutLutSourceFormat, QiCutOpenFilmFilterCtf, qicut_convert_ctf_lut_to_cube,
+    qicut_convert_openfilm_lut_chain_to_cube, qicut_ctf_direct_lut3d_interpolation,
+    qicut_openfilm_filter_interpolate, qicut_parse_cube_lut, qicut_parse_openfilm_filter_ctf,
 };
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
@@ -555,20 +555,28 @@ fn qicut_openfilm_prepare_lut(
         relative,
         QICUT_OPENFILM_LUT_MAX_SOURCE_BYTES,
     )?;
-    let (source_format, cube_text) = match extension.as_str() {
-        "cube" => (QiCutLutSourceFormat::Cube, source_text),
-        "ctf" => (
-            QiCutLutSourceFormat::Ctf,
-            qicut_convert_ctf_lut_to_cube(&source_text, "ctf").map_err(|message| {
-                format!("could not convert '{}': {message}", relative.display())
-            })?,
+    let (source_format, cube_text, interpolation) = match extension.as_str() {
+        "cube" => (
+            QiCutLutSourceFormat::Cube,
+            source_text,
+            QiCutLutInterpolation::Tetrahedral,
         ),
-        "clf" => (
-            QiCutLutSourceFormat::Clf,
-            qicut_convert_ctf_lut_to_cube(&source_text, "clf").map_err(|message| {
-                format!("could not convert '{}': {message}", relative.display())
-            })?,
-        ),
+        "ctf" | "clf" => {
+            let interpolation = qicut_ctf_direct_lut3d_interpolation(&source_text, &extension)
+                .map_err(|message| {
+                    format!("could not inspect '{}': {message}", relative.display())
+                })?;
+            let cube =
+                qicut_convert_ctf_lut_to_cube(&source_text, &extension).map_err(|message| {
+                    format!("could not convert '{}': {message}", relative.display())
+                })?;
+            let source_format = if extension == "ctf" {
+                QiCutLutSourceFormat::Ctf
+            } else {
+                QiCutLutSourceFormat::Clf
+            };
+            (source_format, cube, interpolation)
+        }
         _ => {
             return Err(format!(
                 "OpenFilm LUT '{}' must end in .cube, .ctf, or .clf",
@@ -580,7 +588,12 @@ fn qicut_openfilm_prepare_lut(
         .file_stem()
         .and_then(|stem| stem.to_str())
         .map(|stem| stem.chars().take(128).collect());
-    qicut_openfilm_prepared_lut_from_cube(&cube_text, Some(source_format), fallback_title)
+    qicut_openfilm_prepared_lut_from_cube(
+        &cube_text,
+        Some(source_format),
+        interpolation,
+        fallback_title,
+    )
 }
 
 fn qicut_openfilm_lut_segment_can_compose(sources: &[(&str, PathBuf)]) -> bool {
@@ -665,7 +678,12 @@ fn qicut_openfilm_prepare_lut_chain(
     let cube_text = qicut_convert_openfilm_lut_chain_to_cube(&entries, target)
         .map_err(|message| format!("could not compose OpenFilm LUT chain: {message}"))?;
     let title = format!("OpenFilm color chain ({} transforms)", sources.len());
-    qicut_openfilm_prepared_lut_from_cube(&cube_text, None, Some(title))
+    qicut_openfilm_prepared_lut_from_cube(
+        &cube_text,
+        None,
+        QiCutLutInterpolation::Tetrahedral,
+        Some(title),
+    )
 }
 
 fn qicut_openfilm_read_lut_source(
@@ -727,11 +745,19 @@ fn qicut_openfilm_read_lut_source(
 fn qicut_openfilm_prepared_lut_from_cube(
     cube_text: &str,
     source_format: Option<QiCutLutSourceFormat>,
+    interpolation: QiCutLutInterpolation,
     fallback_title: Option<String>,
 ) -> Result<QiCutOpenFilmPreparedLut, String> {
     let metadata = qicut_parse_cube_lut(cube_text)
         .map_err(|message| format!("invalid generated LUT: {message}"))?;
-    let digest = Sha256::digest(cube_text.as_bytes());
+    let digest = if interpolation == QiCutLutInterpolation::Tetrahedral {
+        Sha256::digest(cube_text.as_bytes())
+    } else {
+        let mut digest = Sha256::new();
+        digest.update(cube_text.as_bytes());
+        digest.update(b"\0trilinear");
+        digest.finalize()
+    };
     let id = format!("lut_openfilm_{digest:x}");
     let file_name = format!("{id}.cube");
     let relative_path = format!("media/luts/{file_name}");
@@ -741,6 +767,7 @@ fn qicut_openfilm_prepared_lut_from_cube(
             id,
             title,
             source_format,
+            interpolation,
             relative_path,
             size: metadata.size,
         },

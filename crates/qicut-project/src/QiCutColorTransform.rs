@@ -418,14 +418,12 @@ pub fn qicut_convert_ctf_lut_to_cube_with_quality(
             .tag_name()
             .name()
             .eq_ignore_ascii_case("LUT3D")
-        || qicut_attribute(operations[0], "interpolation")
-            .is_none_or(|interpolation| !interpolation.eq_ignore_ascii_case("tetrahedral"))
     {
         return qicut_bake_supported_transform_chain(&operations, version, &format, quality.edge());
     }
 
-    // Keep a direct LUT3D in its original table resolution. Chained transforms are baked below
-    // into the 65-edge cube format consumed by the shared preview/export render graph.
+    // Keep direct trilinear and tetrahedral LUT3D tables in their original resolution and
+    // sampling mode. Chained transforms are sampled into the requested tetrahedral cube.
     let lut3d = operations[0];
     qicut_validate_lut_attributes(lut3d)?;
 
@@ -438,10 +436,12 @@ pub fn qicut_convert_ctf_lut_to_cube_with_quality(
     let output_maximum = qicut_parse_bit_depth(output_depth)
         .ok_or_else(|| format!("LUT3D has unsupported outBitDepth '{output_depth}'"))?;
 
-    let interpolation = qicut_attribute(lut3d, "interpolation").unwrap_or("tetrahedral");
-    if !interpolation.eq_ignore_ascii_case("tetrahedral") {
+    let interpolation = qicut_attribute(lut3d, "interpolation").unwrap_or("trilinear");
+    if !interpolation.eq_ignore_ascii_case("tetrahedral")
+        && !interpolation.eq_ignore_ascii_case("trilinear")
+    {
         return Err(format!(
-            "Only tetrahedral LUT3D interpolation is currently render-equivalent in QiCut (found '{interpolation}')"
+            "LUT3D interpolation must be tetrahedral or trilinear (found '{interpolation}')"
         ));
     }
 
@@ -537,6 +537,54 @@ pub fn qicut_convert_ctf_lut_to_cube_with_quality(
         }
     }
     Ok(cube)
+}
+
+/// Return the sampling mode for a direct CTF/CLF LUT3D that can be retained without baking.
+/// Composed transforms are sampled into a tetrahedral QiCut cube.
+pub fn qicut_ctf_direct_lut3d_interpolation(
+    input: &str,
+    source_format: &str,
+) -> Result<crate::QiCutLutInterpolation, String> {
+    if input.len() > QICUT_CTF_LUT_MAX_BYTES {
+        return Err(format!(
+            "CTF/CLF LUT exceeds the {} byte limit",
+            QICUT_CTF_LUT_MAX_BYTES
+        ));
+    }
+    let format = source_format.to_ascii_lowercase();
+    if format != "ctf" && format != "clf" {
+        return Err("Color transform format must be .ctf or .clf".to_owned());
+    }
+    let document =
+        Document::parse(input).map_err(|error| format!("Invalid {format} XML: {error}"))?;
+    let root = document.root_element();
+    if !root.tag_name().name().eq_ignore_ascii_case("ProcessList") {
+        return Err(format!(
+            "{format} root element must be <ProcessList>, found <{}>",
+            root.tag_name().name()
+        ));
+    }
+    let operations = root
+        .children()
+        .filter(|child| child.is_element() && !qicut_is_metadata_element(child.tag_name().name()))
+        .collect::<Vec<_>>();
+    if operations.len() != 1
+        || !operations[0]
+            .tag_name()
+            .name()
+            .eq_ignore_ascii_case("LUT3D")
+    {
+        return Ok(crate::QiCutLutInterpolation::Tetrahedral);
+    }
+    match qicut_attribute(operations[0], "interpolation").unwrap_or("trilinear") {
+        value if value.eq_ignore_ascii_case("trilinear") => {
+            Ok(crate::QiCutLutInterpolation::Trilinear)
+        }
+        value if value.eq_ignore_ascii_case("tetrahedral") => {
+            Ok(crate::QiCutLutInterpolation::Tetrahedral)
+        }
+        value => Err(format!("Unknown LUT3D interpolation '{value}'")),
+    }
 }
 
 /// Editable color state recovered from a supported OpenFilm shot CTF.

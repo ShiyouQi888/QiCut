@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutClip, QiCutClipSource, QiCutCustomMaskCss,
-    QiCutEffect, QiCutObjectFit, QiCutProject, QiCutTrack, QiCutTrackKind,
+    QiCutEffect, QiCutLutInterpolation, QiCutObjectFit, QiCutProject, QiCutTrack, QiCutTrackKind,
     QiCutTransformProjection, QiCutValue, QiCutWebVttDocument, qicut_format_webvtt_document,
     qicut_parse_cube_lut,
 };
@@ -44,6 +44,16 @@ pub fn qicut_openfilm_clip_output_transform_path_key(lut_id: &str) -> String {
 /// Convert a validated `.cube` into an OpenFilm-readable CTF wrapper with the same table values.
 /// CTF stores blue as the fastest 3D axis while `.cube` stores red as the fastest axis.
 pub fn qicut_openfilm_export_role_lut_ctf(cube_text: &str) -> Result<String, String> {
+    qicut_openfilm_export_role_lut_ctf_with_interpolation(
+        cube_text,
+        QiCutLutInterpolation::Tetrahedral,
+    )
+}
+
+pub fn qicut_openfilm_export_role_lut_ctf_with_interpolation(
+    cube_text: &str,
+    interpolation: QiCutLutInterpolation,
+) -> Result<String, String> {
     let cube_text = cube_text.strip_prefix('\u{feff}').unwrap_or(cube_text);
     let metadata = qicut_parse_cube_lut(cube_text)?;
     let edge = usize::try_from(metadata.size)
@@ -144,7 +154,8 @@ pub fn qicut_openfilm_export_role_lut_ctf(cube_text: &str) -> Result<String, Str
         ctf.push_str("        </Array>\n    </Matrix>\n");
     }
     ctf.push_str(&format!(
-        "    <LUT3D inBitDepth=\"32f\" outBitDepth=\"32f\" interpolation=\"tetrahedral\">\n        <Array dim=\"{edge} {edge} {edge} 3\">\n"
+        "    <LUT3D inBitDepth=\"32f\" outBitDepth=\"32f\" interpolation=\"{}\">\n        <Array dim=\"{edge} {edge} {edge} 3\">\n",
+        interpolation.ffmpeg_name()
     ));
     for red in 0..edge {
         for green in 0..edge {

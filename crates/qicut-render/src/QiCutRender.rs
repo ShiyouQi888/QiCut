@@ -136,14 +136,14 @@ use qicut_project::{
     QiCutBlendMode, QiCutChromaKeyAlgorithm, QiCutClip, QiCutClipColorGrade, QiCutClipSource,
     QiCutClipVisual, QiCutColorAdjust, QiCutColorGradeLayer, QiCutColorWheels, QiCutComposition,
     QiCutCornerRadii, QiCutCrop, QiCutEffect, QiCutFontStyle, QiCutHueCurves, QiCutLayer,
-    QiCutLayerContent, QiCutMask, QiCutObjectFit, QiCutObjectPosition, QiCutProject, QiCutRational,
-    QiCutSequence, QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextGradientFill,
-    QiCutTextPreset, QiCutTextShadow, QiCutTextTransform, QiCutTextUnit, QiCutTextWhiteSpace,
-    QiCutTrack, QiCutTrackKind, QiCutTransform3d, QiCutTransformAnchor, QiCutTransformProjection,
-    QiCutValue, QiCutVideoCutoutModel, QiCutWebVttDocument, qicut_builtin_input_transform,
-    qicut_builtin_output_transform, qicut_color_adjust_acescct_luts, qicut_convert_ctf_lut_to_cube,
-    qicut_css_color_rgba, qicut_hue_curves_acescct_cube, qicut_openfilm_filter_interpolate,
-    qicut_parse_cube_lut, qicut_rgb_curves_acescct_cube,
+    QiCutLayerContent, QiCutLutInterpolation, QiCutMask, QiCutObjectFit, QiCutObjectPosition,
+    QiCutProject, QiCutRational, QiCutSequence, QiCutShape, QiCutTextAlign, QiCutTextAnimation,
+    QiCutTextGradientFill, QiCutTextPreset, QiCutTextShadow, QiCutTextTransform, QiCutTextUnit,
+    QiCutTextWhiteSpace, QiCutTrack, QiCutTrackKind, QiCutTransform3d, QiCutTransformAnchor,
+    QiCutTransformProjection, QiCutValue, QiCutVideoCutoutModel, QiCutWebVttDocument,
+    qicut_builtin_input_transform, qicut_builtin_output_transform, qicut_color_adjust_acescct_luts,
+    qicut_convert_ctf_lut_to_cube, qicut_css_color_rgba, qicut_hue_curves_acescct_cube,
+    qicut_openfilm_filter_interpolate, qicut_parse_cube_lut, qicut_rgb_curves_acescct_cube,
 };
 pub use qicut_proxy::{QiCutProxyError, QiCutProxyResult};
 use qicut_proxy::{
@@ -1374,9 +1374,23 @@ struct QiCutRenderVideoLayer {
     blend_mode: QiCutBlendMode,
 }
 
+#[derive(Clone)]
+struct QiCutRenderLut {
+    path: PathBuf,
+    interpolation: QiCutLutInterpolation,
+}
+
+fn qicut_render_lut3d_filter(lut: &QiCutRenderLut) -> String {
+    format!(
+        "lut3d=file='{}':interp={}",
+        qicut_escape_filter_option(&lut.path.to_string_lossy()),
+        lut.interpolation.ffmpeg_name(),
+    )
+}
+
 #[derive(Clone, Copy)]
 struct QiCutRenderLutPaths<'a> {
-    lut3d: &'a HashMap<String, PathBuf>,
+    lut3d: &'a HashMap<String, QiCutRenderLut>,
     default_input_transform: Option<&'a Path>,
     default_output_transform: Option<&'a Path>,
     has_project_output_transform: bool,
@@ -4611,7 +4625,7 @@ impl QiCutRenderEngine {
         let has_render_range = render_start_us > 0 || render_duration_us < duration_us;
 
         let mut lut_temp_dir = None;
-        let mut lut_paths = HashMap::<String, PathBuf>::new();
+        let mut lut_paths = HashMap::<String, QiCutRenderLut>::new();
         let mut rgb_curve_paths = HashMap::<String, PathBuf>::new();
         let mut color_wheel_paths = HashMap::<String, PathBuf>::new();
         let mut color_adjust_paths = HashMap::<String, QiCutRenderColorAdjustLutPaths>::new();
@@ -4846,7 +4860,13 @@ impl QiCutRenderEngine {
                         tokio::fs::write(&cached_path, cube_text.as_bytes())
                             .await
                             .map_err(QiCutRenderError::Io)?;
-                        lut_paths.insert(lut.id.clone(), cached_path);
+                        lut_paths.insert(
+                            lut.id.clone(),
+                            QiCutRenderLut {
+                                path: cached_path,
+                                interpolation: lut.interpolation,
+                            },
+                        );
                     }
                     QiCutEffect::RgbCurves {
                         master,
@@ -5024,7 +5044,13 @@ impl QiCutRenderEngine {
             tokio::fs::write(&cached_path, cube_text.as_bytes())
                 .await
                 .map_err(QiCutRenderError::Io)?;
-            lut_paths.insert(lut.id.clone(), cached_path);
+            lut_paths.insert(
+                lut.id.clone(),
+                QiCutRenderLut {
+                    path: cached_path,
+                    interpolation: lut.interpolation,
+                },
+            );
         }
 
         let mut custom_mask_asset_ids = sequence
@@ -5400,22 +5426,21 @@ impl QiCutRenderEngine {
         } else {
             filter_graph.push_str(&format!("[{video_before_scale}]null[qicut_video_scaled];"));
         }
-        let video_before_range = if let Some(lut_id) =
-            project.color_management.output_transform_lut_id.as_deref()
-        {
-            let path = lut_paths.get(lut_id).ok_or_else(|| {
-                QiCutRenderError::Media(format!(
-                    "project output color transform {lut_id} was not prepared for rendering"
-                ))
-            })?;
-            filter_graph.push_str(&format!(
-                "[qicut_video_scaled]lut3d=file='{}':interp=tetrahedral[qicut_video_output_transformed];",
-                qicut_escape_filter_option(&path.to_string_lossy())
-            ));
-            "qicut_video_output_transformed"
-        } else {
-            "qicut_video_scaled"
-        };
+        let video_before_range =
+            if let Some(lut_id) = project.color_management.output_transform_lut_id.as_deref() {
+                let path = lut_paths.get(lut_id).ok_or_else(|| {
+                    QiCutRenderError::Media(format!(
+                        "project output color transform {lut_id} was not prepared for rendering"
+                    ))
+                })?;
+                filter_graph.push_str(&format!(
+                    "[qicut_video_scaled]{}[qicut_video_output_transformed];",
+                    qicut_render_lut3d_filter(path)
+                ));
+                "qicut_video_output_transformed"
+            } else {
+                "qicut_video_scaled"
+            };
         if has_render_range {
             filter_graph.push_str(&format!(
                 "[{video_before_range}]trim=start={}:end={},setpts=PTS-STARTPTS[vout];",
@@ -7865,6 +7890,7 @@ fn qicut_render_checkpoint_fingerprint(
     for lut in &project.luts {
         hasher.update((lut.relative_path.len() as u64).to_be_bytes());
         hasher.update(lut.relative_path.as_bytes());
+        hasher.update(lut.interpolation.ffmpeg_name().as_bytes());
         match store.resolve_asset_path(&lut.relative_path) {
             Ok(path) => match fs::metadata(&path) {
                 Ok(metadata) if metadata.is_file() => {
@@ -11470,10 +11496,7 @@ fn qicut_append_shared_color_grade_filters(
                                 "shared color LUT {lut_id} was not prepared for rendering"
                             ),
                         })?;
-                Some(format!(
-                    "lut3d=file='{}':interp=tetrahedral",
-                    qicut_escape_filter_option(&path.to_string_lossy())
-                ))
+                Some(qicut_render_lut3d_filter(path))
             }
             _ => {
                 return Err(QiCutRenderError::InvalidEffect {
@@ -11860,10 +11883,7 @@ fn qicut_visual_geometry(
                             "input color transform {lut_id} was not prepared for rendering"
                         ),
                     })?;
-            filters.push(QiCutVisualFilter::Chain(format!(
-                "lut3d=file='{}':interp=tetrahedral",
-                qicut_escape_filter_option(&path.to_string_lossy())
-            )));
+            filters.push(QiCutVisualFilter::Chain(qicut_render_lut3d_filter(path)));
         }
     }
     if use_default_input_transform {
@@ -12252,10 +12272,7 @@ fn qicut_visual_geometry(
                             message: format!("3D LUT {lut_id} was not prepared for rendering"),
                         }
                     })?;
-                    Some(format!(
-                        "lut3d=file='{}':interp=tetrahedral",
-                        qicut_escape_filter_option(&path.to_string_lossy())
-                    ))
+                    Some(qicut_render_lut3d_filter(path))
                 }
                 QiCutEffect::ColorInputTransform { .. } => None,
             }

@@ -57,8 +57,9 @@ pub use qicut_color_transform::qicut_parse_openfilm_clip_color_grade_ctf as qicu
 pub use qicut_color_transform::{
     QiCutClipColorGrade, QiCutColorAdjustAcescctLuts, QiCutColorGradeLayer, QiCutCtfLutBakeQuality,
     qicut_color_adjust_acescct_luts, qicut_convert_ctf_lut_to_cube,
-    qicut_convert_ctf_lut_to_cube_with_quality, qicut_hue_curves_acescct_cube,
-    qicut_parse_openfilm_clip_color_grade_ctf, qicut_rgb_curves_acescct_cube,
+    qicut_convert_ctf_lut_to_cube_with_quality, qicut_ctf_direct_lut3d_interpolation,
+    qicut_hue_curves_acescct_cube, qicut_parse_openfilm_clip_color_grade_ctf,
+    qicut_rgb_curves_acescct_cube,
 };
 pub use qicut_color_transform::{
     QiCutColorTransformChainEntry, QiCutColorTransformChainRole, QiCutColorTransformChainTarget,
@@ -459,6 +460,9 @@ pub struct QiCutLut {
     /// Original import format; absent in older manifests or text-only registrations.
     #[serde(default)]
     pub source_format: Option<QiCutLutSourceFormat>,
+    /// Interpolation to use when sampling this LUT. Older manifests used tetrahedral sampling.
+    #[serde(default)]
+    pub interpolation: QiCutLutInterpolation,
     /// QiCut-managed `.cube` file, relative to the project manifest.
     pub relative_path: String,
     pub size: u32,
@@ -470,6 +474,23 @@ pub enum QiCutLutSourceFormat {
     Cube,
     Ctf,
     Clf,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutLutInterpolation {
+    #[default]
+    Tetrahedral,
+    Trilinear,
+}
+
+impl QiCutLutInterpolation {
+    pub const fn ffmpeg_name(self) -> &'static str {
+        match self {
+            Self::Tetrahedral => "tetrahedral",
+            Self::Trilinear => "trilinear",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

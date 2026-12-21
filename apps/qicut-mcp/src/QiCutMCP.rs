@@ -211,7 +211,7 @@ use qicut_openfilm::{
     qicut_openfilm_clip_input_transform_path_key, qicut_openfilm_clip_output_transform_path_key,
     qicut_openfilm_export_asset_ids, qicut_openfilm_export_composition_ids,
     qicut_openfilm_export_editable_composition_ids, qicut_openfilm_export_lut_ids,
-    qicut_openfilm_export_role_lut_ctf,
+    qicut_openfilm_export_role_lut_ctf_with_interpolation,
 };
 use qicut_openfilm_jobs::{
     QiCutOpenFilmJob, QiCutOpenFilmJobs, QiCutOpenFilmTimelinePlacement, QiCutOpenFilmTimelinePlan,
@@ -262,7 +262,8 @@ use qicut_project::{
     qicut_builtin_input_transform_catalog, qicut_builtin_output_transform,
     qicut_builtin_output_transform_catalog, qicut_canvas_material_catalog,
     qicut_canvas_template_catalog, qicut_caption_cue_id, qicut_caption_look_catalog,
-    qicut_clip_motion_preset_catalog, qicut_convert_ctf_lut_to_cube, qicut_export_canvas_template,
+    qicut_clip_motion_preset_catalog, qicut_convert_ctf_lut_to_cube,
+    qicut_ctf_direct_lut3d_interpolation, qicut_export_canvas_template,
     qicut_format_webvtt_document, qicut_import_canvas_template,
     qicut_layer_animation_preset_catalog, qicut_parse_cube_lut, qicut_parse_subtitle_document,
     qicut_parse_webvtt_document, qicut_step_frame_time_us, qicut_timeline_marker_position_us,
@@ -6960,6 +6961,8 @@ fn qicut_register_builtin_ctf_lut(
     expected_revision: u64,
     operation_id: &str,
 ) -> Result<(QiCutLut, Option<QiCutMutationResult>, bool), (String, String)> {
+    let interpolation = qicut_ctf_direct_lut3d_interpolation(ctf, "ctf")
+        .map_err(|message| (format!("{transform_role}_TRANSFORM_IMPORT_FAILED"), message))?;
     let cube = qicut_convert_ctf_lut_to_cube(ctf, "ctf")
         .map_err(|message| (format!("{transform_role}_TRANSFORM_IMPORT_FAILED"), message))?;
     let cube = format!("TITLE \"OpenFilm {transform_role}: {title}\"\n{cube}");
@@ -6981,7 +6984,10 @@ fn qicut_register_builtin_ctf_lut(
             .map_err(|error| (error.code().to_owned(), error.to_string()))?;
         let existing_cube = fs::read_to_string(path)
             .map_err(|error| ("LUT_READ_FAILED".to_owned(), error.to_string()))?;
-        if existing.source_format != Some(QiCutLutSourceFormat::Ctf) || existing_cube != cube {
+        if existing.source_format != Some(QiCutLutSourceFormat::Ctf)
+            || existing.interpolation != interpolation
+            || existing_cube != cube
+        {
             return Err((
                 "OBJECT_ID_ALREADY_EXISTS".to_owned(),
                 format!("LUT ID '{lut_id}' is already registered with different content"),
@@ -6990,10 +6996,11 @@ fn qicut_register_builtin_ctf_lut(
         return Ok((existing.clone(), None, true));
     }
     let (lut, mutation) = store
-        .import_lut_cube_text(
+        .import_lut_cube_text_with_interpolation(
             lut_id,
             &cube,
             QiCutLutSourceFormat::Ctf,
+            interpolation,
             expected_revision,
             operation_id,
         )
@@ -8396,7 +8403,7 @@ impl QiCutMcpServer {
                 "supported_layer_blend_modes": ["normal", "multiply", "screen", "overlay", "darken", "lighten", "plus-lighter", "color-dodge", "color-burn", "soft-light", "hard-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity"],
                 "blend_mode_pipeline": "All 17 OpenFilm CSS blend modes are stored on clips and composition layers; separable modes use alpha-aware source-over compositing and non-separable HSL modes use the CSS Lum/Sat/SetLum/SetSat compositor in the shared FFmpeg graph",
                 "supported_clip_effects": ["brightness", "contrast", "saturation", "gamma", "hue", "box_blur", "gaussian_blur", "css_glow", "css_drop_shadow", "filter_brightness", "filter_contrast", "filter_saturation", "filter_grayscale", "filter_sepia", "filter_invert", "chroma_key", "video_cutout", "rgb_curves", "hue_curves", "lut_3d"],
-                "supported_ctf_clf_operations": ["Matrix", "Range", "ASC_CDL", "Exponent/Gamma", "Log", "ExposureContrast", "GradingPrimary", "forward GradingTone", "forward/reverse GradingRGBCurve", "forward GradingHueCurve", "FixedFunction (GamutComp13, Rec2100Surround, HSV/HSY, XYZ, PQ, ACESOutputTransform20Fwd/Inv)", "linear and half-domain LUT1D (halfDomain requires 65536 entries; rawHalfs uses uint16 half-float bit patterns; hueAdjust=dw3 from CTF 1.4)", "tetrahedral LUT3D"],
+                "supported_ctf_clf_operations": ["Matrix", "Range", "ASC_CDL", "Exponent/Gamma", "Log", "ExposureContrast", "GradingPrimary", "forward GradingTone", "forward/reverse GradingRGBCurve", "forward GradingHueCurve", "FixedFunction (GamutComp13, Rec2100Surround, HSV/HSY, XYZ, PQ, ACESOutputTransform20Fwd/Inv)", "linear and half-domain LUT1D (halfDomain requires 65536 entries; rawHalfs uses uint16 half-float bit patterns; hueAdjust=dw3 from CTF 1.4)", "tetrahedral and trilinear LUT3D"],
                 "ctf_clf_transform_constraints": {
                     "chain_bake_edge": 65,
                     "maximum_operations": 256, "maximum_operation_count_means": "flattened leaf operators; Group wrappers are excluded", "maximum_group_depth": 16, "maximum_group_wrappers": 1024,
@@ -8407,7 +8414,7 @@ impl QiCutMcpServer {
                     "lut1d_raw_halfs_encoding": "uint16 IEEE binary16 bit patterns",
                     "lut1d_hue_adjust": "dw3 for CTF version 1.4 or newer",
                     "chain_baking_is_approximate": true,
-                    "direct_tetrahedral_lut3d_preserves_edge": true,
+                    "direct_tetrahedral_lut3d_preserves_edge": true, "direct_trilinear_lut3d_preserves_edge": true, "direct_lut3d_sampling_mode_preserved": true,
                     "grading_hue_curve_styles": ["linear", "log", "video"],
                     "grading_hue_curve_channels": ["hueHue", "hueSat", "hueLum", "lumSat", "satSat", "lumLum", "satLum", "hueFx"],
                     "grading_hue_curve_hsy_transform": ["default RGB-to-HSY-to-RGB", "none"],
@@ -28186,7 +28193,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.lut_import",
-        description = "Import a local 3D LUT from .cube, .ctf, or .clf into QiCut-managed storage. Complete .cube tables accept edge sizes 2-129, finite RGB entries, and optional TITLE/DOMAIN directives. Direct tetrahedral CTF/CLF LUT3D tables preserve their edge size and are reordered into .cube layout. Ordered chains may include nested Group wrappers (maximum depth 16, 1024 wrappers total) around Matrix, Range, ASC_CDL, Exponent/Gamma, Log, ExposureContrast, GradingPrimary (linear/log/video forward and reverse), forward GradingTone (linear/log/video), GradingRGBCurve (linear/log/video forward and reverse, optional Slopes and bypassLinToLog), forward GradingHueCurve (linear/log/video, eight channels, optional Slopes and hsyTransform=none), FixedFunction GamutComp13/Rec2100Surround/HSV/HSY/XYZ/Luv/PQ/ACESOutputTransform20Fwd/Inv, linear and half-domain LUT1D (halfDomain requires 65536 entries; rawHalfs uses uint16 half-float bit patterns; hueAdjust=dw3 from CTF 1.4), and LUT3D operations (up to 256 leaf operations; Group wrappers do not count toward this limit; 8i/10i/12i/16i/16f/32f bit depths) and trilinear/default LUT3D operations are sampled through the selected resolution; bake_quality defaults to balanced (65 cubed) and high selects 129 cubed for better transform fidelity at higher import time and storage cost. Chains exceeding 100 million voxel-operation evaluations are rejected with guidance to use balanced quality or simplify the chain. Chain baking remains approximate. Exponent/Gamma supports basic forward/reverse, version-appropriate mirror/pass-through, and monCurve styles. Log supports log/log-inverse, Cineon, and camera-log styles with bounded channel parameters. ExposureContrast supports linear/video/log forward and reverse styles with OpenFilm parameter defaults. Inverse GradingTone styles, alpha-channel transforms outside the RGB LUT model, and LogParams alpha references are rejected. Other unsupported CTF/CLF operations fail with a diagnostic. Source files are limited to 64 MiB; aggregate chain tables are bounded to 8 million values; network paths are rejected. The project registers the LUT through revision checking so clip.set_effects can reference its lut_id."
+        description = "Import a local 3D LUT from .cube, .ctf, or .clf into QiCut-managed storage. Complete .cube tables accept edge sizes 2-129, finite RGB entries, and optional TITLE/DOMAIN directives. Direct tetrahedral and trilinear/default CTF/CLF LUT3D tables preserve their edge size and interpolation semantics while being reordered into .cube layout. Ordered chains may include nested Group wrappers (maximum depth 16, 1024 wrappers total) around Matrix, Range, ASC_CDL, Exponent/Gamma, Log, ExposureContrast, GradingPrimary (linear/log/video forward and reverse), forward GradingTone (linear/log/video), GradingRGBCurve (linear/log/video forward and reverse, optional Slopes and bypassLinToLog), forward GradingHueCurve (linear/log/video, eight channels, optional Slopes and hsyTransform=none), FixedFunction GamutComp13/Rec2100Surround/HSV/HSY/XYZ/Luv/PQ/ACESOutputTransform20Fwd/Inv, linear and half-domain LUT1D (halfDomain requires 65536 entries; rawHalfs uses uint16 half-float bit patterns; hueAdjust=dw3 from CTF 1.4), and LUT3D operations (up to 256 leaf operations; Group wrappers do not count toward this limit; 8i/10i/12i/16i/16f/32f bit depths) while LUT3D operations inside transform chains are sampled through the selected resolution; direct single LUT3D operations retain their tetrahedral or trilinear interpolation mode; bake_quality defaults to balanced (65 cubed) and high selects 129 cubed for better transform fidelity at higher import time and storage cost. Chains exceeding 100 million voxel-operation evaluations are rejected with guidance to use balanced quality or simplify the chain. Chain baking remains approximate. Exponent/Gamma supports basic forward/reverse, version-appropriate mirror/pass-through, and monCurve styles. Log supports log/log-inverse, Cineon, and camera-log styles with bounded channel parameters. ExposureContrast supports linear/video/log forward and reverse styles with OpenFilm parameter defaults. Inverse GradingTone styles, alpha-channel transforms outside the RGB LUT model, and LogParams alpha references are rejected. Other unsupported CTF/CLF operations fail with a diagnostic. Source files are limited to 64 MiB; aggregate chain tables are bounded to 8 million values; network paths are rejected. The project registers the LUT through revision checking so clip.set_effects can reference its lut_id."
     )]
     async fn media_lut_import(
         &self,
@@ -36859,14 +36866,16 @@ impl QiCutMcpServer {
                     if !needed {
                         continue;
                     }
-                    let role_ctf = qicut_openfilm_export_role_lut_ctf(cube_text).map_err(
-                        |message| {
+                    let role_ctf = qicut_openfilm_export_role_lut_ctf_with_interpolation(
+                        cube_text,
+                        lut.interpolation,
+                    )
+                    .map_err(|message| {
                             (
                                 "INVALID_LUT".to_owned(),
                                 format!("could not write a role-preserving CTF for '{}': {message}", lut.id),
                             )
-                        },
-                    )?;
+                        })?;
                     if role_ctf.len() > (64 << 20) {
                         return Err((
                             "INVALID_LUT".to_owned(),
