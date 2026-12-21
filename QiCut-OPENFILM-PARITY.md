@@ -1,3 +1,5 @@
+2026-12-22 OpenFilm CSS mask-image none layers：逗号分层中的 `none` 现在在共享预览/导出渲染器里作为零覆盖率层参与 CSS compositing；独立的 `mask-image: none` 仍表示不应用蒙版。custom_mask_css 动画在尺寸或渐变 stop 变化涉及 none 层时采用现有离散采样，避免把透明占位层误解析成渐变；位置变化仍沿共享布局路径处理。MCP 能力和工具说明、API、架构、system prompt 与 Animation Skill 已同步。Locked offline checks for render/OpenFilm/MCP/desktop, strict Clippy for the same packages, workspace formatting, QiCut source naming (315 Rust files/17 packages), and diff checks pass; no automated tests or rendered-frame comparison were run.
+
 2026-12-22 OpenFilm 时间线完整波形覆盖：MCP `media.waveform` 与原生桌面共用的分析器现在容忍最多 2 秒的解码尾部缺口，并按静音补齐；缺口更大时仍返回媒体解码错误。204 秒 AAC 审阅素材在 MCP 和原生时间线分别得到 4,080 个采样点，三条音轨均显示非零波形。离线 desktop/MCP build、strict Clippy、workspace formatting 和项目校验通过；未运行自动化测试，也未把合成审阅音频当成语音/音乐自然动态形状验收。
 
 2026-12-22 Native audio role clip colors: audio clip fills now follow the existing explicit track stem role—Voice green, SFX teal, Music purple, and Footage warm brown. Automatic/unset roles retain QiCut's default audio green; mint waveform lines and audio rendering remain unchanged. Manual native 1440 × 900 review with MCP-assigned roles confirms the three reference audio rows are visually distinct.

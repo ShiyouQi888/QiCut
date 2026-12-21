@@ -256,7 +256,10 @@ pub(super) fn qicut_custom_mask_css_render_layers(
                     composite,
                 });
             }
-            let coverage = if layout.width_px <= 0.0 || layout.height_px <= 0.0 {
+            let coverage = if qicut_css_mask_is_none_layer(image)
+                || layout.width_px <= 0.0
+                || layout.height_px <= 0.0
+            {
                 "0".to_owned()
             } else {
                 let layer =
@@ -779,6 +782,10 @@ fn qicut_css_mask_is_url_image(value: &str) -> bool {
         && value.ends_with(')')
 }
 
+fn qicut_css_mask_is_none_layer(value: &str) -> bool {
+    value.trim().eq_ignore_ascii_case("none")
+}
+
 fn qicut_css_mask_inline_svg(value: &str) -> Result<Option<String>, String> {
     let value = value.trim();
     if !qicut_css_mask_is_url_image(value) {
@@ -1072,6 +1079,9 @@ fn qicut_custom_mask_css_size_transition(
         || left_mask.size == right_mask.size
         || images.is_empty()
         || images.len() > QICUT_CSS_MASK_MAX_LAYERS
+        || images
+            .iter()
+            .any(|image| qicut_css_mask_is_none_layer(image))
         || !qicut_css_mask_sizes_are_interpolable(left_mask.size.as_deref())
         || !qicut_css_mask_sizes_are_interpolable(right_mask.size.as_deref())
     {
@@ -1227,6 +1237,10 @@ fn qicut_custom_mask_css_gradient_stop_transition(
     if left_images.is_empty()
         || left_images.len() != right_images.len()
         || left_images.len() > QICUT_CSS_MASK_MAX_LAYERS
+        || left_images
+            .iter()
+            .chain(&right_images)
+            .any(|image| qicut_css_mask_is_none_layer(image))
     {
         return Ok(None);
     }
@@ -1912,7 +1926,8 @@ fn qicut_custom_mask_css_coverage_with_layout_expressions(
     let modes = qicut_css_mask_modes(mask.mode.as_deref(), images.len())?;
     let mut layer_coverages = Vec::with_capacity(images.len());
     for (index, ((image, layout), mode)) in images.iter().zip(layouts).zip(modes).enumerate() {
-        if layout.width_px <= 0.0 || layout.height_px <= 0.0 {
+        if qicut_css_mask_is_none_layer(image) || layout.width_px <= 0.0 || layout.height_px <= 0.0
+        {
             layer_coverages.push("0".to_owned());
             continue;
         }
