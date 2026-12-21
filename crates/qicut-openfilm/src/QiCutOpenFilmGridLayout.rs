@@ -63,6 +63,12 @@ struct QiCutOpenFilmGridPlacement {
     column_span: usize,
 }
 
+struct QiCutOpenFilmGridTemplateAreas {
+    row_count: usize,
+    column_count: usize,
+    areas: Vec<(String, QiCutOpenFilmGridPlacement)>,
+}
+
 struct QiCutOpenFilmGridItem {
     node_index: usize,
     placement: QiCutOpenFilmGridPlacement,
@@ -108,6 +114,199 @@ fn qicut_page_grid_split_top_level(value: &str, delimiter: char) -> Vec<&str> {
     }
     parts.push(value[start..].trim());
     parts
+}
+
+fn qicut_page_grid_area_name_is_valid(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty()
+        || matches!(
+            value.to_ascii_lowercase().as_str(),
+            "auto"
+                | "span"
+                | "inherit"
+                | "initial"
+                | "unset"
+                | "revert"
+                | "revert-layer"
+                | "default"
+        )
+    {
+        return false;
+    }
+    let mut characters = value.chars();
+    let Some(first) = characters.next() else {
+        return false;
+    };
+    (first == '_' || first.is_alphabetic() || !first.is_ascii())
+        && characters.all(|character| {
+            character == '-'
+                || character == '_'
+                || character.is_alphanumeric()
+                || !character.is_ascii()
+        })
+}
+
+fn qicut_page_grid_template_areas(value: &str) -> Option<QiCutOpenFilmGridTemplateAreas> {
+    if value.trim().eq_ignore_ascii_case("none") {
+        return Some(QiCutOpenFilmGridTemplateAreas {
+            row_count: 0,
+            column_count: 0,
+            areas: Vec::new(),
+        });
+    }
+    let mut rows = Vec::new();
+    let mut offset = 0usize;
+    while offset < value.len() {
+        while let Some(character) = value[offset..].chars().next() {
+            if !character.is_whitespace() {
+                break;
+            }
+            offset += character.len_utf8();
+        }
+        if offset == value.len() {
+            break;
+        }
+        let quote = value.as_bytes()[offset] as char;
+        if !matches!(quote, '\'' | '"') {
+            return None;
+        }
+        offset += quote.len_utf8();
+        let row_start = offset;
+        while let Some(character) = value[offset..].chars().next() {
+            if character == quote {
+                break;
+            }
+            if character == '\\' {
+                return None;
+            }
+            offset += character.len_utf8();
+        }
+        if offset == value.len() {
+            return None;
+        }
+        rows.push(&value[row_start..offset]);
+        offset += quote.len_utf8();
+        if value[offset..]
+            .chars()
+            .next()
+            .is_some_and(|character| !character.is_whitespace())
+        {
+            return None;
+        }
+        if rows.len() > 12 {
+            return None;
+        }
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    let row_count = rows.len();
+    let mut cells = Vec::with_capacity(rows.len());
+    let mut column_count = None;
+    for row in rows {
+        let row_cells = row
+            .split_whitespace()
+            .map(|cell| {
+                if cell.chars().all(|character| character == '.') {
+                    Some(None)
+                } else if qicut_page_grid_area_name_is_valid(cell) {
+                    Some(Some(cell.to_owned()))
+                } else {
+                    None
+                }
+            })
+            .collect::<Option<Vec<_>>>()?;
+        if row_cells.is_empty()
+            || row_cells.len() > 12
+            || column_count.is_some_and(|expected| expected != row_cells.len())
+        {
+            return None;
+        }
+        column_count = Some(row_cells.len());
+        cells.push(row_cells);
+    }
+    let column_count = column_count?;
+
+    let mut area_cells = Vec::<(String, Vec<(usize, usize)>)>::new();
+    for (row_index, row) in cells.iter().enumerate() {
+        for (column_index, name) in row.iter().enumerate() {
+            let Some(name) = name else {
+                continue;
+            };
+            if let Some((_, positions)) = area_cells.iter_mut().find(|(area, _)| area == name) {
+                positions.push((row_index, column_index));
+            } else {
+                area_cells.push((name.clone(), vec![(row_index, column_index)]));
+            }
+        }
+    }
+    let mut areas = Vec::with_capacity(area_cells.len());
+    for (name, positions) in area_cells {
+        let row_start = positions.iter().map(|(row, _)| *row).min()?;
+        let row_end = positions
+            .iter()
+            .map(|(row, _)| *row)
+            .max()?
+            .checked_add(1)?;
+        let column_start = positions.iter().map(|(_, column)| *column).min()?;
+        let column_end = positions
+            .iter()
+            .map(|(_, column)| *column)
+            .max()?
+            .checked_add(1)?;
+        if positions.len() != (row_end - row_start).checked_mul(column_end - column_start)? {
+            return None;
+        }
+        areas.push((
+            name,
+            QiCutOpenFilmGridPlacement {
+                row: row_start,
+                row_span: row_end - row_start,
+                column: column_start,
+                column_span: column_end - column_start,
+            },
+        ));
+    }
+    Some(QiCutOpenFilmGridTemplateAreas {
+        row_count,
+        column_count,
+        areas,
+    })
+}
+
+pub(super) fn qicut_page_grid_template_areas_is_supported(value: &str) -> bool {
+    qicut_page_grid_template_areas(value).is_some()
+}
+
+fn qicut_page_grid_apply_template_areas(
+    style: &[(String, String)],
+    template: &QiCutOpenFilmGridTemplateAreas,
+    columns: &mut Vec<QiCutOpenFilmGridTrack>,
+    rows: &mut Vec<QiCutOpenFilmGridTrack>,
+) -> Option<()> {
+    if template.row_count == 0 || template.column_count == 0 {
+        return Some(());
+    }
+    if template.row_count > 12 || template.column_count > 12 {
+        return None;
+    }
+    let columns_are_implicit = qicut_page_css_value(style, "grid-template-columns")
+        .is_none_or(|value| value.trim().eq_ignore_ascii_case("none"));
+    let rows_are_implicit = qicut_page_css_value(style, "grid-template-rows")
+        .is_none_or(|value| value.trim().eq_ignore_ascii_case("none"));
+    if columns_are_implicit {
+        columns.clear();
+        columns.resize(template.column_count, QiCutOpenFilmGridTrack::Auto);
+    } else if columns.len() != template.column_count {
+        return None;
+    }
+    if rows_are_implicit {
+        rows.clear();
+        rows.resize(template.row_count, QiCutOpenFilmGridTrack::Auto);
+    } else if rows.len() != template.row_count {
+        return None;
+    }
+    Some(())
 }
 
 fn qicut_page_grid_track_list(
@@ -462,12 +661,55 @@ fn qicut_page_grid_axis_placement(
 
 fn qicut_page_grid_placement(
     style: &[(String, String)],
+    template_areas: Option<&QiCutOpenFilmGridTemplateAreas>,
 ) -> Option<(
     QiCutOpenFilmGridAxisPlacement,
     QiCutOpenFilmGridAxisPlacement,
 )> {
     if let Some(area) = qicut_page_css_value(style, "grid-area") {
         let parts = qicut_page_grid_split_top_level(area, '/');
+        if parts.len() == 1 {
+            if [
+                "grid-row",
+                "grid-row-start",
+                "grid-row-end",
+                "grid-column",
+                "grid-column-start",
+                "grid-column-end",
+            ]
+            .into_iter()
+            .any(|property| qicut_page_css_value(style, property).is_some())
+            {
+                return None;
+            }
+            if parts[0].eq_ignore_ascii_case("auto") {
+                return Some((
+                    QiCutOpenFilmGridAxisPlacement {
+                        start: None,
+                        span: 1,
+                    },
+                    QiCutOpenFilmGridAxisPlacement {
+                        start: None,
+                        span: 1,
+                    },
+                ));
+            }
+            let placement = template_areas?
+                .areas
+                .iter()
+                .find(|(name, _)| name == parts[0])
+                .map(|(_, placement)| placement)?;
+            return Some((
+                QiCutOpenFilmGridAxisPlacement {
+                    start: Some(placement.row),
+                    span: placement.row_span,
+                },
+                QiCutOpenFilmGridAxisPlacement {
+                    start: Some(placement.column),
+                    span: placement.column_span,
+                },
+            ));
+        }
         if parts.len() == 4 {
             let row = qicut_page_grid_axis_pair(&format!("{} / {}", parts[0], parts[2]))?;
             let column = qicut_page_grid_axis_pair(&format!("{} / {}", parts[1], parts[3]))?;
@@ -493,8 +735,17 @@ fn qicut_page_grid_placement(
 }
 
 pub(super) fn qicut_page_grid_placement_is_supported(property: &str, value: &str) -> bool {
+    if property.eq_ignore_ascii_case("grid-area") {
+        let parts = qicut_page_grid_split_top_level(value, '/');
+        if parts.len() == 1
+            && (parts[0].eq_ignore_ascii_case("auto")
+                || qicut_page_grid_area_name_is_valid(parts[0]))
+        {
+            return true;
+        }
+    }
     let style = vec![(property.to_ascii_lowercase(), value.to_owned())];
-    qicut_page_grid_placement(&style).is_some()
+    qicut_page_grid_placement(&style, None).is_some()
 }
 
 fn qicut_page_grid_assign_placements(
@@ -502,6 +753,7 @@ fn qicut_page_grid_assign_placements(
     styles: &[Vec<(String, String)>],
     columns: &mut Vec<QiCutOpenFilmGridTrack>,
     rows: &mut Vec<QiCutOpenFilmGridTrack>,
+    template_areas: Option<&QiCutOpenFilmGridTemplateAreas>,
 ) -> Option<Vec<QiCutOpenFilmGridPlacement>> {
     const MAX_TRACKS: usize = 12;
     if children.is_empty() || children.len() > MAX_TRACKS * MAX_TRACKS {
@@ -512,7 +764,7 @@ fn qicut_page_grid_assign_placements(
     }
     let requested = children
         .iter()
-        .map(|child| qicut_page_grid_placement(&styles[*child]))
+        .map(|child| qicut_page_grid_placement(&styles[*child], template_areas))
         .collect::<Option<Vec<_>>>()?;
     let mut placements = vec![None; children.len()];
     for (index, (row, column)) in requested.iter().enumerate() {
@@ -924,7 +1176,20 @@ pub(super) fn qicut_page_multicell_grid_intrinsic_dimensions(
         viewport,
         font_size,
     )?;
-    let placements = qicut_page_grid_assign_placements(children, styles, &mut columns, &mut rows)?;
+    let template_areas = match qicut_page_css_value(style, "grid-template-areas") {
+        Some(value) => Some(qicut_page_grid_template_areas(value)?),
+        None => None,
+    };
+    if let Some(template_areas) = &template_areas {
+        qicut_page_grid_apply_template_areas(style, template_areas, &mut columns, &mut rows)?;
+    }
+    let placements = qicut_page_grid_assign_placements(
+        children,
+        styles,
+        &mut columns,
+        &mut rows,
+        template_areas.as_ref(),
+    )?;
     let measure_context = QiCutOpenFilmGridMeasureContext {
         nodes,
         styles,
@@ -1024,8 +1289,25 @@ pub(super) fn qicut_page_resolve_multicell_grid_item_at_depth(
         context.viewport,
         parent_font_size,
     )?;
-    let placements =
-        qicut_page_grid_assign_placements(children, context.styles, &mut columns, &mut rows)?;
+    let template_areas = match qicut_page_css_value(parent_style, "grid-template-areas") {
+        Some(value) => Some(qicut_page_grid_template_areas(value)?),
+        None => None,
+    };
+    if let Some(template_areas) = &template_areas {
+        qicut_page_grid_apply_template_areas(
+            parent_style,
+            template_areas,
+            &mut columns,
+            &mut rows,
+        )?;
+    }
+    let placements = qicut_page_grid_assign_placements(
+        children,
+        context.styles,
+        &mut columns,
+        &mut rows,
+        template_areas.as_ref(),
+    )?;
     let measure_context = QiCutOpenFilmGridMeasureContext {
         nodes: context.nodes,
         styles: context.styles,
