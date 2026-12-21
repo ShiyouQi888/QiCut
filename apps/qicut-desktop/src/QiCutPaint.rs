@@ -1695,7 +1695,7 @@ unsafe fn qicut_draw_media_panel(
             .enumerate()
         {
             let rect = super::qicut_workspace_layout::qicut_library_tab_bounds(panel_width, index);
-            let label = if panel_width < 360 {
+            let label = if panel_width < 400 {
                 super::qicut_workspace_layout::QICUT_LIBRARY_COMPACT_TABS[index]
             } else {
                 label
