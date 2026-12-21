@@ -312,7 +312,7 @@ impl QiCutZoomBar {
     pub fn new(width: i32, top: i32) -> Option<Self> {
         (width >= 1280).then_some(Self {
             left: width - 212,
-            top: top + 5,
+            top: top + 10,
         })
     }
 
@@ -321,7 +321,7 @@ impl QiCutZoomBar {
             left: self.left + offset,
             top: self.top,
             right: self.left + offset + width,
-            bottom: self.top + 22,
+            bottom: self.top + 28,
         }
     }
 

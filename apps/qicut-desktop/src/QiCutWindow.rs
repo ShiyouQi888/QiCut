@@ -694,7 +694,7 @@ fn qicut_zoom_bar_input(hwnd: HWND, point: LPARAM, dragging: bool) -> bool {
     };
     let x = i32::from(point as i16);
     let y = i32::from((point >> 16) as i16);
-    if !dragging && !(bar.top..bar.top + 22).contains(&y) {
+    if !dragging && !(bar.top..bar.top + 28).contains(&y) {
         return false;
     }
     let Some(current) = qicut_editor::qicut_lock_state()
@@ -1788,7 +1788,8 @@ unsafe extern "system" fn qicut_window_proc(
                     qicut_editor::qicut_update_timeline_track_reorder(
                         (lparam as i16) as i32,
                         ((lparam >> 16) as i16) as i32,
-                        qicut_timeline::qicut_timeline_top(client.bottom) + 54,
+                        qicut_timeline::qicut_timeline_top(client.bottom)
+                            + qicut_timeline::QICUT_TIMELINE_TRACK_AREA_TOP_PX,
                         client.right,
                     );
                     InvalidateRect(hwnd, null(), 0);
@@ -4671,7 +4672,10 @@ unsafe fn qicut_layout_track_state_controls(hwnd: HWND) {
         for (column, left) in lefts.into_iter().enumerate() {
             let id = QICUT_TRACK_CONTROL_BASE + row as u16 * 5 + column as u16;
             let button = unsafe { GetDlgItem(hwnd, i32::from(id)) };
-            let top = timeline_top + 54 + row_offset + ((row_height - 24).max(0) / 2);
+            let top = timeline_top
+                + qicut_timeline::QICUT_TIMELINE_TRACK_AREA_TOP_PX
+                + row_offset
+                + ((row_height - 24).max(0) / 2);
             let label = match (column, track_state) {
                 (0, Some(track)) if track.5 => Some(if track.1 {
                     "Track muted"
@@ -4912,9 +4916,9 @@ unsafe fn qicut_layout_sequence_controls(hwnd: HWND) {
         MoveWindow(
             combo,
             316,
-            qicut_timeline::qicut_timeline_top(client.bottom) + 5,
+            qicut_timeline::qicut_timeline_top(client.bottom) + 8,
             (client.right - 332).clamp(120, 240),
-            25,
+            28,
             1,
         );
         ShowWindow(
@@ -7077,20 +7081,20 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
         ] {
             ShowWindow(GetDlgItem(hwnd, i32::from(id)), SW_HIDE);
         }
-        let mut tool_left = 12;
+        let mut tool_left = 18;
         let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
         let has_project = qicut_editor::qicut_lock_state()
             .is_some_and(|state| !state.canvas_panel_open && state.project.is_some());
         for (id, width) in [
-            (QICUT_BUTTON_TIMELINE_SELECT, 40),
-            (QICUT_BUTTON_SPLIT, 40),
-            (QICUT_BUTTON_TIMELINE_HAND, 40),
-            (QICUT_BUTTON_TIMELINE_TEXT, 40),
-            (QICUT_BUTTON_UNDO, 40),
+            (QICUT_BUTTON_TIMELINE_SELECT, 28),
+            (QICUT_BUTTON_SPLIT, 28),
+            (QICUT_BUTTON_TIMELINE_HAND, 28),
+            (QICUT_BUTTON_TIMELINE_TEXT, 28),
+            (QICUT_BUTTON_UNDO, 28),
             (QICUT_BUTTON_TOGGLE_SNAP, 64),
         ] {
             let control = GetDlgItem(hwnd, i32::from(id));
-            MoveWindow(control, tool_left, timeline_top + 5, width, 24, 1);
+            MoveWindow(control, tool_left, timeline_top + 8, width, 28, 1);
             ShowWindow(
                 control,
                 if has_project && client.right >= 800 {
@@ -13795,7 +13799,8 @@ unsafe fn qicut_track_height_boundary_target(hwnd: HWND, lparam: LPARAM) -> Opti
     if x < 8 || x >= client.right {
         return None;
     }
-    let track_area_top = qicut_timeline::qicut_timeline_top(client.bottom) + 54;
+    let track_area_top = qicut_timeline::qicut_timeline_top(client.bottom)
+        + qicut_timeline::QICUT_TIMELINE_TRACK_AREA_TOP_PX;
     if y < track_area_top
         || y > track_area_top + qicut_timeline::qicut_timeline_track_viewport_height_px()
     {
@@ -13837,7 +13842,8 @@ unsafe fn qicut_begin_track_reorder(hwnd: HWND, lparam: LPARAM) -> bool {
     }
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    let track_area_top = qicut_timeline::qicut_timeline_top(client.bottom) + 54;
+    let track_area_top = qicut_timeline::qicut_timeline_top(client.bottom)
+        + qicut_timeline::QICUT_TIMELINE_TRACK_AREA_TOP_PX;
     if !(track_area_top..track_area_top + qicut_timeline::qicut_timeline_track_viewport_height_px())
         .contains(&y)
     {
@@ -13899,7 +13905,7 @@ unsafe fn qicut_begin_timeline_audio_gain_drag(hwnd: HWND, lparam: LPARAM) -> bo
     let y = ((lparam >> 16) as i16) as i32;
     qicut_editor::qicut_update_timeline_hover_track_pointer(x, y, client.right, client.bottom);
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    let track_area_top = timeline_top + 54;
+    let track_area_top = timeline_top + qicut_timeline::QICUT_TIMELINE_TRACK_AREA_TOP_PX;
     if y < track_area_top || x < QICUT_TIMELINE_CONTENT_LEFT || x >= client.right - 12 {
         return false;
     }
@@ -14024,7 +14030,7 @@ unsafe fn qicut_begin_timeline_fade_drag(hwnd: HWND, lparam: LPARAM) -> bool {
     let x = (lparam as i16) as i32;
     let y = ((lparam >> 16) as i16) as i32;
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    let track_area_top = timeline_top + 54;
+    let track_area_top = timeline_top + qicut_timeline::QICUT_TIMELINE_TRACK_AREA_TOP_PX;
     if y < track_area_top || x < QICUT_TIMELINE_CONTENT_LEFT {
         return false;
     }
@@ -14163,7 +14169,7 @@ unsafe fn qicut_handle_timeline_transition_click(hwnd: HWND, lparam: LPARAM) -> 
     let x = (lparam as i16) as i32;
     let y = ((lparam >> 16) as i16) as i32;
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    let track_area_top = timeline_top + 54;
+    let track_area_top = timeline_top + qicut_timeline::QICUT_TIMELINE_TRACK_AREA_TOP_PX;
     let timeline_left = QICUT_TIMELINE_CONTENT_LEFT;
     let timeline_right = client.right;
     let timeline_width = (timeline_right - timeline_left - 12).max(1) as f64;
@@ -14287,7 +14293,9 @@ unsafe fn qicut_begin_timeline_hand_pan_at(hwnd: HWND, lparam: LPARAM) -> bool {
     let x = (lparam as i16) as i32;
     let y = ((lparam >> 16) as i16) as i32;
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    if !(timeline_top + 26..client.bottom - 25).contains(&y)
+    if !(timeline_top + qicut_timeline::QICUT_TIMELINE_RULER_TOP_PX
+        ..client.bottom - qicut_timeline::QICUT_TIMELINE_BOTTOM_CONTENT_GAP_PX)
+        .contains(&y)
         || !(QICUT_TIMELINE_CONTENT_LEFT..client.right - 12).contains(&x)
     {
         return false;
@@ -14307,12 +14315,14 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
     if y < timeline_top {
         return false;
     }
-    let track_area_top = timeline_top + 54;
+    let track_area_top = timeline_top + qicut_timeline::QICUT_TIMELINE_TRACK_AREA_TOP_PX;
     let Some(mut state) = qicut_editor::qicut_lock_state() else {
         return false;
     };
     if state.timeline_hand_tool_active
-        && (timeline_top + 26..client.bottom - 25).contains(&y)
+        && (timeline_top + qicut_timeline::QICUT_TIMELINE_RULER_TOP_PX
+            ..client.bottom - qicut_timeline::QICUT_TIMELINE_BOTTOM_CONTENT_GAP_PX)
+            .contains(&y)
         && (QICUT_TIMELINE_CONTENT_LEFT..client.right - 12).contains(&x)
     {
         drop(state);
@@ -14336,7 +14346,10 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
     };
     let sequence_id = sequence.id.clone();
     let frame_rate = sequence.frame_rate;
-    if (timeline_top + 5..timeline_top + 26).contains(&y) && (630..817).contains(&x) {
+    if (timeline_top + 8..timeline_top + qicut_timeline::QICUT_TIMELINE_TOOLBAR_HEIGHT_PX)
+        .contains(&y)
+        && (630..817).contains(&x)
+    {
         let has_range = state
             .timeline_range
             .as_ref()
@@ -14532,7 +14545,8 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
     );
     let view_end_us = view_start_us.saturating_add(view_duration_us);
     if y < track_area_top {
-        if !(timeline_top + 26..track_area_top).contains(&y)
+        if !(timeline_top + qicut_timeline::QICUT_TIMELINE_RULER_TOP_PX..track_area_top)
+            .contains(&y)
             || x > timeline_left + timeline_width as i32
         {
             return false;
@@ -15033,7 +15047,7 @@ unsafe fn qicut_handle_timeline_wheel(
     if point.x < 0
         || point.x >= client.right
         || point.y < timeline_top
-        || point.y >= client.bottom - 25
+        || point.y >= client.bottom - qicut_timeline::QICUT_TIMELINE_BOTTOM_CONTENT_GAP_PX
     {
         return false;
     }
@@ -15082,7 +15096,11 @@ fn qicut_timeline_skim_time_at_client(hwnd: HWND, x: i32, y: i32) -> Option<u64>
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    if !(timeline_top + 26..client.bottom - 25).contains(&y) || x < QICUT_TIMELINE_CONTENT_LEFT {
+    if !(timeline_top + qicut_timeline::QICUT_TIMELINE_RULER_TOP_PX
+        ..client.bottom - qicut_timeline::QICUT_TIMELINE_BOTTOM_CONTENT_GAP_PX)
+        .contains(&y)
+        || x < QICUT_TIMELINE_CONTENT_LEFT
+    {
         return None;
     }
     let timeline_right = client.right;
@@ -15127,7 +15145,7 @@ unsafe fn qicut_handle_track_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    let track_area_top = timeline_top + 54;
+    let track_area_top = timeline_top + qicut_timeline::QICUT_TIMELINE_TRACK_AREA_TOP_PX;
     if !(track_area_top..track_area_top + qicut_timeline::qicut_timeline_track_viewport_height_px())
         .contains(&y)
     {
@@ -15174,7 +15192,9 @@ unsafe fn qicut_handle_timeline_context_click(hwnd: HWND, lparam: LPARAM) -> boo
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
     if x < QICUT_TIMELINE_CONTENT_LEFT
         || x >= client.right
-        || !(timeline_top + 26..timeline_top + 54).contains(&y)
+        || !(timeline_top + qicut_timeline::QICUT_TIMELINE_RULER_TOP_PX
+            ..timeline_top + qicut_timeline::QICUT_TIMELINE_TRACK_AREA_TOP_PX)
+            .contains(&y)
     {
         return qicut_handle_timeline_clip_context_click(hwnd, lparam);
     }
@@ -15231,7 +15251,7 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    let track_area_top = timeline_top + 54;
+    let track_area_top = timeline_top + qicut_timeline::QICUT_TIMELINE_TRACK_AREA_TOP_PX;
     let timeline_left = QICUT_TIMELINE_CONTENT_LEFT;
     let timeline_width = (client.right - timeline_left - 12).max(1) as f64;
     if x < timeline_left

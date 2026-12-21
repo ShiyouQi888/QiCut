@@ -8813,6 +8813,7 @@ unsafe fn qicut_draw_timeline(
             state,
             height_override,
         );
+        let track_area_top = top + super::qicut_timeline::QICUT_TIMELINE_TRACK_AREA_TOP_PX;
         let sequence_name = sequence.name.chars().take(16).collect::<String>();
         let track_summary = if visible_rows.len() < sequence.tracks.len() {
             match (visible_rows.first(), visible_rows.last()) {
@@ -8840,7 +8841,7 @@ unsafe fn qicut_draw_timeline(
             qicut_draw_text(
                 hdc,
                 compact_left,
-                top + 10,
+                top + 15,
                 &qicut_canvas_truncate(&compact_summary, compact_characters),
                 QICUT_TEXT,
             );
@@ -8850,9 +8851,9 @@ unsafe fn qicut_draw_timeline(
                 hdc,
                 RECT {
                     left: 630,
-                    top: top + 5,
+                    top: top + 10,
                     right: 684,
-                    bottom: top + 26,
+                    bottom: top + 38,
                 },
                 QICUT_PANEL_ALT,
             );
@@ -8860,9 +8861,9 @@ unsafe fn qicut_draw_timeline(
                 hdc,
                 RECT {
                     left: 688,
-                    top: top + 5,
+                    top: top + 10,
                     right: 752,
-                    bottom: top + 26,
+                    bottom: top + 38,
                 },
                 QICUT_PANEL_ALT,
             );
@@ -8870,15 +8871,15 @@ unsafe fn qicut_draw_timeline(
                 hdc,
                 RECT {
                     left: 755,
-                    top: top + 5,
+                    top: top + 10,
                     right: 817,
-                    bottom: top + 26,
+                    bottom: top + 38,
                 },
                 QICUT_PANEL_ALT,
             );
-            qicut_draw_text(hdc, 641, top + 9, "PLAY", QICUT_ACCENT);
-            qicut_draw_text(hdc, 693, top + 9, "EXPORT", QICUT_TEXT_MUTED);
-            qicut_draw_text(hdc, 763, top + 9, "CLEAR", QICUT_TEXT_MUTED);
+            qicut_draw_text(hdc, 641, top + 17, "PLAY", QICUT_ACCENT);
+            qicut_draw_text(hdc, 693, top + 17, "EXPORT", QICUT_TEXT_MUTED);
+            qicut_draw_text(hdc, 763, top + 17, "CLEAR", QICUT_TEXT_MUTED);
         }
         if let Some((_, range)) = state
             .timeline_range
@@ -8888,7 +8889,7 @@ unsafe fn qicut_draw_timeline(
             qicut_draw_text(
                 hdc,
                 830,
-                top + 10,
+                top + 15,
                 &format!(
                     "RANGE {:.1}-{:.1}s",
                     range.start_us as f64 / 1_000_000.0,
@@ -8920,7 +8921,7 @@ unsafe fn qicut_draw_timeline(
                 summary_left_bound,
                 (summary_right_bound - summary_width).max(summary_left_bound),
             );
-            qicut_draw_text(hdc, summary_left, top + 10, &summary, QICUT_TEXT_MUTED);
+            qicut_draw_text(hdc, summary_left, top + 15, &summary, QICUT_TEXT_MUTED);
         }
         let duration_us = super::qicut_timeline::qicut_timeline_display_duration_us(sequence);
         let timeline_width = (right - track_left - 12).max(1) as f64;
@@ -8944,8 +8945,8 @@ unsafe fn qicut_draw_timeline(
             let rail = RECT {
                 left: bar.left + 34,
                 right: bar.left + 134,
-                top: bar.top + 9,
-                bottom: bar.top + 13,
+                top: bar.top + 12,
+                bottom: bar.top + 16,
             };
             qicut_fill_rect(hdc, rail, QICUT_BORDER);
             qicut_fill_rect(
@@ -8961,19 +8962,19 @@ unsafe fn qicut_draw_timeline(
                 RECT {
                     left: knob - 3,
                     right: knob + 4,
-                    top: bar.top + 5,
-                    bottom: bar.top + 17,
+                    top: bar.top + 8,
+                    bottom: bar.top + 20,
                 },
                 QICUT_TEXT,
             );
             if right >= 1520 && !has_range {
-                qicut_draw_text(hdc, bar.left - 166, top + 8, &zoom_label, QICUT_TEXT_MUTED);
+                qicut_draw_text(hdc, bar.left - 166, top + 15, &zoom_label, QICUT_TEXT_MUTED);
             }
         } else if !has_range {
             qicut_draw_text(
                 hdc,
                 (right - 168).max(track_left + 180),
-                top + 10,
+                top + 15,
                 &zoom_label,
                 QICUT_ACCENT,
             );
@@ -9000,7 +9001,7 @@ unsafe fn qicut_draw_timeline(
                 QiCutTimelineRowLayout {
                     left: track_left,
                     right,
-                    y: top + 54 + row.y_offset,
+                    y: track_area_top + row.y_offset,
                     base_height_px: row.base_height_px,
                     height_px: row.visible_height_px,
                     timeline_width,
@@ -9046,9 +9047,9 @@ unsafe fn qicut_draw_timeline(
             let content_right = (right - 8).max(track_left + 1);
             let ghost_left = left.clamp(track_left, content_right - 1);
             let ghost_right = ghost_left.saturating_add(width_px).min(content_right);
-            let ghost_top = top + 54 + row.y_offset + 3;
+            let ghost_top = track_area_top + row.y_offset + 3;
             let ghost_bottom =
-                (top + 54 + row.y_offset + row.visible_height_px - 3).max(ghost_top + 4);
+                (track_area_top + row.y_offset + row.visible_height_px - 3).max(ghost_top + 4);
             if ghost_right > ghost_left {
                 qicut_fill_rect(
                     hdc,
@@ -9125,7 +9126,7 @@ unsafe fn qicut_draw_timeline(
                             * timeline_width) as i32)
                         .max(ghost_left + 4)
                         .min(content_right);
-                    let ghost_top = top + 54 + row.y_offset + 3;
+                    let ghost_top = track_area_top + row.y_offset + 3;
                     let ghost_bottom = (ghost_top + row.visible_height_px - 6).max(ghost_top + 4);
                     if ghost_right > ghost_left {
                         qicut_fill_rect(
@@ -9204,7 +9205,7 @@ unsafe fn qicut_draw_timeline(
                     let lane_offset = preview
                         .destination_track_index
                         .saturating_sub(source_row.track_index.saturating_add(1));
-                    let source_row_top = top + 54 + source_row.y_offset;
+                    let source_row_top = track_area_top + source_row.y_offset;
                     let lane_offset_px = i32::try_from(lane_offset).unwrap_or(i32::MAX);
                     let band_top = (source_row_top + source_row.visible_height_px
                         - band_height.saturating_mul(lane_offset_px.saturating_add(1)))
@@ -9268,7 +9269,7 @@ unsafe fn qicut_draw_timeline(
                         QiCutTimelineRowLayout {
                             left: track_left,
                             right,
-                            y: top + 54 + destination_row.y_offset + 3,
+                            y: track_area_top + destination_row.y_offset + 3,
                             base_height_px: destination_row.visible_height_px - 6,
                             height_px: destination_row.visible_height_px - 6,
                             timeline_width,
@@ -9288,13 +9289,13 @@ unsafe fn qicut_draw_timeline(
                 visible_rows
                     .iter()
                     .find(|row| row.track_index == insertion_index)
-                    .map(|row| top + 54 + row.y_offset)
+                    .map(|row| track_area_top + row.y_offset)
                     .or_else(|| {
                         visible_rows
                             .iter()
                             .rev()
                             .find(|row| row.track_index.saturating_add(1) == insertion_index)
-                            .map(|row| top + 54 + row.y_offset + row.visible_height_px)
+                            .map(|row| track_area_top + row.y_offset + row.visible_height_px)
                     })
             });
         if let Some(marker_y) = track_reorder_marker_y {
@@ -9386,14 +9387,14 @@ unsafe fn qicut_draw_timeline(
                     / view_duration_us as f64)
                     * timeline_width) as i32;
             let range_right = range_right.max(range_left + 2);
-            let range_bottom = bottom - 25;
+            let range_bottom = bottom - super::qicut_timeline::QICUT_TIMELINE_BOTTOM_CONTENT_GAP_PX;
             qicut_fill_rect(
                 hdc,
                 RECT {
                     left: range_left,
-                    top: top + 46,
+                    top: top + 69,
                     right: range_right,
-                    bottom: top + 48,
+                    bottom: top + 71,
                 },
                 0x00614EFF,
             );
@@ -9402,7 +9403,7 @@ unsafe fn qicut_draw_timeline(
                     hdc,
                     RECT {
                         left: edge_x,
-                        top: top + 46,
+                        top: top + 69,
                         right: edge_x + 2,
                         bottom: range_bottom,
                     },
@@ -9435,9 +9436,9 @@ unsafe fn qicut_draw_timeline(
                 hdc,
                 RECT {
                     left: guide_x,
-                    top: top + 46,
+                    top: top + 69,
                     right: guide_x + 1,
-                    bottom: bottom - 25,
+                    bottom: bottom - super::qicut_timeline::QICUT_TIMELINE_BOTTOM_CONTENT_GAP_PX,
                 },
                 QICUT_WAVEFORM,
             );
@@ -9473,9 +9474,9 @@ unsafe fn qicut_draw_timeline(
                 hdc,
                 RECT {
                     left: marker_x,
-                    top: top + 50,
+                    top: top + 72,
                     right: marker_x + if selected { 2 } else { 1 },
-                    bottom: bottom - 25,
+                    bottom: bottom - super::qicut_timeline::QICUT_TIMELINE_BOTTOM_CONTENT_GAP_PX,
                 },
                 color,
             );
@@ -9483,9 +9484,9 @@ unsafe fn qicut_draw_timeline(
                 hdc,
                 RECT {
                     left: marker_x - 3,
-                    top: top + 43,
+                    top: top + 65,
                     right: marker_x + 4,
-                    bottom: top + 50,
+                    bottom: top + 72,
                 },
                 color,
             );
@@ -9494,9 +9495,9 @@ unsafe fn qicut_draw_timeline(
                     hdc,
                     RECT {
                         left: marker_x - 4,
-                        top: top + 42,
+                        top: top + 64,
                         right: marker_x + 5,
-                        bottom: top + 43,
+                        bottom: top + 65,
                     },
                     color,
                 );
@@ -9512,9 +9513,9 @@ unsafe fn qicut_draw_timeline(
                 hdc,
                 RECT {
                     left: skim_x,
-                    top: top + 46,
+                    top: top + 69,
                     right: skim_x + 1,
-                    bottom: bottom - 25,
+                    bottom: bottom - super::qicut_timeline::QICUT_TIMELINE_BOTTOM_CONTENT_GAP_PX,
                 },
                 QICUT_TEXT_MUTED,
             );
@@ -9528,9 +9529,9 @@ unsafe fn qicut_draw_timeline(
                 hdc,
                 RECT {
                     left: playhead_x,
-                    top: top + 46,
+                    top: top + 69,
                     right: playhead_x + 2,
-                    bottom: bottom - 25,
+                    bottom: bottom - super::qicut_timeline::QICUT_TIMELINE_BOTTOM_CONTENT_GAP_PX,
                 },
                 0x00614EFF,
             );
@@ -9538,9 +9539,9 @@ unsafe fn qicut_draw_timeline(
                 hdc,
                 RECT {
                     left: playhead_x - 5,
-                    top: top + 46,
+                    top: top + 69,
                     right: playhead_x + 7,
-                    bottom: top + 50,
+                    bottom: top + 72,
                 },
                 0x00614EFF,
             );
@@ -9604,16 +9605,16 @@ unsafe fn qicut_draw_time_ruler(
                 hdc,
                 RECT {
                     left: x,
-                    top: top + 46,
+                    top: top + 69,
                     right: x + 1,
-                    bottom: top + 53,
+                    bottom: top + 76,
                 },
                 QICUT_BORDER,
             );
             qicut_draw_text(
                 hdc,
                 x + 3,
-                top + 31,
+                top + 50,
                 &qicut_format_timecode(tick_us),
                 QICUT_TEXT_MUTED,
             );
@@ -9669,7 +9670,7 @@ unsafe fn qicut_draw_timeline_transitions(
     let transition_viewport = super::qicut_timeline::QiCutTimelineTransitionViewport {
         left: viewport.left,
         width: viewport.width,
-        track_area_top: viewport.top + 54,
+        track_area_top: viewport.top + super::qicut_timeline::QICUT_TIMELINE_TRACK_AREA_TOP_PX,
         view_start_us: viewport.view_start_us,
         view_duration_us: viewport.view_duration_us,
     };

@@ -15187,7 +15187,7 @@ pub(super) fn qicut_update_timeline_asset_drop(
     let asset_id = drag.asset_id.clone();
     let sequence_id = drag.sequence_id.clone();
     let timeline_top = super::qicut_timeline::qicut_timeline_top(client_bottom);
-    let track_area_top = timeline_top + 54;
+    let track_area_top = timeline_top + super::qicut_timeline::QICUT_TIMELINE_TRACK_AREA_TOP_PX;
     let timeline_left = super::QICUT_TIMELINE_CONTENT_LEFT;
     let timeline_width = (client_right - timeline_left - 12).max(1) as f64;
     let preview_and_snap = if dragged
@@ -19043,7 +19043,7 @@ pub(super) fn qicut_update_timeline_hover_track_pointer(
     client_height: i32,
 ) -> bool {
     let timeline_top = super::qicut_timeline::qicut_timeline_top(client_height);
-    let track_area_top = timeline_top + 54;
+    let track_area_top = timeline_top + super::qicut_timeline::QICUT_TIMELINE_TRACK_AREA_TOP_PX;
     let hover_y_offset = ((super::QICUT_TIMELINE_CONTENT_LEFT..client_width - 12)
         .contains(&cursor_x)
         && cursor_y >= track_area_top)
@@ -29615,7 +29615,8 @@ pub(super) fn qicut_shell_drop_timeline_target(
         .sequences
         .iter()
         .find(|sequence| &sequence.id == sequence_id)?;
-    let track_area_top = super::qicut_timeline::qicut_timeline_top(client_bottom) + 54;
+    let track_area_top = super::qicut_timeline::qicut_timeline_top(client_bottom)
+        + super::qicut_timeline::QICUT_TIMELINE_TRACK_AREA_TOP_PX;
     let timeline_left = super::QICUT_TIMELINE_CONTENT_LEFT;
     let timeline_width = (client_right - timeline_left - 12).max(1);
     let track_area_bottom =
