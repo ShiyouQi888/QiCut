@@ -114,7 +114,7 @@
 - 截图中的工程标题、4 个素材、序列时长和轨道内容均来自审阅工程。参考图的 12 个素材、4K/24 fps 和更长时间线只用于视觉参照，不作为固定演示数据写入 UI。
 - 本次截图只确认当前构建的布局外观；字幕 Visual 模式及其余剪辑操作仍需要单独的原生交互验收。
 - 2026-12-21 字幕 Visual 检查器复核：从真实字幕审阅工程选中 cue 并打开 Visual 面板后，检查器随编辑模式扩宽到右栏，Scope 与样式字段留在检查器边界内；操作行提供 Apply Visual、Look / FX、CSS 和 Close Visual；`target\QiCut-Caption-Visual-Open-Review-2026-12-21.png` 记录本轮原生窗口截图。该截图确认面板打开和布局，不代表预设菜单选择、范围切换、Apply Visual 或样式保存已完成手工验收。
-- 2026-12-21 字幕 Lines 浏览器增量：底部增加 Edit Cue 与 Add After，均要求单条 cue 选择；Edit Cue 回到主编辑器并同步文本、设置和起止时间，Add After 在当前 cue 结尾通过可撤销事务添加同轨字幕。原生窗口截图 `target\QiCut-Caption-Browser-Buttons-Review-2026-12-21.png` 确认单选状态下按钮空间和启用态；两按钮的实际点击、锁轨禁用与撤销行为尚待人工验收。
+- 2026-12-21 字幕 Lines 浏览器增量：顶部增加 Cut by Transcript 入口，底部增加 Edit Cue 与 Add After，后两项要求单条 cue 选择；Edit Cue 回到主编辑器并同步文本、设置和起止时间，Add After 在当前 cue 结尾通过可撤销事务添加同轨字幕。`target\QiCut-Caption-Browser-Buttons-Review-2026-12-21.png` 确认单选状态下底部按钮空间和启用态；`target\QiCut-Transcript-Handoff-Review-2026-12-21.png` 确认浏览器能打开共享原生文字稿对话框。cue 编辑/新增/删除和文字稿范围剪切的交互撤销尚待人工验收。桌面端翻译语言选择器尚未实现，MCP 翻译能力可用但不等同于该 UI。
 
 ## 检查器验收条件
 
