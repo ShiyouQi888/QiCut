@@ -15770,10 +15770,14 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
     if x < left || y < 47 || y >= timeline_top {
         return false;
     }
-    if qicut_editor::qicut_lock_state().is_none_or(|state| state.selected_clip_id.is_none()) {
+    let has_selected_clip =
+        qicut_editor::qicut_lock_state().is_some_and(|state| state.selected_clip_id.is_some());
+    let has_selected_track_audio = qicut_editor::qicut_selected_track_audio_mix().is_some();
+    if !has_selected_clip && !has_selected_track_audio {
         return false;
     }
-    let visual_properties = qicut_editor::qicut_selected_clip_supports_visual_properties();
+    let visual_properties =
+        has_selected_clip && qicut_editor::qicut_selected_clip_supports_visual_properties();
     if (54..82).contains(&y)
         && let Some((_, (_, mode))) = qicut_workspace_layout::QICUT_INSPECTOR_TABS
             .iter()
@@ -15783,6 +15787,9 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
                 (rect.left..rect.right).contains(&x)
             })
     {
+        if !has_selected_clip && *mode != qicut_editor::QiCutDesktopInspectorMode::Audio {
+            return true;
+        }
         if !visual_properties
             && !matches!(
                 mode,
@@ -15824,6 +15831,35 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let inspector_mode = qicut_editor::qicut_lock_state()
         .map(|state| state.inspector_mode)
         .unwrap_or_default();
+    if !has_selected_clip {
+        if inspector_mode != qicut_editor::QiCutDesktopInspectorMode::Audio {
+            return false;
+        }
+        let adjust_gain = match y {
+            156..=179 => Some(true),
+            186..=209 => Some(false),
+            _ => None,
+        };
+        let Some(adjust_gain) = adjust_gain else {
+            return false;
+        };
+        let start = left + 100;
+        let end = (right - 74).max(start + 8);
+        if !(start - 6..=end + 6).contains(&x) {
+            return false;
+        }
+        let fraction = f64::from(x.clamp(start, end) - start) / f64::from(end - start);
+        let value = if adjust_gain {
+            100.0 * fraction.powi(3)
+        } else {
+            fraction * 2.0 - 1.0
+        };
+        if let Err(error) = qicut_editor::qicut_set_selected_track_audio_mix(adjust_gain, value) {
+            qicut_set_status(format!("Track audio mix update failed: {error}"));
+        }
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return true;
+    }
     if inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Animation
         && qicut_editor::qicut_selected_composition_layer_animation_target()
     {
@@ -16149,6 +16185,30 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let mode = qicut_editor::qicut_lock_state()
         .map(|state| state.inspector_mode)
         .unwrap_or_default();
+    if mode == qicut_editor::QiCutDesktopInspectorMode::Audio
+        && let Some(adjust_gain) = match y {
+            296..=319 => Some(true),
+            326..=349 => Some(false),
+            _ => None,
+        }
+    {
+        let start = left + 100;
+        let end = (right - 74).max(start + 8);
+        if !(start - 6..=end + 6).contains(&x) {
+            return false;
+        }
+        let fraction = f64::from(x.clamp(start, end) - start) / f64::from(end - start);
+        let value = if adjust_gain {
+            100.0 * fraction.powi(3)
+        } else {
+            fraction * 2.0 - 1.0
+        };
+        if let Err(error) = qicut_editor::qicut_set_selected_track_audio_mix(adjust_gain, value) {
+            qicut_set_status(format!("Track audio mix update failed: {error}"));
+        }
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return true;
+    }
     if mode == qicut_editor::QiCutDesktopInspectorMode::Speed
         && (qicut_workspace_layout::QICUT_SPEED_PRESET_TOP
             ..qicut_workspace_layout::QICUT_SPEED_PRESET_TOP

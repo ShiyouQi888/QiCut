@@ -800,6 +800,15 @@ pub struct QiCutTrack {
     pub enabled: bool,
     #[serde(default)]
     pub muted: bool,
+    /// Linear gain multiplier applied to every rendered audio stream on this track.
+    #[serde(
+        default = "qicut_track_audio_gain_default",
+        skip_serializing_if = "qicut_track_audio_gain_is_unity"
+    )]
+    pub audio_gain: f64,
+    /// Stereo balance applied after clip pan, bounded to -1 (left) through 1 (right).
+    #[serde(default, skip_serializing_if = "qicut_track_audio_pan_is_center")]
+    pub audio_pan: f64,
     #[serde(default)]
     pub locked: bool,
     /// Whether the native timeline row is shown at its compact height.
@@ -829,6 +838,18 @@ pub struct QiCutTrack {
 
 fn qicut_track_enabled_default() -> bool {
     true
+}
+
+fn qicut_track_audio_gain_default() -> f64 {
+    1.0
+}
+
+fn qicut_track_audio_gain_is_unity(gain: &f64) -> bool {
+    (*gain - 1.0).abs() < f64::EPSILON
+}
+
+fn qicut_track_audio_pan_is_center(pan: &f64) -> bool {
+    pan.abs() < f64::EPSILON
 }
 
 fn qicut_track_not_collapsed(collapsed: &bool) -> bool {
@@ -4231,6 +4252,8 @@ impl QiCutProject {
                         kind: QiCutTrackKind::Video,
                         enabled: true,
                         muted: false,
+                        audio_gain: 1.0,
+                        audio_pan: 0.0,
                         locked: false,
                         timeline_height_px: None,
                         collapsed: false,
@@ -4250,6 +4273,8 @@ impl QiCutProject {
                         kind: QiCutTrackKind::Audio,
                         enabled: true,
                         muted: false,
+                        audio_gain: 1.0,
+                        audio_pan: 0.0,
                         locked: false,
                         timeline_height_px: None,
                         collapsed: false,
@@ -4797,6 +4822,21 @@ impl QiCutProject {
                         "audio_role_on_caption_track",
                         &format!("{track_path}.audio_role_override"),
                         "Caption tracks cannot override an audio stem role.",
+                    );
+                }
+                if !track.audio_gain.is_finite()
+                    || !(0.0..=100.0).contains(&track.audio_gain)
+                    || !track.audio_pan.is_finite()
+                    || !(-1.0..=1.0).contains(&track.audio_pan)
+                    || (track.kind == QiCutTrackKind::Captions
+                        && ((track.audio_gain - 1.0).abs() >= f64::EPSILON
+                            || track.audio_pan.abs() >= f64::EPSILON))
+                {
+                    push_diagnostic(
+                        &mut diagnostics,
+                        "invalid_track_audio_mix",
+                        &format!("{track_path}.audio_gain"),
+                        "Audio-capable tracks require gain 0..100× and pan -1..1; caption tracks must keep unity gain and centered pan.",
                     );
                 }
                 if let Some(height_px) = track.timeline_height_px

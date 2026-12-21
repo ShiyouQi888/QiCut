@@ -5893,6 +5893,8 @@ fn qicut_workspace_default_track(
         kind,
         enabled: true,
         muted: false,
+        audio_gain: 1.0,
+        audio_pan: 0.0,
         locked: false,
         timeline_height_px: None,
         collapsed: false,
@@ -13910,6 +13912,77 @@ pub(super) fn qicut_create_track(kind: QiCutTrackKind) -> Result<(), String> {
         state.selected_caption_id = None;
     }
     Ok(())
+}
+
+pub(super) fn qicut_selected_track_audio_mix() -> Option<(String, f64, f64)> {
+    let state = qicut_lock_state()?;
+    let project = state.project.as_ref()?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())?;
+    let track = sequence
+        .tracks
+        .iter()
+        .find(|track| Some(&track.id) == state.selected_track_id.as_ref())?;
+    (track.kind != QiCutTrackKind::Captions)
+        .then(|| (track.name.clone(), track.audio_gain, track.audio_pan))
+}
+
+pub(super) fn qicut_set_selected_track_audio_mix(
+    adjust_gain: bool,
+    value: f64,
+) -> Result<(), String> {
+    if !value.is_finite() {
+        return Err("Track audio mix values must be finite".to_owned());
+    }
+    let (track_id, current, next) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+            .ok_or_else(|| "Select a sequence before editing track audio mix".to_owned())?;
+        let track = sequence
+            .tracks
+            .iter()
+            .find(|track| Some(&track.id) == state.selected_track_id.as_ref())
+            .ok_or_else(|| "Select an audio-capable track before editing its mix".to_owned())?;
+        if track.kind == QiCutTrackKind::Captions {
+            return Err("Caption tracks do not support audio mixing".to_owned());
+        }
+        let current = if adjust_gain {
+            track.audio_gain
+        } else {
+            track.audio_pan
+        };
+        let next = if adjust_gain {
+            value.clamp(0.0, 100.0)
+        } else {
+            value.clamp(-1.0, 1.0)
+        };
+        (track.id.clone(), current, next)
+    };
+    if (next - current).abs() < f64::EPSILON {
+        return Ok(());
+    }
+    qicut_apply_command(
+        QiCutEditCommand::SetTrackAudioMix {
+            track_id,
+            gain: adjust_gain.then_some(next),
+            pan: (!adjust_gain).then_some(next),
+        },
+        if adjust_gain {
+            format!("Set track audio gain to {next:.2}×")
+        } else {
+            format!("Set track audio pan to {next:+.1}")
+        },
+    )
 }
 
 pub(super) fn qicut_toggle_visible_track_state(

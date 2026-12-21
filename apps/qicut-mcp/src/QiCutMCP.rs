@@ -5130,6 +5130,18 @@ pub struct QiCutTrackStateInput {
     pub collapsed: Option<bool>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTrackAudioMixInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub track_id: String,
+    /// Linear multiplier from 0 to 100. Omit to leave the current track gain unchanged.
+    pub gain: Option<f64>,
+    /// Stereo balance from -1 (left) through 1 (right). Omit to leave the current track pan unchanged.
+    pub pan: Option<f64>,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum QiCutMcpTrackAudioRole {
@@ -7984,6 +7996,7 @@ impl QiCutMcpServer {
                 "clip.motion_preset.clear",
                 "clip.animation.sample",
                 "track.set_state",
+                "track.set_audio_mix",
                 "track.set_audio_role",
                 "track.set_height",
                 "track.create",
@@ -8212,13 +8225,15 @@ impl QiCutMcpServer {
                 "motion_blur_pipeline": "Every centered temporal sample uses the shared timeline graph and is frame-aligned before linear accumulation; transparent output uses premultiplied alpha, audio remains at the sequence sample rate, and output metadata reports the effective sample count and shutter",
                 "loudness_analysis": "audio.loudness_analysis measures a sequence mix or bounded timeline range with FFmpeg EBU R128 integrated loudness, loudness range, and true peak",
                 "audio_only_export": "audio.export writes the shared final mixed audio bus as stereo 48 kHz WAV, M4A, or MP3; optional timeline ranges and -70 through -5 LUFS targets are supported",
-                "audio_stems_export": "audio.export_stems writes OpenFilm role stems by default, or one source-level file per audible timeline track when group_by is track. Track output names contain a sanitized track name and stable track ID. Role stems classify from an explicit track.set_audio_role override first, then video source, linked-source role folder, asset tags, filename tokens, and the voice fallback. Both modes stage every output before no-overwrite commits and roll back earlier files if a later commit fails. WAV stems use float PCM without mix normalization or limiting.",
+                "audio_stems_export": "audio.export_stems writes OpenFilm role stems by default, or one source-level file per audible timeline track when group_by is track. Track output names contain a sanitized track name and stable track ID. Role stems classify from an explicit track.set_audio_role override first, then video source, linked-source role folder, asset tags, filename tokens, and the voice fallback. Both modes preserve clip/track gain and pan, stage every output before no-overwrite commits, and roll back earlier files if a later commit fails. WAV stems use float PCM without mix normalization or limiting.",
                 "loudness_normalization": "Set loudness_lufs from -70 through -5 on render.export, render.start, or audio.export; video loudness requires include_audio=true; encoded output is remeasured and corrected, with before/after measurements and target status returned",
                 "frame_preview": "PNG image content returned to the caller",
                 "supported_media": ["video", "image", "audio"],
                 "supported_audio_clip_controls": {
                     "gain": "clip.add.audio_gain and clip.set_state.audio_gain; linear multiplier",
-                    "pan": "clip.add.audio_pan and clip.set_state.audio_pan; -1 is left, 0 is center, 1 is right"
+                    "pan": "clip.add.audio_pan and clip.set_state.audio_pan; -1 is left, 0 is center, 1 is right",
+                    "track_gain": "track.set_audio_mix.gain; linear multiplier 0..100 applied after clip gain and animation",
+                    "track_pan": "track.set_audio_mix.pan; -1 is left, 0 is center, 1 is right, applied after clip pan"
                 },
                 "supported_clip_visuals": ["position", "size", "rotation", "rotation_anchor", "transform_3d", "opacity", "object_fit", "object_position", "rectangular_crop_inset"],
                 "supported_layer_visuals": ["position", "size", "rotation", "transform_3d", "rotation_anchor", "opacity", "object_fit", "object_position", "rectangular_crop_inset", "ordered_effects"],
@@ -14078,6 +14093,8 @@ impl QiCutMcpServer {
                     kind: QiCutTrackKind::Video,
                     enabled: true,
                     muted: false,
+                    audio_gain: 1.0,
+                    audio_pan: 0.0,
                     locked: false,
                     timeline_height_px: None,
                     collapsed: false,
@@ -14097,6 +14114,8 @@ impl QiCutMcpServer {
                     kind: QiCutTrackKind::Audio,
                     enabled: true,
                     muted: false,
+                    audio_gain: 1.0,
+                    audio_pan: 0.0,
                     locked: false,
                     timeline_height_px: None,
                     collapsed: false,
@@ -33742,6 +33761,34 @@ impl QiCutMcpServer {
             muted: input.muted,
             locked: input.locked,
             collapsed: input.collapsed,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "track.set_audio_mix",
+        description = "Set one or both persistent mix controls for an audio-capable track (Audio, Video, or Overlay). Gain is a linear multiplier from 0 to 100 and is applied after clip gain and audio-gain animation; pan is -1 left, 0 center, 1 right and is applied after clip pan. Omit a field to keep its current value. Provide gain or pan. Revision-checked and undoable; captions tracks are rejected."
+    )]
+    async fn track_set_audio_mix(
+        &self,
+        Parameters(input): Parameters<QiCutTrackAudioMixInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetTrackAudioMix {
+            track_id: input.track_id,
+            gain: input.gain,
+            pan: input.pan,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

@@ -1511,6 +1511,8 @@ struct QiCutAudioSchedule {
     timeline_start_us: u64,
     playback_rate: QiCutRational,
     sample_rate_hz: u32,
+    track_gain: f64,
+    track_pan: f64,
 }
 
 /// Clone a project for an isolated clip render while keeping its original clip-local animation
@@ -5236,6 +5238,8 @@ impl QiCutRenderEngine {
                             sample_rate_hz: audio
                                 .sample_rate_hz
                                 .unwrap_or(sequence.audio_sample_rate),
+                            track_gain: item.track.audio_gain,
+                            track_pan: item.track.audio_pan,
                         },
                     ));
                     audio_index += 1;
@@ -5255,6 +5259,8 @@ impl QiCutRenderEngine {
                         timeline_start_us: item.clip.start_us,
                         playback_rate: item.clip.playback_rate,
                         sample_rate_hz: audio.sample_rate_hz.unwrap_or(sequence.audio_sample_rate),
+                        track_gain: item.track.audio_gain,
+                        track_pan: item.track.audio_pan,
                     },
                 ));
                 audio_index += 1;
@@ -11180,6 +11186,11 @@ fn qicut_audio_filter(
         |expression| expression.clone(),
     );
     let has_animated_gain = animated_gain.is_some();
+    let audio_gain = if (schedule.track_gain - 1.0).abs() > f64::EPSILON {
+        format!("({audio_gain})*{:.8}", schedule.track_gain)
+    } else {
+        audio_gain
+    };
     if clip.audio_fade_in_us > 0 || clip.audio_fade_out_us > 0 || has_animated_gain {
         let origin_duration_us = if clip.audio_fade_origin_duration_us == 0 {
             schedule.timeline_duration_us
@@ -11214,11 +11225,12 @@ fn qicut_audio_filter(
     } else {
         filter.push_str(&format!(",volume={audio_gain}"));
     }
-    if clip.audio_pan.abs() > f64::EPSILON {
-        filter.push_str(&format!(
-            ",aformat=channel_layouts=stereo,stereotools=balance_out={:.6}",
-            clip.audio_pan
-        ));
+    for pan in [clip.audio_pan, schedule.track_pan] {
+        if pan.abs() > f64::EPSILON {
+            filter.push_str(&format!(
+                ",aformat=channel_layouts=stereo,stereotools=balance_out={pan:.6}"
+            ));
+        }
     }
     let delay_samples =
         u128::from(schedule.timeline_start_us) * u128::from(schedule.sample_rate_hz) / 1_000_000;

@@ -3856,6 +3856,54 @@ unsafe fn qicut_draw_inspector_content(
                     .map(|clip| (sequence, track, clip))
             })
         }) else {
+            let selected_track = project
+                .sequences
+                .iter()
+                .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+                .and_then(|sequence| {
+                    sequence
+                        .tracks
+                        .iter()
+                        .find(|track| Some(&track.id) == state.selected_track_id.as_ref())
+                });
+            if state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Audio
+                && let Some(track) = selected_track
+                    .filter(|track| track.kind != qicut_project::QiCutTrackKind::Captions)
+            {
+                qicut_draw_text(
+                    hdc,
+                    left + 16,
+                    94,
+                    &format!("Track mix · {}", track.name),
+                    QICUT_TEXT,
+                );
+                qicut_draw_inspector_slider(
+                    hdc,
+                    (left, right),
+                    160,
+                    "Track gain",
+                    100.0 * (track.audio_gain / 100.0).cbrt(),
+                    (0.0, 100.0),
+                    &format!("{:.2}×", track.audio_gain),
+                );
+                qicut_draw_inspector_slider(
+                    hdc,
+                    (left, right),
+                    190,
+                    "Track pan",
+                    track.audio_pan,
+                    (-1.0, 1.0),
+                    &format!("{:+.1}", track.audio_pan),
+                );
+                qicut_draw_text(
+                    hdc,
+                    left + 16,
+                    228,
+                    "Applies to every audio clip on this track.",
+                    QICUT_TEXT_MUTED,
+                );
+                return;
+            }
             qicut_draw_text(hdc, left + 16, 92, "NOTHING SELECTED", QICUT_TEXT_MUTED);
             qicut_draw_text(
                 hdc,
@@ -3910,6 +3958,25 @@ unsafe fn qicut_draw_inspector_content(
                     "Fade out: {:.2}s",
                     clip.audio_fade_out_us as f64 / 1_000_000.0
                 ),
+            );
+            qicut_draw_text(hdc, left + 16, 280, "Track mix", QICUT_TEXT);
+            qicut_draw_inspector_slider(
+                hdc,
+                (left, right),
+                300,
+                "Track gain",
+                100.0 * (track.audio_gain / 100.0).cbrt(),
+                (0.0, 100.0),
+                &format!("{:.2}×", track.audio_gain),
+            );
+            qicut_draw_inspector_slider(
+                hdc,
+                (left, right),
+                330,
+                "Track pan",
+                track.audio_pan,
+                (-1.0, 1.0),
+                &format!("{:+.1}", track.audio_pan),
             );
             return;
         }

@@ -346,6 +346,8 @@ fn qicut_settle_relocate(
         audio_role_override: None,
         enabled: true,
         muted: false,
+        audio_gain: 1.0,
+        audio_pan: 0.0,
         locked: false,
         collapsed: false,
         timeline_height_px: None,

@@ -560,6 +560,8 @@ pub(super) fn qicut_apply_timeline_clipboard_paste(
                 kind: track.kind,
                 enabled: true,
                 muted: false,
+                audio_gain: track.audio_gain,
+                audio_pan: track.audio_pan,
                 locked: false,
                 timeline_height_px: track.timeline_height_px,
                 collapsed: track.collapsed,

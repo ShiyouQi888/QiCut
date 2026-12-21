@@ -857,6 +857,11 @@ pub enum QiCutEditCommand {
         locked: Option<bool>,
         collapsed: Option<bool>,
     },
+    SetTrackAudioMix {
+        track_id: String,
+        gain: Option<f64>,
+        pan: Option<f64>,
+    },
     SetTrackAudioRole {
         track_id: String,
         role: Option<qicut_project::QiCutAudioRole>,
@@ -8925,6 +8930,48 @@ fn apply_command(
             }
             Err(QiCutCoreError::NotFound(track_id))
         }
+        QiCutEditCommand::SetTrackAudioMix {
+            track_id,
+            gain,
+            pan,
+        } => {
+            if gain.is_none() && pan.is_none() {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "track audio mix update must set gain or pan".to_owned(),
+                ));
+            }
+            if gain.is_some_and(|value| !value.is_finite() || !(0.0..=100.0).contains(&value)) {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "track audio gain must be finite and between 0 and 100×".to_owned(),
+                ));
+            }
+            if pan.is_some_and(|value| !value.is_finite() || !(-1.0..=1.0).contains(&value)) {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "track audio pan must be finite and between -1 and 1".to_owned(),
+                ));
+            }
+            for sequence in &mut project.sequences {
+                if let Some(track) = sequence
+                    .tracks
+                    .iter_mut()
+                    .find(|track| track.id == track_id)
+                {
+                    if track.kind == QiCutTrackKind::Captions {
+                        return Err(QiCutCoreError::InvalidOperation(
+                            "caption tracks do not support audio mixing".to_owned(),
+                        ));
+                    }
+                    if let Some(gain) = gain {
+                        track.audio_gain = gain;
+                    }
+                    if let Some(pan) = pan {
+                        track.audio_pan = pan;
+                    }
+                    return Ok(vec![sequence.id.clone(), track_id]);
+                }
+            }
+            Err(QiCutCoreError::NotFound(track_id))
+        }
         QiCutEditCommand::SetTrackAudioRole { track_id, role } => {
             for sequence in &mut project.sequences {
                 if let Some(track) = sequence
@@ -9064,6 +9111,8 @@ fn apply_command(
                     kind,
                     enabled: true,
                     muted: false,
+                    audio_gain: 1.0,
+                    audio_pan: 0.0,
                     locked: false,
                     timeline_height_px: None,
                     collapsed: false,
@@ -10317,6 +10366,8 @@ fn apply_command(
                         kind: QiCutTrackKind::Overlay,
                         enabled: true,
                         muted: false,
+                        audio_gain: 1.0,
+                        audio_pan: 0.0,
                         locked: false,
                         timeline_height_px: None,
                         collapsed: false,
@@ -14303,6 +14354,8 @@ fn qicut_apply_audio_detach(
                     kind: QiCutTrackKind::Audio,
                     enabled: true,
                     muted: false,
+                    audio_gain: 1.0,
+                    audio_pan: 0.0,
                     locked: false,
                     timeline_height_px: None,
                     collapsed: false,
