@@ -1201,6 +1201,11 @@ unsafe extern "system" fn qicut_window_proc(
                 } else if command != QICUT_BUTTON_AI_WORKSPACE {
                     SetFocus(hwnd);
                 }
+                if QICUT_CAPTION_STYLE_EDITOR_OPEN.load(Ordering::Relaxed)
+                    || QICUT_CAPTION_VISUAL_EDITOR_OPEN.load(Ordering::Relaxed)
+                {
+                    qicut_sync_caption_style_controls(hwnd);
+                }
                 0
             }
             WM_CTLCOLOREDIT => {
@@ -5107,7 +5112,6 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         QICUT_CAPTION_VISUAL_EDITOR_OPEN.store(false, Ordering::Relaxed);
     }
     let show_caption = panel_visible && has_caption && !style_editor_open && !visual_editor_open;
-    let show_caption_animation = show_caption && available_width >= 220;
     let show_new =
         panel_visible && !has_clip && !has_caption && !style_editor_open && !visual_editor_open;
     let show_styles_toggle = panel_visible && has_caption_track;
@@ -5117,6 +5121,7 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         && (has_caption || visual_editor_requested);
     let show_styles_editor = show_styles_toggle && style_editor_open;
     let show_visual_editor = show_visual_toggle && visual_editor_open;
+    let show_caption_animation = available_width >= 220 && (show_caption || show_visual_editor);
     let caption_style_apply_all = qicut_editor::qicut_caption_style_apply_all();
     let show_caption_style_scope =
         (show_styles_editor || show_visual_editor) && timeline_top >= 350 && available_width >= 330;
@@ -5295,13 +5300,42 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
                     1,
                 );
             }
-        } else if show_styles_editor || show_visual_editor {
+        } else if show_visual_editor {
+            let gap = 6;
+            let button_width = ((available_width - gap * 3) / 4).max(1);
+            let action_x = left + 16;
+            let action_y = styles_button_y;
+            MoveWindow(visual_apply, action_x, action_y, button_width, 28, 1);
+            MoveWindow(
+                animation,
+                action_x + button_width + gap,
+                action_y,
+                button_width,
+                28,
+                1,
+            );
+            MoveWindow(
+                styles_toggle,
+                action_x + (button_width + gap) * 2,
+                action_y,
+                button_width,
+                28,
+                1,
+            );
+            MoveWindow(
+                visual_toggle,
+                action_x + (button_width + gap) * 3,
+                action_y,
+                button_width,
+                28,
+                1,
+            );
+        } else if show_styles_editor {
             let gap = 6;
             let button_width = ((available_width - gap * 2) / 3).max(1);
             let action_x = left + 16;
             let action_y = styles_button_y;
             MoveWindow(styles_apply, action_x, action_y, button_width, 28, 1);
-            MoveWindow(visual_apply, action_x, action_y, button_width, 28, 1);
             MoveWindow(
                 styles_toggle,
                 action_x + button_width + gap,
