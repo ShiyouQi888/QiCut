@@ -117,70 +117,150 @@ fn qicut_page_grid_track_list(
     viewport: (u32, u32),
     font_size: f64,
 ) -> Option<Vec<QiCutOpenFilmGridTrack>> {
+    qicut_page_grid_track_list_with_auto_repeat(value, available, gap, viewport, font_size, true)
+}
+
+fn qicut_page_grid_track_list_with_auto_repeat(
+    value: Option<&str>,
+    available: u32,
+    gap: f64,
+    viewport: (u32, u32),
+    font_size: f64,
+    allow_auto_repeat: bool,
+) -> Option<Vec<QiCutOpenFilmGridTrack>> {
     let value = value.unwrap_or("auto").trim();
     if value.eq_ignore_ascii_case("none") || value.is_empty() {
         return Some(vec![QiCutOpenFilmGridTrack::Auto]);
     }
-    let mut tracks = Vec::new();
-    let mut auto_repeat_seen = false;
-    for token in qicut_page_css_space_tokens(value) {
-        if auto_repeat_seen {
-            return None;
-        }
-        let lower = token.to_ascii_lowercase();
-        let parsed = if lower.starts_with("repeat(") && lower.ends_with(')') {
+
+    let tokens = qicut_page_css_space_tokens(value);
+    let auto_repeats = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(index, token)| {
+            let lower = token.to_ascii_lowercase();
+            if !lower.starts_with("repeat(") || !lower.ends_with(')') {
+                return None;
+            }
             let arguments = qicut_page_grid_split_top_level(&token[7..token.len() - 1], ',');
             if arguments.len() != 2 {
                 return None;
             }
-            let repeat_mode = arguments[0].trim().to_ascii_lowercase();
-            let auto_repeat = matches!(repeat_mode.as_str(), "auto-fit" | "auto-fill");
-            let auto_fit = repeat_mode == "auto-fit";
-            if auto_repeat {
-                if auto_repeat_seen || !tracks.is_empty() {
-                    return None;
-                }
-                auto_repeat_seen = true;
-            }
-            let count = if auto_repeat {
-                1
-            } else {
-                repeat_mode.parse::<usize>().ok()?
-            };
-            if count == 0 || count > 12 {
+            let mode = arguments[0].trim().to_ascii_lowercase();
+            matches!(mode.as_str(), "auto-fit" | "auto-fill").then_some((
+                index,
+                arguments[1],
+                mode == "auto-fit",
+            ))
+        })
+        .collect::<Vec<_>>();
+    if auto_repeats.len() > 1 || (!allow_auto_repeat && !auto_repeats.is_empty()) {
+        return None;
+    }
+
+    if let Some((auto_repeat_index, pattern_value, auto_fit)) = auto_repeats.first().copied() {
+        let mut pattern = Vec::new();
+        for pattern_token in qicut_page_css_space_tokens(pattern_value) {
+            let lower = pattern_token.to_ascii_lowercase();
+            if lower.starts_with("repeat(") {
                 return None;
             }
-            let inner = qicut_page_grid_track_list(
-                Some(arguments[1]),
+            let parsed = qicut_page_grid_track_list_with_auto_repeat(
+                Some(pattern_token),
                 available,
                 0.0,
                 viewport,
                 font_size,
+                false,
             )?;
-            if inner.is_empty() || inner.len() != 1 {
+            if parsed.len() != 1 {
                 return None;
             }
-            if auto_repeat {
-                let minimum = match inner[0] {
-                    QiCutOpenFilmGridTrack::Fixed(size) => size,
-                    QiCutOpenFilmGridTrack::Fraction {
-                        minimum: Some(minimum),
-                        ..
-                    } => minimum,
-                    _ => return None,
-                };
-                if !minimum.is_finite() || minimum <= 0.0 || !gap.is_finite() || gap < 0.0 {
-                    return None;
-                }
-                let count = ((f64::from(available) + gap) / (minimum + gap))
-                    .floor()
-                    .max(1.0) as usize;
-                if count > 12 {
-                    return None;
-                }
-                for _ in 0..count {
-                    let track = if auto_fit {
-                        match inner[0] {
+            pattern.push(parsed[0]);
+            if pattern.len() > 12 {
+                return None;
+            }
+        }
+        if pattern.is_empty() {
+            return None;
+        }
+        let pattern_minimum = pattern
+            .iter()
+            .copied()
+            .map(|track| match track {
+                QiCutOpenFilmGridTrack::Fixed(size) => Some(size),
+                QiCutOpenFilmGridTrack::Fraction {
+                    minimum: Some(minimum),
+                    ..
+                } => Some(minimum),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .sum::<f64>();
+        if !pattern_minimum.is_finite() || pattern_minimum <= 0.0 || !gap.is_finite() || gap < 0.0 {
+            return None;
+        }
+
+        let mut explicit_by_token = Vec::with_capacity(tokens.len());
+        let mut explicit_track_count = 0usize;
+        let mut explicit_minimum = 0.0;
+        for (index, token) in tokens.iter().enumerate() {
+            if index == auto_repeat_index {
+                explicit_by_token.push(None);
+                continue;
+            }
+            let explicit = qicut_page_grid_track_list_with_auto_repeat(
+                Some(token),
+                available,
+                gap,
+                viewport,
+                font_size,
+                false,
+            )?;
+            explicit_track_count = explicit_track_count.checked_add(explicit.len())?;
+            if explicit_track_count > 12 {
+                return None;
+            }
+            explicit_minimum += explicit
+                .iter()
+                .copied()
+                .map(qicut_page_grid_track_minimum)
+                .sum::<f64>();
+            explicit_by_token.push(Some(explicit));
+        }
+        if explicit_track_count >= 12 || !explicit_minimum.is_finite() {
+            return None;
+        }
+
+        let repeat_minimum = pattern_minimum + gap * pattern.len() as f64;
+        if !repeat_minimum.is_finite() || repeat_minimum <= 0.0 {
+            return None;
+        }
+        let explicit_gap_count = if explicit_track_count == 0 {
+            -1.0
+        } else {
+            explicit_track_count.saturating_sub(1) as f64
+        };
+        let available_for_repeat =
+            f64::from(available) - explicit_minimum - gap * explicit_gap_count;
+        let repeat_count = ((available_for_repeat / repeat_minimum).floor().max(1.0)) as usize;
+        let repeated_track_count = pattern.len().checked_mul(repeat_count)?;
+        if repeat_count > 12 || explicit_track_count + repeated_track_count > 12 {
+            return None;
+        }
+
+        let mut tracks = Vec::with_capacity(explicit_track_count + repeated_track_count);
+        for explicit in explicit_by_token {
+            if let Some(explicit) = explicit {
+                tracks.extend(explicit);
+            } else {
+                for _ in 0..repeat_count {
+                    tracks.extend(pattern.iter().copied().map(|track| {
+                        if !auto_fit {
+                            return track;
+                        }
+                        match track {
                             QiCutOpenFilmGridTrack::Fixed(size) => {
                                 QiCutOpenFilmGridTrack::AutoFitFixed(size)
                             }
@@ -188,20 +268,44 @@ fn qicut_page_grid_track_list(
                                 weight,
                                 minimum: Some(minimum),
                             } => QiCutOpenFilmGridTrack::AutoFitFraction { weight, minimum },
-                            _ => return None,
+                            _ => track,
                         }
-                    } else {
-                        inner[0]
-                    };
-                    tracks.push(track);
+                    }));
                 }
-            } else {
-                if inner.len().checked_mul(count)? > 12 {
-                    return None;
-                }
-                for _ in 0..count {
-                    tracks.extend(inner.iter().copied());
-                }
+            }
+        }
+        return (!tracks.is_empty()).then_some(tracks);
+    }
+
+    let mut tracks = Vec::new();
+    for token in tokens {
+        let lower = token.to_ascii_lowercase();
+        let parsed = if lower.starts_with("repeat(") && lower.ends_with(')') {
+            let arguments = qicut_page_grid_split_top_level(&token[7..token.len() - 1], ',');
+            if arguments.len() != 2 {
+                return None;
+            }
+            let repeat_mode = arguments[0].trim().to_ascii_lowercase();
+            let count = repeat_mode.parse::<usize>().ok()?;
+            if count == 0 || count > 12 {
+                return None;
+            }
+            let inner = qicut_page_grid_track_list_with_auto_repeat(
+                Some(arguments[1]),
+                available,
+                0.0,
+                viewport,
+                font_size,
+                false,
+            )?;
+            if inner.is_empty() || inner.len().checked_mul(count)? > 12 {
+                return None;
+            }
+            for _ in 0..count {
+                tracks.extend(inner.iter().copied());
+            }
+            if tracks.len() > 12 {
+                return None;
             }
             continue;
         } else if lower.starts_with("minmax(") && lower.ends_with(')') {
