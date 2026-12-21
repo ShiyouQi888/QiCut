@@ -14,11 +14,12 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             BS_OWNERDRAW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
             ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect, GetDlgItem,
-            GetWindowTextLengthW, GetWindowTextW, IDC_ARROW, LoadCursorW, MoveWindow, PostMessageW,
-            RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow,
-            WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DRAWITEM,
-            WM_KEYDOWN, WM_NCDESTROY, WM_SIZE, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE,
-            WS_EX_DLGMODALFRAME, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+            GetWindowTextLengthW, GetWindowTextW, IDC_ARROW, LoadCursorW, MINMAXINFO, MoveWindow,
+            PostMessageW, RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow,
+            SetWindowTextW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT,
+            WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_GETMINMAXINFO, WM_KEYDOWN, WM_NCDESTROY, WM_SIZE,
+            WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_OVERLAPPEDWINDOW,
+            WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -35,6 +36,7 @@ const QICUT_CUSTOM_MASK_CSS_STATUS: u16 = 4803;
 const QICUT_CUSTOM_MASK_CSS_SAVE: u16 = 4804;
 const QICUT_CUSTOM_MASK_CSS_CLEAR: u16 = 4805;
 const QICUT_CUSTOM_MASK_CSS_CANCEL: u16 = 2;
+const QICUT_CUSTOM_MASK_CSS_ADD_IMAGE: u16 = 4807;
 const QICUT_CUSTOM_MASK_CSS_TEXT_LIMIT: usize = 32_768;
 const QICUT_CUSTOM_MASK_CSS_EM_SETLIMITTEXT: u32 = 0x00c5;
 
@@ -168,6 +170,12 @@ unsafe extern "system" fn qicut_custom_mask_css_window_proc(
                 qicut_layout_controls(window);
                 0
             }
+            WM_GETMINMAXINFO => {
+                let limits = &mut *(lparam as *mut MINMAXINFO);
+                limits.ptMinTrackSize.x = 720;
+                limits.ptMinTrackSize.y = 560;
+                0
+            }
             WM_KEYDOWN if wparam as u32 == u32::from(VK_ESCAPE) => {
                 qicut_close(window);
                 0
@@ -182,6 +190,10 @@ unsafe extern "system" fn qicut_custom_mask_css_window_proc(
                     }
                     (QICUT_CUSTOM_MASK_CSS_CLEAR, 0) => {
                         qicut_clear(window);
+                        0
+                    }
+                    (QICUT_CUSTOM_MASK_CSS_ADD_IMAGE, 0) => {
+                        qicut_add_selected_image_url(window);
                         0
                     }
                     (QICUT_CUSTOM_MASK_CSS_CANCEL, 0) => {
@@ -225,7 +237,7 @@ unsafe fn qicut_create_controls(window: HWND) {
     for (id, text) in [
         (
             QICUT_CUSTOM_MASK_CSS_INFO,
-            "Edit the QiCutCustomMaskCss JSON object. Local url() layers need registered image_asset_ids in CSS layer order.",
+            "Select one image in Media first, then Add selected image. Local URL asset IDs follow CSS layer order.",
         ),
         (QICUT_CUSTOM_MASK_CSS_STATUS, ""),
     ] {
@@ -284,6 +296,7 @@ unsafe fn qicut_create_controls(window: HWND) {
         (QICUT_CUSTOM_MASK_CSS_SAVE, "Save"),
         (QICUT_CUSTOM_MASK_CSS_CLEAR, "Clear mask"),
         (QICUT_CUSTOM_MASK_CSS_CANCEL, "Cancel"),
+        (QICUT_CUSTOM_MASK_CSS_ADD_IMAGE, "Add selected image"),
     ] {
         let text = qicut_wide(text);
         unsafe {
@@ -303,6 +316,14 @@ unsafe fn qicut_create_controls(window: HWND) {
             );
         }
     }
+    let has_selected_image =
+        qicut_snapshot().is_some_and(|snapshot| snapshot.selected_image_asset.is_some());
+    unsafe {
+        EnableWindow(
+            GetDlgItem(window, i32::from(QICUT_CUSTOM_MASK_CSS_ADD_IMAGE)),
+            i32::from(has_selected_image),
+        )
+    };
 }
 
 fn qicut_fill_editor(window: HWND) {
@@ -348,8 +369,16 @@ unsafe fn qicut_layout_controls(window: HWND) {
             GetDlgItem(window, i32::from(QICUT_CUSTOM_MASK_CSS_INFO)),
             margin,
             16,
-            width - margin * 2,
+            width - margin * 2 - 190,
             40,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(window, i32::from(QICUT_CUSTOM_MASK_CSS_ADD_IMAGE)),
+            width - 190,
+            18,
+            170,
+            30,
             1,
         );
         MoveWindow(
@@ -392,6 +421,133 @@ unsafe fn qicut_layout_controls(window: HWND) {
             30,
             1,
         );
+    }
+}
+
+fn qicut_add_selected_image_url(window: HWND) {
+    let Some(snapshot) = qicut_snapshot() else {
+        qicut_set_status(
+            window,
+            "The clip selection is unavailable. Close and reopen this editor.",
+        );
+        return;
+    };
+    let Some((asset_id, display_name)) = snapshot.selected_image_asset else {
+        qicut_set_status(
+            window,
+            "Select one registered image in the Media bin first.",
+        );
+        return;
+    };
+    let text = match qicut_read_editor(window) {
+        Ok(text) => text,
+        Err(error) => {
+            qicut_set_status(window, &error);
+            return;
+        }
+    };
+    let mut value = match serde_json::from_str::<Option<qicut_project::QiCutCustomMaskCss>>(&text) {
+        Ok(Some(value)) => value,
+        Ok(None) => qicut_project::QiCutCustomMaskCss {
+            image: String::new(),
+            image_asset_ids: Vec::new(),
+            composite: None,
+            mode: None,
+            size: None,
+            position: None,
+            repeat: None,
+            origin: None,
+            clip: None,
+        },
+        Err(error) => {
+            qicut_set_status(
+                window,
+                &format!("Fix the current JSON before adding an image layer: {error}"),
+            );
+            return;
+        }
+    };
+    if value.image_asset_ids.len() >= 8 {
+        qicut_set_status(
+            window,
+            "A CSS mask can register at most eight URL image layers.",
+        );
+        return;
+    }
+    if qicut_css_mask_layer_count(&value.image) >= 8 {
+        qicut_set_status(
+            window,
+            "A CSS mask can contain at most eight total image layers.",
+        );
+        return;
+    }
+    let escaped_id = asset_id.replace('\\', "\\\\").replace('"', "\\\"");
+    let url_layer = format!("url(\"qicut-asset://{escaped_id}\")");
+    let separator_length = if value.image.trim().is_empty() { 0 } else { 2 };
+    let next_image_length = value
+        .image
+        .len()
+        .saturating_add(url_layer.len())
+        .saturating_add(separator_length);
+    if next_image_length > 8_192 {
+        qicut_set_status(
+            window,
+            "The custom mask image declaration would exceed 8,192 bytes.",
+        );
+        return;
+    }
+    if !value.image.trim().is_empty() {
+        value.image.push_str(", ");
+    }
+    value.image.push_str(&url_layer);
+    value.image_asset_ids.push(asset_id);
+    match serde_json::to_string_pretty(&value) {
+        Ok(text) => unsafe {
+            let text = qicut_wide(&text);
+            SetWindowTextW(
+                GetDlgItem(window, i32::from(QICUT_CUSTOM_MASK_CSS_EDITOR)),
+                text.as_ptr(),
+            );
+            qicut_set_status(
+                window,
+                &format!("Added {display_name} as the next URL image layer."),
+            );
+        },
+        Err(error) => qicut_set_status(
+            window,
+            &format!("Could not format the updated mask: {error}"),
+        ),
+    }
+}
+
+fn qicut_css_mask_layer_count(value: &str) -> usize {
+    let mut layers = 0_usize;
+    let mut depth = 0_usize;
+    let mut quote = None;
+    let mut escaped = false;
+    for character in value.chars() {
+        if let Some(delimiter) = quote {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == delimiter {
+                quote = None;
+            }
+            continue;
+        }
+        match character {
+            '\'' | '"' => quote = Some(character),
+            '(' => depth = depth.saturating_add(1),
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => layers = layers.saturating_add(1),
+            _ => {}
+        }
+    }
+    if value.trim().is_empty() {
+        0
+    } else {
+        layers.saturating_add(1)
     }
 }
 
@@ -450,6 +606,7 @@ fn qicut_snapshot() -> Option<QiCutDesktopCustomMaskCssSnapshot> {
             clip_id: state.snapshot.clip_id.clone(),
             revision: state.snapshot.revision,
             value: state.snapshot.value.clone(),
+            selected_image_asset: state.snapshot.selected_image_asset.clone(),
         })
 }
 

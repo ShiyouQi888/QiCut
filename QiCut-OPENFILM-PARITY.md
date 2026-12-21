@@ -1,3 +1,5 @@
+2026-12-22 原生 CSS 蒙版素材入口：在 Media 素材库选中单张已登记图片后，可从 Mask 的 CSS 编辑窗口将其追加为下一层 `url()`，并同步按 CSS 层顺序追加 `image_asset_ids`；拒绝超过 8 层和 8,192 字节图像声明。无选中图片或多选时禁用入口；其它 JSON 仍可直接编辑并由工程模型校验。更易用的 URL 层工作流仍通过 revision-checked `SetClipVisual` 撤销事务保存。离线 desktop/MCP check、严格 Clippy、格式、命名、工具清单和 diff 检查通过；没有重启旧版桌面进程，也未运行自动化测试或运行时交互验收。
+
 2026-12-22 原生 CSS 蒙版编辑器键盘路由：自定义蒙版窗口现由 Win32 主消息循环通过 `IsDialogMessageW` 分发控件消息；编辑框可用 Tab 切换操作，Escape 映射到标准 Cancel 按钮，窗口本身保留关闭处理。同步澄清历史 parity 条目：早期“fast mode 0 尚未实现”的判断已被后续 ImageSegmenter C API 集成替代；当前源码与固定模型已存在，但真实 runtime/DLL 推理和 alpha 视觉 QC 仍未验证。`cargo fmt --all -- --check`、离线 desktop/MCP 编译、严格 Clippy、QiCut 命名及 MCP 428 工具清单检查通过；没有重启运行中的旧版桌面进程，也未运行自动化测试。
 
 2026-12-22 原生 CSS 蒙版检查器：Mask 面板新增 CSS 按钮和 QiCut 深色 JSON 编辑窗口，直接读写所选 Video/Overlay 片段的 `custom_mask_css`；保存与清除通过 revision-checked `SetClipVisual` 事务，纳入撤销/重做，工程在窗口打开时被 MCP 修改则拒绝过期提交。编辑器沿用项目字段验证，限制 32,768 个输入字符；URL 图层继续要求按图层顺序登记本地图片资产。同步 MCP API、架构和桌面视觉验收说明。离线 desktop/MCP check、严格 Clippy、格式、命名和差异检查通过；未运行自动化测试，现有桌面进程未重启，因此新窗口的运行时交互与截图验收尚未完成。

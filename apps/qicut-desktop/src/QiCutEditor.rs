@@ -27025,6 +27025,7 @@ pub(super) struct QiCutDesktopCustomMaskCssSnapshot {
     pub(super) clip_id: String,
     pub(super) revision: u64,
     pub(super) value: Option<qicut_project::QiCutCustomMaskCss>,
+    pub(super) selected_image_asset: Option<(String, String)>,
 }
 
 pub(super) fn qicut_selected_clip_custom_mask_css_snapshot()
@@ -27060,11 +27061,32 @@ pub(super) fn qicut_selected_clip_custom_mask_css_snapshot()
     if track.locked {
         return Err("Unlock the selected track before editing its mask".to_owned());
     }
+    let selected_asset_id = (state.selected_asset_ids.len() <= 1)
+        .then_some(state.selected_asset_id.as_deref())
+        .flatten();
+    let selected_image_asset = selected_asset_id
+        .and_then(|asset_id| project.assets.iter().find(|asset| asset.id == asset_id))
+        .filter(|asset| asset.kind == QiCutAssetKind::Image)
+        .map(|asset| {
+            let name = asset.metadata.display_name.clone().unwrap_or_else(|| {
+                asset
+                    .linked_source_path
+                    .as_deref()
+                    .and_then(|path| Path::new(path).file_name())
+                    .or_else(|| Path::new(&asset.relative_path).file_name())
+                    .map_or_else(
+                        || asset.relative_path.clone(),
+                        |name| name.to_string_lossy().into_owned(),
+                    )
+            });
+            (asset.id.clone(), name)
+        });
     Ok(QiCutDesktopCustomMaskCssSnapshot {
         project_id: project.project_id.clone(),
         clip_id: clip.id.clone(),
         revision: project.revision,
         value: clip.visual.custom_mask_css.clone(),
+        selected_image_asset,
     })
 }
 
