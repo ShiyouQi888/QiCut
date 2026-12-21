@@ -528,8 +528,7 @@ pub(super) fn qicut_caption_important_animation_properties(
     spans: &[super::QiCutCaptionTextSpan],
     active_state: Option<QiCutCaptionPseudoState>,
     is_current: bool,
-    base_font_size: u32,
-    canvas_short_edge_px: u32,
+    base_style: &super::QiCutCaptionStyle,
 ) -> QiCutCaptionAnimationProperties {
     let mut properties = QiCutCaptionAnimationProperties::default();
     for rule in rules {
@@ -589,8 +588,9 @@ pub(super) fn qicut_caption_important_animation_properties(
                 "font-size"
                     if qicut_caption_style_css_font_size(
                         value,
-                        base_font_size,
-                        canvas_short_edge_px,
+                        base_style.font_size_px,
+                        base_style.canvas_width_px,
+                        base_style.canvas_height_px,
                     )
                     .is_some() =>
                 {
@@ -600,8 +600,9 @@ pub(super) fn qicut_caption_important_animation_properties(
                     if qicut_caption_animation_font_shorthand(value).is_some_and(|font| {
                         qicut_caption_style_css_font_size(
                             &font.font_size_css,
-                            base_font_size,
-                            canvas_short_edge_px,
+                            base_style.font_size_px,
+                            base_style.canvas_width_px,
+                            base_style.canvas_height_px,
                         )
                         .is_some()
                     }) =>
@@ -614,7 +615,8 @@ pub(super) fn qicut_caption_important_animation_properties(
                     properties.font_size = true;
                 }
                 "letter-spacing"
-                    if qicut_caption_style_css_letter_spacing(value, base_font_size).is_some() =>
+                    if qicut_caption_style_css_letter_spacing(value, base_style.font_size_px)
+                        .is_some() =>
                 {
                     properties.letter_spacing = true;
                 }
@@ -638,8 +640,12 @@ pub(super) fn qicut_caption_important_animation_properties(
                 | "outline-width"
                 | "-webkit-text-stroke"
                 | "-webkit-text-stroke-width"
-                    if qicut_caption_animation_outline_width(property, value, base_font_size)
-                        .is_some() =>
+                    if qicut_caption_animation_outline_width(
+                        property,
+                        value,
+                        base_style.font_size_px,
+                    )
+                    .is_some() =>
                 {
                     properties.outline_width = true;
                 }
@@ -651,7 +657,8 @@ pub(super) fn qicut_caption_important_animation_properties(
                 }
                 "filter"
                     if value.eq_ignore_ascii_case("none")
-                        || qicut_caption_filter_blur_px(value, base_font_size).is_some() =>
+                        || qicut_caption_filter_blur_px(value, base_style.font_size_px)
+                            .is_some() =>
                 {
                     properties.blur = true;
                 }
@@ -966,9 +973,12 @@ fn qicut_caption_animation_font_size_token(value: &str) -> Option<()> {
 }
 
 fn qicut_caption_animation_font_size_unit_token(value: &str) -> Option<()> {
-    let number = ["cqmin", "px", "pt", "em", "%"]
-        .iter()
-        .find_map(|unit| value.strip_suffix(unit))?;
+    let number = [
+        "cqmin", "cqmax", "cqw", "cqh", "cqi", "cqb", "vmin", "vmax", "vw", "vh", "px", "pt", "em",
+        "%",
+    ]
+    .iter()
+    .find_map(|unit| value.strip_suffix(unit))?;
     number
         .parse::<f64>()
         .ok()
@@ -1669,7 +1679,8 @@ pub(super) fn qicut_caption_animation_for_cue(
                     qicut_caption_style_css_font_size(
                         value,
                         base_style.font_size_px,
-                        base_style.canvas_short_edge_px,
+                        base_style.canvas_width_px,
+                        base_style.canvas_height_px,
                     )
                 })
                 .map(f64::from);

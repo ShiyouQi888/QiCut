@@ -89,7 +89,8 @@ struct QiCutCaptionStyle {
     font_family: String,
     font_size_px: u32,
     font_stretch_percent: u8,
-    canvas_short_edge_px: u32,
+    canvas_width_px: u32,
+    canvas_height_px: u32,
     line_height_css: Option<String>,
     letter_spacing_hundredths_px: i32,
     letter_spacing_css: Option<String>,
@@ -117,14 +118,12 @@ struct QiCutCaptionStyle {
 
 impl QiCutCaptionStyle {
     fn default_for_canvas(width: u32, height: u32) -> Self {
-        let canvas_short_edge_px = width.min(height);
         Self {
             font_family: "Arial".to_owned(),
-            font_size_px: (f64::from(canvas_short_edge_px) * 0.04)
-                .round()
-                .clamp(6.0, 400.0) as u32,
+            font_size_px: (f64::from(height) * 0.05).round().clamp(6.0, 400.0) as u32,
             font_stretch_percent: 100,
-            canvas_short_edge_px,
+            canvas_width_px: width,
+            canvas_height_px: height,
             line_height_css: None,
             letter_spacing_hundredths_px: 0,
             letter_spacing_css: None,
@@ -205,9 +204,12 @@ impl QiCutCaptionStyle {
                     }
                 }
                 "font-size" => {
-                    if let Some(size) =
-                        qicut_css_font_size_for_canvas(value, base_size, self.canvas_short_edge_px)
-                    {
+                    if let Some(size) = qicut_css_font_size_for_canvas(
+                        value,
+                        base_size,
+                        self.canvas_width_px,
+                        self.canvas_height_px,
+                    ) {
                         self.font_size_px = size;
                     }
                 }
@@ -1440,9 +1442,12 @@ fn qicut_apply_font_shorthand(style: &mut QiCutCaptionStyle, value: &str, base_s
     let Some(font) = qicut_caption_animation::qicut_caption_animation_font_shorthand(value) else {
         return;
     };
-    let Some(font_size_px) =
-        qicut_css_font_size_for_canvas(&font.font_size_css, base_size, style.canvas_short_edge_px)
-    else {
+    let Some(font_size_px) = qicut_css_font_size_for_canvas(
+        &font.font_size_css,
+        base_size,
+        style.canvas_width_px,
+        style.canvas_height_px,
+    ) else {
         return;
     };
     style.font_family = font.font_family;
@@ -1517,13 +1522,31 @@ pub(super) fn qicut_css_font_size_keyword_multiplier(value: &str) -> Option<f64>
 pub(super) fn qicut_css_font_size_for_canvas(
     value: &str,
     base_size: u32,
-    canvas_short_edge_px: u32,
+    canvas_width_px: u32,
+    canvas_height_px: u32,
 ) -> Option<u32> {
-    let lower = value.to_ascii_lowercase();
-    let Some(number) = lower.strip_suffix("cqmin") else {
+    let lower = value.trim().to_ascii_lowercase();
+    let canvas_short_edge_px = canvas_width_px.min(canvas_height_px);
+    let canvas_long_edge_px = canvas_width_px.max(canvas_height_px);
+    let container_units = [
+        ("cqmin", canvas_short_edge_px),
+        ("cqmax", canvas_long_edge_px),
+        ("cqw", canvas_width_px),
+        ("cqh", canvas_height_px),
+        ("cqi", canvas_width_px),
+        ("cqb", canvas_height_px),
+        ("vmin", canvas_short_edge_px),
+        ("vmax", canvas_long_edge_px),
+        ("vw", canvas_width_px),
+        ("vh", canvas_height_px),
+    ];
+    let Some((number, reference_edge_px)) = container_units
+        .iter()
+        .find_map(|(unit, edge)| lower.strip_suffix(unit).map(|number| (number, *edge)))
+    else {
         return qicut_css_font_size(value, base_size);
     };
-    let size = number.parse::<f64>().ok()? * f64::from(canvas_short_edge_px) / 100.0;
+    let size = number.parse::<f64>().ok()? * f64::from(reference_edge_px) / 100.0;
     (size.is_finite() && (6.0..=400.0).contains(&size)).then_some(size.round() as u32)
 }
 
@@ -2030,8 +2053,7 @@ fn qicut_append_vtt_text_run(
         &run.spans,
         active_state,
         is_current,
-        style.font_size_px,
-        style.canvas_short_edge_px,
+        &style,
     );
     let has_animated_shadow = context.shadow_layer_index.is_some_and(|shadow_index| {
         !important_animation_properties.text_shadow
