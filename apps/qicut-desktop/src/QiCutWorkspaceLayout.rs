@@ -93,13 +93,22 @@ pub(super) fn qicut_transform_inspector_scroll_limit(timeline_top: i32) -> i32 {
 
 pub(super) fn qicut_library_tab_bounds(right: i32, index: usize) -> RECT {
     let width = (right - 16).max(0);
-    // Match the compact, left-aligned tab rhythm in the desktop reference.
-    // Keep the same rectangles for painting and native hit testing.
-    let boundaries = [15, 63, 120, 196, 240, 344];
-    let index = index.min(4);
+    let index = index.min(QICUT_LIBRARY_TABS.len().saturating_sub(1));
+    let (left, right) = if right < 400 {
+        (
+            8 + width * index as i32 / QICUT_LIBRARY_TABS.len() as i32,
+            8 + width * (index as i32 + 1) / QICUT_LIBRARY_TABS.len() as i32,
+        )
+    } else {
+        let boundaries = [15, 63, 120, 196, 240, 344];
+        (
+            8 + width * boundaries[index] / 344,
+            8 + width * boundaries[index + 1] / 344,
+        )
+    };
     RECT {
-        left: 8 + width * boundaries[index] / 344,
-        right: 8 + width * boundaries[index + 1] / 344,
+        left,
+        right,
         top: 54,
         bottom: QICUT_WORKSPACE_TAB_BOTTOM,
     }
