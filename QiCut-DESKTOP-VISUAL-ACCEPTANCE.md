@@ -108,11 +108,12 @@
 - 当前捕获使用 QiCut 工程里的实际内容；素材和工程标题不是写死的旅行演示数据。该截图用于确认布局外观，不能证明分享/协作或所有剪辑交互均已验收。
 - Transform、Color correction、Stabilization 标题旁现显示复位箭头；`target\QiCut-Workspace-Inspector-Reset-Controls.png` 是以五轨审阅工程新编译捕获的 1440 × 900 Win32 窗口。绘制位置已核对，复位点击及撤销结果还没有手工操作验收。
 
-## 2026-12-23 用户参考图复核
+## 2026-12-21 用户参考图复核
 
-- 使用当前桌面程序和 `target\qicut-five-track-review\QiCut.project.json` 重新捕获 `target\QiCut-Workspace-Reference-2026-12-23.png`。1440 × 900 下顶栏约 50 px，上方三栏结束于 y=550，时间线从 y=550 延伸至窗口底部；素材、Program 监视器、Video 检查器和五条轨道的主结构与用户参考图对应。
+- 使用当前桌面程序和 `target\qicut-five-track-review\QiCut.project.json` 重新捕获 `target\QiCut-Workspace-Reference-2026-12-21.png`。1440 × 900 下顶栏约 50 px，上方三栏结束于 y=550，时间线从 y=550 延伸至窗口底部；素材、Program 监视器、Video 检查器和五条轨道的主结构与用户参考图对应。
 - 截图中的工程标题、4 个素材、序列时长和轨道内容均来自审阅工程。参考图的 12 个素材、4K/24 fps 和更长时间线只用于视觉参照，不作为固定演示数据写入 UI。
 - 本次截图只确认当前构建的布局外观；字幕 Visual 模式及其余剪辑操作仍需要单独的原生交互验收。
+- 2026-12-21 字幕 Visual 检查器复核：从真实字幕审阅工程选中 cue 并打开 Visual 面板后，检查器随编辑模式扩宽到右栏，Scope 与样式字段留在检查器边界内；`target\QiCut-Caption-Visual-Open-Review-2026-12-21.png` 记录本轮原生窗口截图。该截图确认面板打开和布局，不代表 Apply Visual、范围切换或样式保存已完成手工验收。
 
 ## 检查器验收条件
 

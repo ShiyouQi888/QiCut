@@ -3830,6 +3830,16 @@ unsafe fn qicut_draw_inspector_content(
             })
         }) {
             let duration = cue.end_us.saturating_sub(cue.start_us);
+            if super::QICUT_CAPTION_VISUAL_EDITOR_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
+                qicut_draw_text(
+                    hdc,
+                    left + 16,
+                    94,
+                    &format!("Caption Visual · {}", track.name),
+                    QICUT_TEXT,
+                );
+                return;
+            }
             let available_width = (right - left - 32).max(1);
             let field_width = ((available_width - 38) / 2).max(1);
             qicut_draw_text(

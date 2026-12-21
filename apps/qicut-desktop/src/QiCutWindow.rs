@@ -108,7 +108,7 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
         BeginPaint, ClientToScreen, CreateSolidBrush, EndPaint, HDC, InvalidateRect, PAINTSTRUCT,
-        ScreenToClient, SetBkColor, SetTextColor, UpdateWindow,
+        ScreenToClient, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT, UpdateWindow,
     },
     System::{Com::CoTaskMemFree, LibraryLoader::GetModuleHandleW},
     UI::{
@@ -145,11 +145,11 @@ use windows_sys::Win32::{
             SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SendMessageW, SetCursor, SetTimer,
             SetWindowTextW, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
             TranslateMessage, WM_CAPTURECHANGED, WM_CHAR, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT,
-            WM_DESTROY, WM_DRAWITEM, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-            WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST,
-            WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN,
-            WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE,
-            WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+            WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+            WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+            WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR,
+            WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD,
+            WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -197,6 +197,7 @@ const QICUT_MENU_RECORD_VOICE_OVER: u32 = 28_100;
 static QICUT_MOUSE_LEAVE_TRACKED: AtomicBool = AtomicBool::new(false);
 static QICUT_MEDIA_SEARCH_PLACEHOLDER: AtomicBool = AtomicBool::new(false);
 static QICUT_EDIT_BACKGROUND_BRUSH: OnceLock<isize> = OnceLock::new();
+static QICUT_STATIC_BACKGROUND_BRUSH: OnceLock<isize> = OnceLock::new();
 static QICUT_PREVIEW_FULLSCREEN_RESTORE_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 pub(super) const QICUT_WM_REFRESH: u32 = 0x8000 + 41;
 pub(super) const QICUT_WM_CAPTION_BATCH_SELECTION: u32 = 0x8000 + 48;
@@ -375,66 +376,78 @@ pub(super) const QICUT_LOCAL_MEDIA_GRID_GAP: i32 = 3;
 const QICUT_PLAYBACK_TIMER: usize = 1;
 const QICUT_INSPECTOR_PREVIEW_TIMER: usize = 2;
 const QICUT_AUDIO_RECORDING_TIMER: usize = 3;
-const QICUT_CONTROL_CAPTION_TEXT: u16 = 4201;
-const QICUT_CONTROL_CAPTION_START: u16 = 4202;
-const QICUT_CONTROL_CAPTION_END: u16 = 4203;
-const QICUT_CONTROL_CAPTION_SAVE: u16 = 4204;
-const QICUT_CONTROL_CAPTION_NEW: u16 = 4205;
-const QICUT_CONTROL_CAPTION_STYLES_TEXT: u16 = 4206;
-const QICUT_CONTROL_CAPTION_STYLES_TOGGLE: u16 = 4207;
-const QICUT_CONTROL_CAPTION_STYLES_APPLY: u16 = 4208;
-const QICUT_CONTROL_CAPTION_ANIMATION: u16 = 4209;
-const QICUT_CONTROL_CAPTION_PLACEMENT: u16 = 4210;
-const QICUT_CONTROL_CAPTION_STYLE_SCOPE: u16 = 4211;
-const QICUT_CONTROL_CAPTION_VISUAL_FONT: u16 = 4290;
-const QICUT_CONTROL_CAPTION_VISUAL_SIZE: u16 = 4291;
-const QICUT_CONTROL_CAPTION_VISUAL_COLOR: u16 = 4292;
-const QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND: u16 = 4293;
-const QICUT_CONTROL_CAPTION_VISUAL_APPLY: u16 = 4294;
-const QICUT_CONTROL_CAPTION_VISUAL_FONT_LABEL: u16 = 4295;
-const QICUT_CONTROL_CAPTION_VISUAL_SIZE_LABEL: u16 = 4296;
-const QICUT_CONTROL_CAPTION_VISUAL_COLOR_LABEL: u16 = 4297;
-const QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_LABEL: u16 = 4298;
-const QICUT_CONTROL_CAPTION_VISUAL_WEIGHT: u16 = 4400;
-const QICUT_CONTROL_CAPTION_VISUAL_FONT_STYLE: u16 = 4401;
-const QICUT_CONTROL_CAPTION_VISUAL_UNDERLINE: u16 = 4402;
-const QICUT_CONTROL_CAPTION_VISUAL_STRIKE: u16 = 4403;
-const QICUT_CONTROL_CAPTION_VISUAL_OUTLINE_WIDTH: u16 = 4404;
-const QICUT_CONTROL_CAPTION_VISUAL_OUTLINE_COLOR: u16 = 4405;
-const QICUT_CONTROL_CAPTION_VISUAL_WEIGHT_LABEL: u16 = 4406;
-const QICUT_CONTROL_CAPTION_VISUAL_FONT_STYLE_LABEL: u16 = 4407;
-const QICUT_CONTROL_CAPTION_VISUAL_UNDERLINE_LABEL: u16 = 4408;
-const QICUT_CONTROL_CAPTION_VISUAL_STRIKE_LABEL: u16 = 4409;
-const QICUT_CONTROL_CAPTION_VISUAL_OUTLINE_WIDTH_LABEL: u16 = 4410;
-const QICUT_CONTROL_CAPTION_VISUAL_OUTLINE_COLOR_LABEL: u16 = 4411;
-const QICUT_CONTROL_CAPTION_VISUAL_OPACITY: u16 = 4420;
-const QICUT_CONTROL_CAPTION_VISUAL_LETTER_SPACING: u16 = 4421;
-const QICUT_CONTROL_CAPTION_VISUAL_OPACITY_LABEL: u16 = 4422;
-const QICUT_CONTROL_CAPTION_VISUAL_LETTER_SPACING_LABEL: u16 = 4423;
-const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET: u16 = 4430;
-const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_BLUR: u16 = 4431;
-const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR: u16 = 4432;
-const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET_LABEL: u16 = 4433;
-const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_BLUR_LABEL: u16 = 4434;
-const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR_LABEL: u16 = 4435;
-const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET_Y: u16 = 4436;
-const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET_Y_LABEL: u16 = 4437;
-const QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT: u16 = 4442;
-const QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT_LABEL: u16 = 4443;
-const QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH: u16 = 4444;
-const QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH_LABEL: u16 = 4445;
-const QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS: u16 = 4446;
-const QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS_LABEL: u16 = 4447;
-const QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM: u16 = 4448;
-const QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM_LABEL: u16 = 4449;
-const QICUT_CONTROL_CAPTION_SETTINGS: u16 = 4440;
-const QICUT_CONTROL_CAPTION_BROWSER: u16 = 4450;
-const QICUT_CONTROL_CAPTION_SETTINGS_LABEL: u16 = 4441;
-const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS: u16 = 4452;
-const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS_LABEL: u16 = 4453;
-const QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS: u16 = 4454;
-const QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS_LABEL: u16 = 4455;
-const QICUT_CONTROL_CAPTION_VISUAL_TOGGLE: u16 = 4456;
+const QICUT_CONTROL_CAPTION_TEXT: u16 = 14201;
+const QICUT_CONTROL_CAPTION_START: u16 = 14202;
+const QICUT_CONTROL_CAPTION_END: u16 = 14203;
+const QICUT_CONTROL_CAPTION_SAVE: u16 = 14204;
+const QICUT_CONTROL_CAPTION_NEW: u16 = 14205;
+const QICUT_CONTROL_CAPTION_STYLES_TEXT: u16 = 14206;
+const QICUT_CONTROL_CAPTION_STYLES_TOGGLE: u16 = 14207;
+const QICUT_CONTROL_CAPTION_STYLES_APPLY: u16 = 14208;
+const QICUT_CONTROL_CAPTION_ANIMATION: u16 = 14209;
+const QICUT_CONTROL_CAPTION_PLACEMENT: u16 = 14210;
+const QICUT_CONTROL_CAPTION_STYLE_SCOPE: u16 = 14211;
+const QICUT_CONTROL_CAPTION_VISUAL_FONT: u16 = 14290;
+const QICUT_CONTROL_CAPTION_VISUAL_SIZE: u16 = 14291;
+const QICUT_CONTROL_CAPTION_VISUAL_COLOR: u16 = 14292;
+const QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND: u16 = 14293;
+const QICUT_CONTROL_CAPTION_VISUAL_APPLY: u16 = 14294;
+const QICUT_CONTROL_CAPTION_VISUAL_FONT_LABEL: u16 = 14295;
+const QICUT_CONTROL_CAPTION_VISUAL_SIZE_LABEL: u16 = 14296;
+const QICUT_CONTROL_CAPTION_VISUAL_COLOR_LABEL: u16 = 14297;
+const QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_LABEL: u16 = 14298;
+const QICUT_CONTROL_CAPTION_VISUAL_WEIGHT: u16 = 14400;
+const QICUT_CONTROL_CAPTION_VISUAL_FONT_STYLE: u16 = 14401;
+const QICUT_CONTROL_CAPTION_VISUAL_UNDERLINE: u16 = 14402;
+const QICUT_CONTROL_CAPTION_VISUAL_STRIKE: u16 = 14403;
+const QICUT_CONTROL_CAPTION_VISUAL_OUTLINE_WIDTH: u16 = 14404;
+const QICUT_CONTROL_CAPTION_VISUAL_OUTLINE_COLOR: u16 = 14405;
+const QICUT_CONTROL_CAPTION_VISUAL_WEIGHT_LABEL: u16 = 14406;
+const QICUT_CONTROL_CAPTION_VISUAL_FONT_STYLE_LABEL: u16 = 14407;
+const QICUT_CONTROL_CAPTION_VISUAL_UNDERLINE_LABEL: u16 = 14408;
+const QICUT_CONTROL_CAPTION_VISUAL_STRIKE_LABEL: u16 = 14409;
+const QICUT_CONTROL_CAPTION_VISUAL_OUTLINE_WIDTH_LABEL: u16 = 14410;
+const QICUT_CONTROL_CAPTION_VISUAL_OUTLINE_COLOR_LABEL: u16 = 14411;
+const QICUT_CONTROL_CAPTION_VISUAL_OPACITY: u16 = 14420;
+const QICUT_CONTROL_CAPTION_VISUAL_LETTER_SPACING: u16 = 14421;
+const QICUT_CONTROL_CAPTION_VISUAL_OPACITY_LABEL: u16 = 14422;
+const QICUT_CONTROL_CAPTION_VISUAL_LETTER_SPACING_LABEL: u16 = 14423;
+const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET: u16 = 14430;
+const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_BLUR: u16 = 14431;
+const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR: u16 = 14432;
+const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET_LABEL: u16 = 14433;
+const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_BLUR_LABEL: u16 = 14434;
+const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR_LABEL: u16 = 14435;
+const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET_Y: u16 = 14436;
+const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET_Y_LABEL: u16 = 14437;
+const QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT: u16 = 14442;
+const QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT_LABEL: u16 = 14443;
+const QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH: u16 = 14444;
+const QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH_LABEL: u16 = 14445;
+const QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS: u16 = 14446;
+const QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS_LABEL: u16 = 14447;
+const QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM: u16 = 14448;
+const QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM_LABEL: u16 = 14449;
+const QICUT_CONTROL_CAPTION_SETTINGS: u16 = 14440;
+const QICUT_CONTROL_CAPTION_BROWSER: u16 = 14450;
+const QICUT_CONTROL_CAPTION_SETTINGS_LABEL: u16 = 14441;
+const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS: u16 = 14452;
+const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS_LABEL: u16 = 14453;
+const QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS: u16 = 14454;
+const QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS_LABEL: u16 = 14455;
+const QICUT_CONTROL_CAPTION_VISUAL_TOGGLE: u16 = 14495;
+const QICUT_OWNER_DRAW_CAPTION_BUTTONS: [u16; 10] = [
+    QICUT_CONTROL_CAPTION_SAVE,
+    QICUT_CONTROL_CAPTION_BROWSER,
+    QICUT_CONTROL_CAPTION_NEW,
+    QICUT_CONTROL_CAPTION_STYLES_TOGGLE,
+    QICUT_CONTROL_CAPTION_VISUAL_TOGGLE,
+    QICUT_CONTROL_CAPTION_STYLES_APPLY,
+    QICUT_CONTROL_CAPTION_ANIMATION,
+    QICUT_CONTROL_CAPTION_PLACEMENT,
+    QICUT_CONTROL_CAPTION_VISUAL_APPLY,
+    QICUT_CONTROL_CAPTION_STYLE_SCOPE,
+];
 const QICUT_EM_SETLIMITTEXT: u32 = 0x00c5;
 const QICUT_CAPTION_STYLES_TEXT_LIMIT: usize = 65_536;
 const QICUT_CAPTION_SHADOW_LAYERS_TEXT_LIMIT: usize = 8_192;
@@ -1206,6 +1219,13 @@ unsafe extern "system" fn qicut_window_proc(
                 SetBkColor(dc, qicut_workspace_layout::QICUT_CANVAS);
                 *QICUT_EDIT_BACKGROUND_BRUSH
                     .get_or_init(|| CreateSolidBrush(qicut_workspace_layout::QICUT_CANVAS) as isize)
+            }
+            WM_CTLCOLORSTATIC => {
+                let dc = wparam as HDC;
+                SetTextColor(dc, qicut_workspace_layout::QICUT_TEXT_MUTED);
+                SetBkMode(dc, TRANSPARENT as i32);
+                *QICUT_STATIC_BACKGROUND_BRUSH
+                    .get_or_init(|| CreateSolidBrush(qicut_workspace_layout::QICUT_PANEL) as isize)
             }
             WM_DRAWITEM => {
                 if qicut_toolbar::qicut_draw_item(wparam as u16, lparam as *const DRAWITEMSTRUCT)
@@ -3657,55 +3677,40 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
     for (id, label) in [
         (QICUT_CONTROL_CAPTION_SETTINGS_LABEL, "Cue placement"),
         (QICUT_CONTROL_CAPTION_VISUAL_FONT_LABEL, "Font family"),
-        (QICUT_CONTROL_CAPTION_VISUAL_SIZE_LABEL, "Font size px"),
+        (QICUT_CONTROL_CAPTION_VISUAL_SIZE_LABEL, "Size px"),
         (QICUT_CONTROL_CAPTION_VISUAL_COLOR_LABEL, "Text color"),
         (QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_LABEL, "Background"),
         (QICUT_CONTROL_CAPTION_VISUAL_WEIGHT_LABEL, "Weight"),
-        (QICUT_CONTROL_CAPTION_VISUAL_FONT_STYLE_LABEL, "Font style"),
+        (QICUT_CONTROL_CAPTION_VISUAL_FONT_STYLE_LABEL, "Style"),
         (QICUT_CONTROL_CAPTION_VISUAL_UNDERLINE_LABEL, "Underline"),
         (QICUT_CONTROL_CAPTION_VISUAL_STRIKE_LABEL, "Strike"),
-        (
-            QICUT_CONTROL_CAPTION_VISUAL_OUTLINE_WIDTH_LABEL,
-            "Outline px/em",
-        ),
+        (QICUT_CONTROL_CAPTION_VISUAL_OUTLINE_WIDTH_LABEL, "Outline"),
         (
             QICUT_CONTROL_CAPTION_VISUAL_OUTLINE_COLOR_LABEL,
-            "Outline color",
+            "Edge color",
         ),
         (QICUT_CONTROL_CAPTION_VISUAL_OPACITY_LABEL, "Opacity %"),
-        (
-            QICUT_CONTROL_CAPTION_VISUAL_LETTER_SPACING_LABEL,
-            "Tracking px/em",
-        ),
-        (
-            QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET_LABEL,
-            "Shadow X px/em",
-        ),
+        (QICUT_CONTROL_CAPTION_VISUAL_LETTER_SPACING_LABEL, "Track"),
+        (QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET_LABEL, "Shadow X"),
         (
             QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET_Y_LABEL,
-            "Shadow Y px/em",
+            "Shadow Y",
         ),
-        (
-            QICUT_CONTROL_CAPTION_VISUAL_SHADOW_BLUR_LABEL,
-            "Shadow blur px/em",
-        ),
+        (QICUT_CONTROL_CAPTION_VISUAL_SHADOW_BLUR_LABEL, "Blur"),
         (
             QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR_LABEL,
             "Shadow color",
         ),
-        (
-            QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT_LABEL,
-            "Line height ×",
-        ),
-        (QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH_LABEL, "Stretch %"),
+        (QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT_LABEL, "Leading"),
+        (QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH_LABEL, "Stretch"),
         (QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS_LABEL, "Small caps"),
         (
             QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM_LABEL,
-            "Text transform",
+            "Text case",
         ),
         (
             QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS_LABEL,
-            "Box radius em",
+            "Radius",
         ),
         (
             QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS_LABEL,
@@ -3770,13 +3775,7 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
                 0,
                 class.as_ptr(),
                 caption.as_ptr(),
-                WS_CHILD
-                    | WS_TABSTOP
-                    | if id == QICUT_CONTROL_CAPTION_NEW {
-                        BS_OWNERDRAW as u32
-                    } else {
-                        0
-                    },
+                WS_CHILD | WS_TABSTOP | BS_OWNERDRAW as u32,
                 0,
                 0,
                 0,
@@ -5071,11 +5070,7 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
     unsafe { GetClientRect(hwnd, &mut client) };
     let style_editor_requested = QICUT_CAPTION_STYLE_EDITOR_OPEN.load(Ordering::Relaxed);
     let visual_editor_requested = QICUT_CAPTION_VISUAL_EDITOR_OPEN.load(Ordering::Relaxed);
-    let panel_width = if style_editor_requested || visual_editor_requested {
-        420
-    } else {
-        280
-    };
+    let panel_width = qicut_editor::qicut_inspector_panel_width(client.right);
     let left = (client.right - panel_width).max(390);
     let available_width = (client.right - left - 32).max(1);
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
@@ -5330,10 +5325,18 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         MoveWindow(new_cue, left + 16, 136, 120, 28, 1);
         MoveWindow(
             style_scope,
-            left + 132,
-            104,
-            (available_width - 116).max(1),
-            28,
+            if visual_editor_open {
+                left + 16
+            } else {
+                left + 132
+            },
+            112,
+            if visual_editor_open {
+                available_width
+            } else {
+                (available_width - 116).max(1)
+            },
+            24,
             1,
         );
         MoveWindow(shadow_layers_label, left + 16, 426, 120, 22, 1);
@@ -5357,7 +5360,7 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         }
         MoveWindow(caption_browser, left + 16, 340, available_width, 28, 1);
         for index in 0..visual_fields.len() {
-            let row_y = 136 + (index / 2) as i32 * 26;
+            let row_y = if visual_editor_open { 142 } else { 136 } + (index / 2) as i32 * 26;
             let column = (index % 2) as i32;
             let cell_width = ((available_width - 8) / 2).max(1);
             let cell_left = left + 16 + column * (cell_width + 8);
@@ -5438,7 +5441,11 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         ShowWindow(save, if show_caption { SW_SHOW } else { SW_HIDE });
         ShowWindow(
             caption_browser,
-            if show_styles_toggle && !style_editor_open && timeline_top >= 376 {
+            if show_styles_toggle
+                && !style_editor_open
+                && !visual_editor_open
+                && timeline_top >= 376
+            {
                 SW_SHOW
             } else {
                 SW_HIDE

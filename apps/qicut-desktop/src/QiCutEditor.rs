@@ -22974,7 +22974,8 @@ pub(super) fn qicut_color_style_hover_preview_playback_allowed(state: &QiCutDesk
     state.playback.is_none()
 }
 pub(super) fn qicut_inspector_panel_width(client_width: i32) -> i32 {
-    let wide = QICUT_WIDE_COLOR_STYLES_PANEL_ACTIVE.load(Ordering::Relaxed);
+    let wide = QICUT_WIDE_COLOR_STYLES_PANEL_ACTIVE.load(Ordering::Relaxed)
+        || super::QICUT_CAPTION_VISUAL_EDITOR_OPEN.load(Ordering::Relaxed);
     let preferred_width = (client_width
         * super::qicut_workspace_splitters::qicut_workspace_inspector_panel_percent_tenths(wide)
         / 1_000)
@@ -22984,6 +22985,7 @@ pub(super) fn qicut_inspector_panel_width(client_width: i32) -> i32 {
 
 pub(super) fn qicut_inspector_is_wide() -> bool {
     QICUT_WIDE_COLOR_STYLES_PANEL_ACTIVE.load(Ordering::Relaxed)
+        || super::QICUT_CAPTION_VISUAL_EDITOR_OPEN.load(Ordering::Relaxed)
 }
 
 pub(super) fn qicut_color_style_grid_columns(panel_width: i32) -> usize {

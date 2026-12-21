@@ -184,7 +184,7 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
         && id != super::QICUT_CONTROL_PREVIEW_FIT
         && id != super::QICUT_CONTROL_PREVIEW_QUALITY
         && id != super::QICUT_CONTROL_PREVIEW_FULLSCREEN
-        && id != super::QICUT_CONTROL_CAPTION_NEW
+        && !super::QICUT_OWNER_DRAW_CAPTION_BUTTONS.contains(&id)
         && id != super::QICUT_BUTTON_MORE_COMMANDS
         && id != super::QICUT_BUTTON_SHARE
         && id != super::QICUT_BUTTON_UNDO
@@ -244,9 +244,15 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
         super::QICUT_BUTTON_TIMELINE_HAND => super::qicut_editor::qicut_timeline_hand_tool_active(),
         _ => false,
     };
+    let caption_editor_active = (id == super::QICUT_CONTROL_CAPTION_VISUAL_TOGGLE
+        && super::QICUT_CAPTION_VISUAL_EDITOR_OPEN.load(std::sync::atomic::Ordering::Relaxed))
+        || (id == super::QICUT_CONTROL_CAPTION_STYLES_TOGGLE
+            && super::QICUT_CAPTION_STYLE_EDITOR_OPEN.load(std::sync::atomic::Ordering::Relaxed));
     let accent = id == super::QICUT_BUTTON_EXPORT
         || id == super::QICUT_BUTTON_PLAY_PAUSE
         || id == super::QICUT_CONTROL_CAPTION_NEW
+        || id == super::QICUT_CONTROL_CAPTION_VISUAL_APPLY
+        || caption_editor_active
         || active_timeline_tool;
     let background = if pressed {
         super::qicut_workspace_layout::QICUT_ACCENT_PRESSED
