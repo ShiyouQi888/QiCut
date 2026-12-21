@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutComposition, QiCutEffect, QiCutFontStyle,
     QiCutLayer, QiCutLayerContent, QiCutObjectFit, QiCutProject, QiCutShape, QiCutTextAlign,
@@ -209,6 +210,14 @@ fn qicut_openfilm_composition_layer_animations_are_supported(
                     QiCutAnimatedProperty::BackgroundGradientPosition
                         | QiCutAnimatedProperty::BackgroundGradientSize
                         | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
+                ),
+                QiCutLayerContent::Svg {
+                    background_gradient: None,
+                    ..
+                } => matches!(
+                    track.property,
+                    QiCutAnimatedProperty::BackgroundImagePosition
+                        | QiCutAnimatedProperty::BackgroundImageSize
                 ),
                 _ => false,
             }
@@ -758,6 +767,14 @@ pub(super) fn qicut_openfilm_static_composition_page_estimated_bytes(
                             qicut_openfilm_svg_trim_selector_css(0, dash_length).len(),
                         );
                     }
+                } else if layer.animations.iter().any(|track| {
+                    matches!(
+                        track.property,
+                        QiCutAnimatedProperty::BackgroundImagePosition
+                            | QiCutAnimatedProperty::BackgroundImageSize
+                    )
+                }) {
+                    bytes = bytes.saturating_add(svg.len().saturating_mul(2));
                 }
                 bytes
             }
@@ -1374,6 +1391,33 @@ c.globalAlpha=1; c.filter="none"; }} }};</script>
                 background_gradient,
             } => {
                 if background_gradient.is_some() {
+                    page.push_str(&format!(
+                        "<div id=\"qicut-page-layer-{index:04}\" style=\"{}\"></div>\n",
+                        qicut_openfilm_page_escape_attribute(&styles.join(";"))
+                    ));
+                } else if layer.animations.iter().any(|track| {
+                    matches!(
+                        track.property,
+                        QiCutAnimatedProperty::BackgroundImagePosition
+                            | QiCutAnimatedProperty::BackgroundImageSize
+                    )
+                }) {
+                    let image = STANDARD.encode(svg.as_bytes());
+                    styles.push(format!(
+                        "background-image:url('data:image/svg+xml;base64,{image}')"
+                    ));
+                    styles.push("background-repeat:no-repeat".to_owned());
+                    let background_size = match visual.fit {
+                        QiCutObjectFit::Contain => "contain",
+                        QiCutObjectFit::Cover => "cover",
+                        QiCutObjectFit::Fill => "100% 100%",
+                    };
+                    styles.push(format!("background-size:{background_size}"));
+                    styles.push(format!(
+                        "background-position:{}% {}%",
+                        qicut_openfilm_number(visual.object_position.x_percent),
+                        qicut_openfilm_number(visual.object_position.y_percent)
+                    ));
                     page.push_str(&format!(
                         "<div id=\"qicut-page-layer-{index:04}\" style=\"{}\"></div>\n",
                         qicut_openfilm_page_escape_attribute(&styles.join(";"))

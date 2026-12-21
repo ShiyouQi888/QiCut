@@ -6135,7 +6135,7 @@ impl QiCutRenderEngine {
                             ) && !track.keyframes.is_empty()
                         })
                         .collect::<Vec<_>>();
-                    let has_animation =
+                    let has_animated_svg_source =
                         trim_track.is_some() || !background_gradient_tracks.is_empty();
                     let (path, width, height) = if let Some(fill) = background_gradient
                         && !background_gradient_tracks.is_empty()
@@ -6198,7 +6198,7 @@ impl QiCutRenderEngine {
                     };
                     let input_index = next_input_index;
                     next_input_index += 1;
-                    if !has_animation {
+                    if !has_animated_svg_source {
                         input_args.extend([
                             OsString::from("-loop"),
                             OsString::from("1"),
@@ -6214,19 +6214,92 @@ impl QiCutRenderEngine {
                         width,
                         height,
                     );
-                    let fit = qicut_object_fit_filter(
-                        layer.visual.fit,
-                        layer.visual.object_position,
-                        width_px,
-                        height_px,
-                    );
-                    (
-                        width_px,
-                        height_px,
-                        format!(
-                            "[{input_index}:v:0]trim=duration={duration},setpts=PTS-STARTPTS,fps={rate},{fit},setsar=1,format=rgba[qicut_layer_source_{index}]"
-                        ),
-                    )
+                    let image_size_track = layer.animations.iter().find(|track| {
+                        track.property == QiCutAnimatedProperty::BackgroundImageSize
+                            && !track.keyframes.is_empty()
+                    });
+                    let image_position_track = layer.animations.iter().find(|track| {
+                        track.property == QiCutAnimatedProperty::BackgroundImagePosition
+                            && !track.keyframes.is_empty()
+                    });
+                    let source_filter = image_size_track
+                        .and_then(|track| {
+                            let size_x =
+                                qicut_animation_expression(track, "t", QiCutAnimationComponent::X)?;
+                            let size_y =
+                                qicut_animation_expression(track, "t", QiCutAnimationComponent::Y)?;
+                            let position_x = image_position_track
+                                .and_then(|track| {
+                                    qicut_animation_expression(
+                                        track,
+                                        "t",
+                                        QiCutAnimationComponent::X,
+                                    )
+                                })
+                                .unwrap_or_else(|| {
+                                    qicut_decimal(layer.visual.object_position.x_percent)
+                                });
+                            let position_y = image_position_track
+                                .and_then(|track| {
+                                    qicut_animation_expression(
+                                        track,
+                                        "t",
+                                        QiCutAnimationComponent::Y,
+                                    )
+                                })
+                                .unwrap_or_else(|| {
+                                    qicut_decimal(layer.visual.object_position.y_percent)
+                                });
+                            Some(qicut_background_image_size_filter_graph(
+                                QiCutBackgroundImageSizeFilter {
+                                    input_index,
+                                    stream_index: 0,
+                                    duration: &duration,
+                                    rate: &rate,
+                                    width: width_px,
+                                    height: height_px,
+                                    size_width_percent: &size_x,
+                                    size_height_percent: &size_y,
+                                    position_x_percent: &position_x,
+                                    position_y_percent: &position_y,
+                                    layer_index: index,
+                                },
+                            ))
+                        })
+                        .unwrap_or_else(|| {
+                            let fit = image_position_track
+                                .and_then(|track| {
+                                    let x = qicut_animation_expression(
+                                        track,
+                                        "t",
+                                        QiCutAnimationComponent::X,
+                                    )?;
+                                    let y = qicut_animation_expression(
+                                        track,
+                                        "t",
+                                        QiCutAnimationComponent::Y,
+                                    )?;
+                                    Some(qicut_object_fit_filter_animated_position(
+                                        layer.visual.fit,
+                                        width_px,
+                                        height_px,
+                                        &x,
+                                        &y,
+                                    ))
+                                })
+                                .unwrap_or_else(|| {
+                                    qicut_object_fit_filter(
+                                        layer.visual.fit,
+                                        layer.visual.object_position,
+                                        width_px,
+                                        height_px,
+                                    )
+                                });
+                            format!(
+                                "[{input_index}:v:0]trim=duration={duration},setpts=PTS-STARTPTS,fps={rate},{fit},setsar=1,format=rgba[qicut_layer_source_{index}]"
+                            )
+                        });
+                    (width_px, height_px, source_filter)
                 }
             };
 

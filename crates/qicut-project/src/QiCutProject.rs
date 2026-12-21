@@ -5704,23 +5704,37 @@ impl QiCutProject {
                         );
                     }
                     if animation.property == QiCutAnimatedProperty::BackgroundImagePosition
-                        && !matches!(&layer.content, QiCutLayerContent::Asset { .. })
+                        && !matches!(
+                            &layer.content,
+                            QiCutLayerContent::Asset { .. }
+                                | QiCutLayerContent::Svg {
+                                    background_gradient: None,
+                                    ..
+                                }
+                        )
                     {
                         push_diagnostic(
                             &mut diagnostics,
                             "background_image_position_animation_on_non_asset_layer",
                             &animation_path,
-                            "Background image position keyframes require a native image or video asset layer.",
+                            "Background image position keyframes require a native image/video asset or static SVG artwork layer.",
                         );
                     }
                     if animation.property == QiCutAnimatedProperty::BackgroundImageSize
-                        && !matches!(&layer.content, QiCutLayerContent::Asset { .. })
+                        && !matches!(
+                            &layer.content,
+                            QiCutLayerContent::Asset { .. }
+                                | QiCutLayerContent::Svg {
+                                    background_gradient: None,
+                                    ..
+                                }
+                        )
                     {
                         push_diagnostic(
                             &mut diagnostics,
                             "background_image_size_animation_on_non_asset_layer",
                             &animation_path,
-                            "Background image size keyframes require a native image or video asset layer.",
+                            "Background image size keyframes require a native image/video asset or static SVG artwork layer.",
                         );
                     }
                     if matches!(

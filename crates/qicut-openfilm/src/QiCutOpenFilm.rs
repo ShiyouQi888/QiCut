@@ -17644,22 +17644,6 @@ async fn qicut_append_static_page_pseudo_layers(
                         }
                     };
                     if let Some(svg) = inline_svg {
-                        if image_animations.iter().any(|track| {
-                            matches!(
-                                track.property,
-                                QiCutAnimatedProperty::BackgroundImagePosition
-                                    | QiCutAnimatedProperty::BackgroundImageSize
-                            )
-                        }) {
-                            qicut_css_animation_warning(
-                                &node.element,
-                                diagnostics,
-                                &format!(
-                                    "background-image layer {}: position/size keyframes on inline SVG data URLs are not imported",
-                                    image_index + 1
-                                ),
-                            );
-                        }
                         let id = qicut_unique_id(
                             "layer",
                             &format!("page_{node_index}_{label}_background_svg_{image_index}"),
@@ -17678,16 +17662,7 @@ async fn qicut_append_static_page_pseudo_layers(
                                 background_gradient: None,
                             },
                             visual: background_visual,
-                            animations: image_animations
-                                .into_iter()
-                                .filter(|track| {
-                                    !matches!(
-                                        track.property,
-                                        QiCutAnimatedProperty::BackgroundImagePosition
-                                            | QiCutAnimatedProperty::BackgroundImageSize
-                                    )
-                                })
-                                .collect(),
+                            animations: image_animations,
                             text_animation: None,
                         });
                         layer_node_indexes.push((node_index, paint_slot));

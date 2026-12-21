@@ -1,9 +1,9 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 const QICUT_SVG_DATA_URL_MAX_BYTES: usize = 1_048_576;
-const QICUT_SVG_DATA_URL_MAX_URI_BYTES: usize = 8_192;
+const QICUT_SVG_DATA_URL_MAX_URI_BYTES: usize = 1_400_000;
 
-/// Decode and validate the self-contained SVG data URLs emitted by OpenFilm's native mask editor.
+/// Decode and validate self-contained SVG data URLs used by OpenFilm masks or static CSS backgrounds.
 /// Non-data URLs return `Ok(None)` so callers can continue resolving them as project-local files.
 pub fn qicut_decode_css_svg_data_url(source: &str) -> Result<Option<String>, String> {
     if !source
@@ -25,7 +25,7 @@ pub fn qicut_decode_css_svg_data_url(source: &str) -> Result<Option<String>, Str
     let mut metadata_parts = metadata.split(';');
     let media_type = metadata_parts.next().unwrap_or_default();
     if !media_type.eq_ignore_ascii_case("image/svg+xml") {
-        return Err("CSS mask data URLs must use image/svg+xml".to_owned());
+        return Err("inline SVG data URLs must use image/svg+xml".to_owned());
     }
 
     let mut base64_encoded = false;
@@ -63,9 +63,8 @@ pub fn qicut_decode_css_svg_data_url(source: &str) -> Result<Option<String>, Str
     }
     let svg = String::from_utf8(bytes)
         .map_err(|_| "inline SVG data URL is not valid UTF-8".to_owned())?;
-    super::qicut_validate_vector_svg(&svg).map_err(|error| {
-        format!("inline SVG mask is not in QiCut's safe vector subset: {error}")
-    })?;
+    super::qicut_validate_vector_svg(&svg)
+        .map_err(|error| format!("inline SVG is not in QiCut's safe vector subset: {error}"))?;
     Ok(Some(svg))
 }
 
