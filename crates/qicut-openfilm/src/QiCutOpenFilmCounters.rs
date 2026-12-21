@@ -8,17 +8,26 @@ use super::{QiCutCssPseudoElement, QiCutOpenFilmNode};
 
 const QICUT_STATIC_PAGE_COUNTER_NAME_LIMIT: usize = 256;
 const QICUT_STATIC_PAGE_COUNTER_DIRECTIVES_PER_RULE_LIMIT: usize = 64;
+const QICUT_STATIC_PAGE_QUOTE_DEPTH_LIMIT: i32 = 4096;
 
 pub(super) type QiCutStaticPageCounterValues = BTreeMap<String, Vec<i64>>;
 
 pub(super) struct QiCutStaticPageCounterSnapshots {
     pub(super) before: Vec<QiCutStaticPageCounterValues>,
     pub(super) after: Vec<QiCutStaticPageCounterValues>,
+    pub(super) before_quote_depth: Vec<i32>,
+    pub(super) after_quote_depth: Vec<i32>,
 }
 
 pub(super) enum QiCutStaticPageGeneratedContent {
     Text(String),
     Image(String),
+}
+
+struct QiCutStaticPageCounterContext<'a> {
+    nodes: &'a [QiCutOpenFilmNode],
+    node_styles: &'a [Vec<(String, String)>],
+    rules: &'a [super::QiCutCssRule],
 }
 
 pub(super) fn qicut_static_page_counter_snapshots(
@@ -30,6 +39,8 @@ pub(super) fn qicut_static_page_counter_snapshots(
     let mut snapshots = QiCutStaticPageCounterSnapshots {
         before: vec![BTreeMap::new(); nodes.len()],
         after: vec![BTreeMap::new(); nodes.len()],
+        before_quote_depth: vec![0; nodes.len()],
+        after_quote_depth: vec![0; nodes.len()],
     };
     if nodes.is_empty() {
         return snapshots;
@@ -43,36 +54,43 @@ pub(super) fn qicut_static_page_counter_snapshots(
             .map_or(0, |parent_index| depths[parent_index].saturating_add(1));
     }
 
-    let has_pseudo_counter_rules = rules.iter().any(|rule| {
+    let has_pseudo_content_rules = rules.iter().any(|rule| {
         rule.parsed_selector.pseudo_element().is_some()
-            && rule.declarations.iter().any(|(property, _)| {
-                matches!(
-                    property.as_str(),
-                    "counter-reset" | "counter-set" | "counter-increment"
-                )
-            })
+            && rule
+                .declarations
+                .iter()
+                .any(|(property, _)| property == "content")
     });
     let mut open_nodes = Vec::new();
+    let counter_context = QiCutStaticPageCounterContext {
+        nodes,
+        node_styles,
+        rules,
+    };
     let mut rendered_nodes = Vec::<bool>::with_capacity(nodes.len());
     let mut scopes = Vec::<BTreeMap<String, i64>>::new();
+    let mut quote_depth = 0_i32;
     for (node_index, node) in nodes.iter().enumerate() {
         let depth = depths[node_index];
         while open_nodes.len() > depth {
             let Some(closed_node) = open_nodes.pop() else {
                 break;
             };
-            snapshots.after[closed_node] = if has_pseudo_counter_rules
+            snapshots.after_quote_depth[closed_node] = quote_depth;
+            snapshots.after[closed_node] = if has_pseudo_content_rules
                 && rendered_nodes.get(closed_node).copied().unwrap_or(false)
             {
-                qicut_static_page_pseudo_counter_snapshot(
-                    closed_node,
-                    QiCutCssPseudoElement::After,
-                    nodes,
-                    node_styles,
-                    rules,
-                    &mut scopes,
-                    diagnostics,
-                )
+                let (counter_snapshot, next_quote_depth) =
+                    qicut_static_page_pseudo_counter_snapshot(
+                        &counter_context,
+                        closed_node,
+                        QiCutCssPseudoElement::After,
+                        &mut scopes,
+                        quote_depth,
+                        diagnostics,
+                    );
+                quote_depth = next_quote_depth;
+                counter_snapshot
             } else {
                 qicut_static_page_counter_snapshot(&scopes)
             };
@@ -174,34 +192,38 @@ pub(super) fn qicut_static_page_counter_snapshots(
                 }
             }
         }
-        snapshots.before[node_index] = if has_pseudo_counter_rules && is_rendered {
-            qicut_static_page_pseudo_counter_snapshot(
+        snapshots.before_quote_depth[node_index] = quote_depth;
+        snapshots.before[node_index] = if has_pseudo_content_rules && is_rendered {
+            let (counter_snapshot, next_quote_depth) = qicut_static_page_pseudo_counter_snapshot(
+                &counter_context,
                 node_index,
                 QiCutCssPseudoElement::Before,
-                nodes,
-                node_styles,
-                rules,
                 &mut scopes,
+                quote_depth,
                 diagnostics,
-            )
+            );
+            quote_depth = next_quote_depth;
+            counter_snapshot
         } else {
             qicut_static_page_counter_snapshot(&scopes)
         };
     }
 
     while let Some(closed_node) = open_nodes.pop() {
-        snapshots.after[closed_node] = if has_pseudo_counter_rules
+        snapshots.after_quote_depth[closed_node] = quote_depth;
+        snapshots.after[closed_node] = if has_pseudo_content_rules
             && rendered_nodes.get(closed_node).copied().unwrap_or(false)
         {
-            qicut_static_page_pseudo_counter_snapshot(
+            let (counter_snapshot, next_quote_depth) = qicut_static_page_pseudo_counter_snapshot(
+                &counter_context,
                 closed_node,
                 QiCutCssPseudoElement::After,
-                nodes,
-                node_styles,
-                rules,
                 &mut scopes,
+                quote_depth,
                 diagnostics,
-            )
+            );
+            quote_depth = next_quote_depth;
+            counter_snapshot
         } else {
             qicut_static_page_counter_snapshot(&scopes)
         };
@@ -211,19 +233,22 @@ pub(super) fn qicut_static_page_counter_snapshots(
 }
 
 fn qicut_static_page_pseudo_counter_snapshot(
+    context: &QiCutStaticPageCounterContext<'_>,
     node_index: usize,
     pseudo_element: QiCutCssPseudoElement,
-    nodes: &[QiCutOpenFilmNode],
-    node_styles: &[Vec<(String, String)>],
-    rules: &[super::QiCutCssRule],
     scopes: &mut Vec<BTreeMap<String, i64>>,
+    quote_depth: i32,
     diagnostics: &mut Vec<QiCutDiagnostic>,
-) -> QiCutStaticPageCounterValues {
-    let Some(node) = nodes.get(node_index) else {
-        return qicut_static_page_counter_snapshot(scopes);
+) -> (QiCutStaticPageCounterValues, i32) {
+    let Some(node) = context.nodes.get(node_index) else {
+        return (qicut_static_page_counter_snapshot(scopes), quote_depth);
     };
-    let declarations =
-        super::qicut_css_page_pseudo_declarations(node_index, pseudo_element, node_styles, rules);
+    let declarations = super::qicut_css_page_pseudo_declarations(
+        node_index,
+        pseudo_element,
+        context.node_styles,
+        context.rules,
+    );
     if declarations.is_empty()
         || super::qicut_page_css_value(&declarations, "display")
             .is_some_and(|value| value.eq_ignore_ascii_case("none"))
@@ -231,7 +256,7 @@ fn qicut_static_page_pseudo_counter_snapshot(
             value.eq_ignore_ascii_case("none") || value.eq_ignore_ascii_case("normal")
         })
     {
-        return qicut_static_page_counter_snapshot(scopes);
+        return (qicut_static_page_counter_snapshot(scopes), quote_depth);
     }
 
     scopes.push(BTreeMap::new());
@@ -286,25 +311,48 @@ fn qicut_static_page_pseudo_counter_snapshot(
         }
     }
     let snapshot = qicut_static_page_counter_snapshot(scopes);
+    let next_quote_depth = super::qicut_page_css_value(&declarations, "content")
+        .and_then(|content| {
+            qicut_parse_static_page_generated_content(
+                content,
+                &node.element.attrs,
+                &snapshot,
+                quote_depth,
+                super::qicut_page_css_value(&declarations, "quotes"),
+                qicut_static_page_quote_language(context.nodes, node_index).as_deref(),
+            )
+            .ok()
+            .flatten()
+            .map(|(_, next_quote_depth)| next_quote_depth)
+        })
+        .unwrap_or(quote_depth);
     scopes.pop();
-    snapshot
+    (snapshot, next_quote_depth)
 }
 
 pub(super) fn qicut_parse_static_page_generated_content(
     value: &str,
     attributes: &std::collections::HashMap<String, String>,
     counters: &QiCutStaticPageCounterValues,
-) -> Result<Option<QiCutStaticPageGeneratedContent>, String> {
+    quote_depth: i32,
+    quotes_value: Option<&str>,
+    language: Option<&str>,
+) -> Result<Option<(QiCutStaticPageGeneratedContent, i32)>, String> {
     let value = value.trim();
     if value.eq_ignore_ascii_case("none") || value.eq_ignore_ascii_case("normal") {
         return Ok(None);
     }
     if let Some(source) = super::qicut_parse_static_css_url(value)? {
-        return Ok(Some(QiCutStaticPageGeneratedContent::Image(source)));
+        return Ok(Some((
+            QiCutStaticPageGeneratedContent::Image(source),
+            quote_depth,
+        )));
     }
 
     let mut content = String::new();
     let mut cursor = 0;
+    let mut quote_depth = quote_depth;
+    let mut quote_pairs = None;
     while cursor < value.len() {
         while cursor < value.len() && value.as_bytes()[cursor].is_ascii_whitespace() {
             cursor += 1;
@@ -319,6 +367,66 @@ pub(super) fn qicut_parse_static_page_generated_content(
                 cursor = next_cursor;
             }
             byte if byte.is_ascii_alphabetic() || matches!(byte, b'_' | b'-') => {
+                let mut name_end = cursor;
+                while name_end < value.len()
+                    && (value.as_bytes()[name_end].is_ascii_alphanumeric()
+                        || matches!(value.as_bytes()[name_end], b'_' | b'-'))
+                {
+                    name_end += 1;
+                }
+                if value.as_bytes().get(name_end) != Some(&b'(') {
+                    let keyword = value[cursor..name_end].to_ascii_lowercase();
+                    match keyword.as_str() {
+                        "open-quote" | "close-quote" | "no-open-quote" | "no-close-quote" => {
+                            if matches!(keyword.as_str(), "open-quote" | "no-open-quote")
+                                && quote_depth >= QICUT_STATIC_PAGE_QUOTE_DEPTH_LIMIT
+                            {
+                                return Err(
+                                    "generated quote depth exceeds the 4096-level limit".to_owned()
+                                );
+                            }
+                            if quote_pairs.is_none() {
+                                quote_pairs =
+                                    Some(qicut_static_page_quote_pairs(quotes_value, language)?);
+                            }
+                            let pairs = quote_pairs
+                                .as_ref()
+                                .ok_or_else(|| "CSS quote pair resolution failed".to_owned())?;
+                            match keyword.as_str() {
+                                "open-quote" => {
+                                    if let Some((open, _)) =
+                                        qicut_static_page_quote_pair_at(pairs, quote_depth)
+                                    {
+                                        content.push_str(open);
+                                    }
+                                    quote_depth += 1;
+                                }
+                                "close-quote" => {
+                                    quote_depth = quote_depth.saturating_sub(1);
+                                    if let Some((_, close)) =
+                                        qicut_static_page_quote_pair_at(pairs, quote_depth)
+                                    {
+                                        content.push_str(close);
+                                    }
+                                }
+                                "no-open-quote" => {
+                                    quote_depth += 1;
+                                }
+                                "no-close-quote" => {
+                                    quote_depth = quote_depth.saturating_sub(1);
+                                }
+                                _ => unreachable!(),
+                            }
+                            cursor = name_end;
+                            continue;
+                        }
+                        _ => {
+                            return Err(
+                                "only quoted strings, attr(name), counter(), counters(), CSS quote keywords, and one local url() image are supported as static page content".to_owned(),
+                            );
+                        }
+                    }
+                }
                 let (name, body, next_cursor) = qicut_static_page_read_css_function(value, cursor)?;
                 match name.to_ascii_lowercase().as_str() {
                     "attr" => {
@@ -347,7 +455,7 @@ pub(super) fn qicut_parse_static_page_generated_content(
                     }
                     _ => {
                         return Err(
-                            "only quoted strings, attr(name), counter(), counters(), and one local url() image are supported as static page content"
+                            "only quoted strings, attr(name), counter(), counters(), CSS quote keywords, and one local url() image are supported as static page content"
                                 .to_owned(),
                         );
                     }
@@ -356,7 +464,7 @@ pub(super) fn qicut_parse_static_page_generated_content(
             }
             _ => {
                 return Err(
-                    "unquoted identifiers, quote keywords, and non-counter CSS functions are not supported in static page content"
+                    "unquoted identifiers and non-counter CSS functions are not supported in static page content"
                         .to_owned(),
                 );
             }
@@ -365,7 +473,102 @@ pub(super) fn qicut_parse_static_page_generated_content(
             return Err("generated text exceeds the 16384-byte native text-layer limit".to_owned());
         }
     }
-    Ok(Some(QiCutStaticPageGeneratedContent::Text(content)))
+    Ok(Some((
+        QiCutStaticPageGeneratedContent::Text(content),
+        quote_depth,
+    )))
+}
+
+fn qicut_static_page_quote_pairs(
+    value: Option<&str>,
+    language: Option<&str>,
+) -> Result<Vec<(String, String)>, String> {
+    let Some(value) = value.map(str::trim) else {
+        return Ok(qicut_static_page_default_quote_pairs(language));
+    };
+    if value.eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
+    if matches!(
+        value.to_ascii_lowercase().as_str(),
+        "auto" | "initial" | "unset" | "revert" | "revert-layer" | "inherit"
+    ) {
+        return Ok(qicut_static_page_default_quote_pairs(language));
+    }
+    let mut strings = Vec::new();
+    let mut cursor = 0;
+    while cursor < value.len() {
+        while cursor < value.len() && value.as_bytes()[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor == value.len() {
+            break;
+        }
+        let (string, next_cursor) = qicut_static_page_read_css_string(value, cursor)?;
+        strings.push(string);
+        cursor = next_cursor;
+        if strings.len() > 32 {
+            return Err("CSS quotes supports at most 16 open/close pairs".to_owned());
+        }
+    }
+    if strings.is_empty() || strings.len() % 2 != 0 {
+        return Err("CSS quotes requires one or more quoted open/close pairs".to_owned());
+    }
+    Ok(strings
+        .chunks(2)
+        .map(|pair| (pair[0].clone(), pair[1].clone()))
+        .collect())
+}
+
+fn qicut_static_page_default_quote_pairs(language: Option<&str>) -> Vec<(String, String)> {
+    let language = language.unwrap_or_default().to_ascii_lowercase();
+    let pairs = if language.starts_with("fr") {
+        [("«\u{202f}", "\u{202f}»"), ("‹\u{202f}", "\u{202f}›")]
+    } else if language.starts_with("de") {
+        [("„", "“"), ("‚", "‘")]
+    } else if language.starts_with("ja") {
+        [("「", "」"), ("『", "』")]
+    } else {
+        [("“", "”"), ("‘", "’")]
+    };
+    pairs
+        .into_iter()
+        .map(|(open, close)| (open.to_owned(), close.to_owned()))
+        .collect()
+}
+
+pub(super) fn qicut_static_page_quote_language(
+    nodes: &[QiCutOpenFilmNode],
+    node_index: usize,
+) -> Option<String> {
+    let mut cursor = Some(node_index);
+    let mut visited = 0_usize;
+    while let Some(index) = cursor.filter(|index| *index < nodes.len()) {
+        let node = &nodes[index];
+        if let Some(language) = node
+            .element
+            .attrs
+            .get("lang")
+            .or_else(|| node.element.attrs.get("xml:lang"))
+        {
+            return Some(language.trim().to_owned());
+        }
+        cursor = node.parent;
+        visited += 1;
+        if visited > nodes.len() {
+            return None;
+        }
+    }
+    None
+}
+
+fn qicut_static_page_quote_pair_at(pairs: &[(String, String)], depth: i32) -> Option<(&str, &str)> {
+    let pair_index = usize::try_from(depth)
+        .unwrap_or_default()
+        .min(pairs.len().saturating_sub(1));
+    pairs
+        .get(pair_index)
+        .map(|(open, close)| (open.as_str(), close.as_str()))
 }
 
 fn qicut_static_page_counter_directives(

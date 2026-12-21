@@ -107,6 +107,7 @@ use qicut_openfilm_clip_path::{
 use qicut_openfilm_counters::{
     QiCutStaticPageCounterSnapshots, QiCutStaticPageGeneratedContent,
     qicut_parse_static_page_generated_content, qicut_static_page_counter_snapshots,
+    qicut_static_page_quote_language,
 };
 use qicut_openfilm_css_layout::{
     qicut_expand_page_font_shorthand, qicut_page_computed_font_size_px, qicut_page_parse_font_size,
@@ -16840,13 +16841,19 @@ fn qicut_css_page_node_styles(
 ) -> Vec<Vec<(String, String)>> {
     let mut styles = Vec::with_capacity(nodes.len());
     for node_index in 0..nodes.len() {
+        let parent_styles = nodes[node_index]
+            .parent
+            .and_then(|parent_index| styles.get(parent_index));
+        let inherited_quotes = parent_styles
+            .and_then(|parent: &Vec<(String, String)>| qicut_page_css_value(parent, "quotes"))
+            .map(str::to_owned);
         let mut declarations: Vec<(String, String)> = nodes[node_index]
             .parent
             .and_then(|parent_index| styles.get(parent_index))
             .map(|parent: &Vec<(String, String)>| {
                 parent
                     .iter()
-                    .filter(|(property, _)| property.starts_with("--"))
+                    .filter(|(property, _)| property.starts_with("--") || property == "quotes")
                     .cloned()
                     .collect()
             })
@@ -16857,9 +16864,30 @@ fn qicut_css_page_node_styles(
         qicut_resolve_css_custom_properties(&mut declarations);
         declarations = qicut_expand_page_font_shorthand(declarations);
         qicut_resolve_css_custom_properties(&mut declarations);
+        qicut_page_resolve_quotes_keyword(&mut declarations, inherited_quotes.as_deref());
         styles.push(declarations);
     }
     styles
+}
+
+fn qicut_page_resolve_quotes_keyword(
+    declarations: &mut [(String, String)],
+    inherited_quotes: Option<&str>,
+) {
+    let Some((_, value)) = declarations
+        .iter_mut()
+        .rev()
+        .find(|(property, _)| property == "quotes")
+    else {
+        return;
+    };
+    match value.trim().to_ascii_lowercase().as_str() {
+        "inherit" | "unset" => {
+            *value = inherited_quotes.unwrap_or("auto").to_owned();
+        }
+        "initial" | "revert" | "revert-layer" => *value = "auto".to_owned(),
+        _ => {}
+    }
 }
 
 struct QiCutStaticPagePseudoLayerContext<'a> {
@@ -16952,8 +16980,20 @@ async fn qicut_append_static_page_pseudo_layers(
                 content_value,
                 &node.element.attrs,
                 &counters,
+                match pseudo_element {
+                    QiCutCssPseudoElement::Before => {
+                        counter_snapshots.before_quote_depth.get(node_index)
+                    }
+                    QiCutCssPseudoElement::After => {
+                        counter_snapshots.after_quote_depth.get(node_index)
+                    }
+                }
+                .copied()
+                .unwrap_or_default(),
+                qicut_page_css_value(&declarations, "quotes"),
+                qicut_static_page_quote_language(nodes, node_index).as_deref(),
             ) {
-                Ok(Some(content)) => content,
+                Ok(Some((content, _))) => content,
                 Ok(None) => continue,
                 Err(reason) => {
                     qicut_css_warning(diagnostics, &node.element, "content", &reason);
@@ -17758,6 +17798,7 @@ fn qicut_css_page_pseudo_declarations(
     let Some(computed_node_styles) = node_styles.get(node_index) else {
         return Vec::new();
     };
+    let inherited_quotes = qicut_page_css_value(computed_node_styles, "quotes").map(str::to_owned);
     let mut declarations = computed_node_styles
         .iter()
         .filter(|(property, _)| {
@@ -17782,6 +17823,7 @@ fn qicut_css_page_pseudo_declarations(
                         | "paint-order"
                         | "text-shadow"
                         | "direction"
+                        | "quotes"
                 )
         })
         .cloned()
@@ -17815,6 +17857,7 @@ fn qicut_css_page_pseudo_declarations(
             .flat_map(|(_, _, declarations)| declarations.iter().cloned()),
     );
     qicut_resolve_css_custom_properties(&mut declarations);
+    qicut_page_resolve_quotes_keyword(&mut declarations, inherited_quotes.as_deref());
     declarations
 }
 
