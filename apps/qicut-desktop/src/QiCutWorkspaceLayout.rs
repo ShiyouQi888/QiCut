@@ -248,9 +248,9 @@ pub(super) fn qicut_transform_projection_bounds_at(left: i32, right: i32, top: i
 pub(super) fn qicut_program_frame(left: i32, right: i32, top: i32, bottom: i32) -> RECT {
     RECT {
         left: left + 53,
-        top: top + 56,
+        top: top + 68,
         right: (right - 56).max(left + 40),
-        bottom: (bottom - 104).max(top + 100),
+        bottom: (bottom - 86).max(top + 100),
     }
 }
 

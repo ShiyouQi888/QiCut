@@ -124,6 +124,7 @@
 - 2026-12-21 翻译目录响应性：服务列表和 `caption.translate_models` MCP 查询从 Win32 Caption Browser 消息线程移到有名字的后台 worker；浏览器在查询期间显示加载状态并禁用冲突操作，收到完整 service/provider 目录后再创建原生对话框。目录错误与窗口创建错误会清除 busy 状态并返回浏览器状态栏。离线桌面 build/check 和严格 Clippy通过；重新启动五轨字幕审阅工程，触发 Translate… 后成功打开深色翻译窗口。未配置慢速或失败服务，也未发起真实翻译请求。
 - 2026-12-21 翻译 endpoint path 原生控件：OpenAI-compatible provider 显示可选 Endpoint path 输入框，切换到固定 OpenAI / Google provider 时隐藏；留空沿用 MCP 默认 `/v1/chat/completions`，非空值仅随兼容 provider 请求提交，并按 MCP 的 8192 字符及控制字符约束检查。`target\QiCut-Caption-Translation-Endpoint-Path-Review.png` 确认深色对话框新增字段和间距；本轮未配置服务或发起真实翻译请求。`qicut-desktop` 离线 check/build、严格 Clippy、格式和 `git diff --check` 通过。
 - 2026-12-22 工作区页签交互状态：Media / Effects / Transitions / Titles / Audio 共用一个几何命中函数，点击、手型光标和非选中页签的 hover surface 使用同一边界；离开主窗口会清除 hover，拖拽时不误亮页签。桌面离线 check/build、严格 Clippy、格式和命名检查通过；自动捕获确认主窗口布局，hover 的真实鼠标交互仍待人工验收。
+- 节目监视器画布对齐：在 1440 × 900 工作区中，按参考图将 16:9 画面下移约 13 px；共享预览几何同时供绘制、缩放和画布命中使用。当前桌面进程仍在运行，需下次正常重启窗口后复核截图位置。
 
 ## 检查器验收条件
 
