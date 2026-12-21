@@ -1,9 +1,9 @@
 use std::{collections::HashMap, ffi::c_void, mem::size_of, path::Path, sync::OnceLock};
 
 use qicut_project::{
-    QiCutAnimatedProperty, QiCutAssetKind, QiCutCanvasBoard, QiCutCanvasNode, QiCutCanvasNodeKind,
-    QiCutClip, QiCutClipSource, QiCutEffect, QiCutFaceRetouchParameter, QiCutProject,
-    QiCutRational, QiCutReviewRegion, QiCutSequence, QiCutTimelineMarkerColor,
+    QiCutAnimatedProperty, QiCutAssetKind, QiCutAudioRole, QiCutCanvasBoard, QiCutCanvasNode,
+    QiCutCanvasNodeKind, QiCutClip, QiCutClipSource, QiCutEffect, QiCutFaceRetouchParameter,
+    QiCutProject, QiCutRational, QiCutReviewRegion, QiCutSequence, QiCutTimelineMarkerColor,
     QiCutTimelineMovePreset, QiCutTrack, QiCutTrackKind, QiCutTransformProjection,
     qicut_timeline_marker_position_us,
 };
@@ -38,6 +38,9 @@ const QICUT_OVERLAY_TRACK: COLORREF = 0x001D79C4;
 const QICUT_CAPTION_TRACK: COLORREF = 0x003C7468;
 const QICUT_CLIP_IMAGE: COLORREF = 0x00705229;
 const QICUT_CLIP_COMPOSITION: COLORREF = 0x006B4A83;
+const QICUT_AUDIO_SFX_TRACK: COLORREF = 0x00563E12;
+const QICUT_AUDIO_MUSIC_TRACK: COLORREF = 0x006E203D;
+const QICUT_AUDIO_FOOTAGE_TRACK: COLORREF = 0x001F355B;
 const QICUT_CLIP_DISABLED: COLORREF = 0x003B3936;
 const QICUT_AUDIO_WAVEFORM: COLORREF = 0x00C2F59C;
 const QICUT_TIMELINE_MEDIA_CLIP_COLORS: [COLORREF; 6] = [
@@ -10761,7 +10764,7 @@ fn qicut_timeline_clip_color(
                 .as_ref()
                 .and_then(|project| project.assets.iter().find(|asset| asset.id == *asset_id));
             match asset.map(|asset| asset.kind) {
-                Some(QiCutAssetKind::Audio) => QICUT_AUDIO_TRACK,
+                Some(QiCutAssetKind::Audio) => qicut_timeline_audio_role_color(track),
                 Some(QiCutAssetKind::Image | QiCutAssetKind::Video) => asset
                     .map_or(QICUT_CLIP_IMAGE, |asset| {
                         qicut_timeline_media_clip_color(&asset.id)
@@ -10774,6 +10777,15 @@ fn qicut_timeline_clip_color(
                 },
             }
         }
+    }
+}
+
+fn qicut_timeline_audio_role_color(track: &QiCutTrack) -> COLORREF {
+    match track.audio_role_override {
+        Some(QiCutAudioRole::Sfx) => QICUT_AUDIO_SFX_TRACK,
+        Some(QiCutAudioRole::Music) => QICUT_AUDIO_MUSIC_TRACK,
+        Some(QiCutAudioRole::Footage) => QICUT_AUDIO_FOOTAGE_TRACK,
+        Some(QiCutAudioRole::Voice) | None => QICUT_AUDIO_TRACK,
     }
 }
 
