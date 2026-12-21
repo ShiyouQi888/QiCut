@@ -9679,7 +9679,7 @@ fn qicut_page_css_gradient_keyframe_layers(
                 }
             }
             Err(_) if is_background_shorthand => {
-                if let Some(image) = qicut_static_page_background_shorthand_image(layer)? {
+                if let Some(image) = qicut_css_background_shorthand_keyframe_image(layer)? {
                     url_sources.push((layer_index, image.source));
                 } else {
                     return Err(format!(
@@ -9746,10 +9746,15 @@ fn qicut_parse_css_background_geometry_keyframe_value(
     Ok(QiCutValue::Vector2 { x, y })
 }
 
+struct QiCutCssBackgroundShorthandKeyframeGeometry {
+    positions: Vec<(usize, QiCutValue)>,
+    sizes: Option<Vec<(usize, QiCutValue)>>,
+}
+
 fn qicut_css_background_shorthand_position_keyframe_values(
     base_declarations: &[(String, String)],
     keyframe_declarations: &[(String, String)],
-) -> Result<Vec<(usize, QiCutValue)>, String> {
+) -> Result<QiCutCssBackgroundShorthandKeyframeGeometry, String> {
     let background_properties = keyframe_declarations
         .iter()
         .filter(|(property, _)| {
@@ -9804,85 +9809,133 @@ fn qicut_css_background_shorthand_position_keyframe_values(
         );
     }
 
-    keyframe_layers
-        .iter()
-        .enumerate()
-        .map(|(layer_index, layer)| {
-            let image = qicut_static_page_background_shorthand_image(layer)?
-                .ok_or_else(|| format!("background shorthand layer {} has no local URL image", layer_index + 1))?;
-            if image
-                .color
-                .as_deref()
-                .and_then(qicut_page_color_to_native)
-                .is_some_and(|color| !qicut_page_color_is_transparent(&color))
-            {
-                return Err(
-                    "background shorthand keyframes with local images do not animate the background color"
-                        .to_owned(),
-                );
-            }
-            if !base_sources
-                .iter()
-                .any(|(index, source)| *index == layer_index && source == &image.source)
-            {
-                return Err(format!(
-                    "background shorthand keyframe layer {} changes its local image source",
-                    layer_index + 1
-                ));
-            }
-            let layer_declarations =
-                qicut_page_background_layer_declarations(base_declarations, layer_index);
-            let base_repeat = qicut_page_css_value(&layer_declarations, "background-repeat")
-                .ok_or_else(|| {
-                    format!(
-                        "background shorthand keyframe layer {} requires a static no-repeat base",
-                        layer_index + 1
-                    )
-                })?;
-            if !qicut_page_css_space_tokens(base_repeat)
-                .iter()
-                .all(|token| token.eq_ignore_ascii_case("no-repeat"))
-            {
-                return Err(format!(
-                    "background shorthand keyframe layer {} requires a static no-repeat base",
-                    layer_index + 1
-                ));
-            }
-            let base_size = qicut_page_css_value(&layer_declarations, "background-size")
-                .ok_or_else(|| {
-                    format!(
-                        "background shorthand keyframe layer {} has no supported static size",
-                        layer_index + 1
-                    )
-                })?;
-            let base_size_tokens = qicut_page_css_space_tokens(base_size);
-            let keyframe_size_tokens = qicut_page_css_space_tokens(&image.size);
-            if base_size_tokens.len() != keyframe_size_tokens.len()
-                || !base_size_tokens
-                    .iter()
-                    .zip(&keyframe_size_tokens)
-                    .all(|(base, keyframe)| base.eq_ignore_ascii_case(keyframe))
-            {
-                return Err(format!(
-                    "background shorthand keyframe layer {} changes its size; only position animation is imported",
-                    layer_index + 1
-                ));
-            }
-            let position = qicut_page_parse_background_position(&image.position).ok_or_else(|| {
+    let mut positions = Vec::with_capacity(keyframe_layers.len());
+    let mut keyframe_sizes = Vec::with_capacity(keyframe_layers.len());
+    let mut size_changed = false;
+    for (layer_index, layer) in keyframe_layers.iter().enumerate() {
+        let image = qicut_css_background_shorthand_keyframe_image(layer)?.ok_or_else(|| {
+            format!(
+                "background shorthand layer {} has no local URL image",
+                layer_index + 1
+            )
+        })?;
+        if image
+            .color
+            .as_deref()
+            .and_then(qicut_page_color_to_native)
+            .is_some_and(|color| !qicut_page_color_is_transparent(&color))
+        {
+            return Err(
+                "background shorthand keyframes with local images do not animate the background color"
+                    .to_owned(),
+            );
+        }
+        if !base_sources
+            .iter()
+            .any(|(index, source)| *index == layer_index && source == &image.source)
+        {
+            return Err(format!(
+                "background shorthand keyframe layer {} changes its local image source",
+                layer_index + 1
+            ));
+        }
+        let layer_declarations =
+            qicut_page_background_layer_declarations(base_declarations, layer_index);
+        let base_repeat = qicut_page_css_value(&layer_declarations, "background-repeat")
+            .ok_or_else(|| {
                 format!(
-                    "background shorthand keyframe layer {} has an unsupported position",
+                    "background shorthand keyframe layer {} requires a static no-repeat base",
                     layer_index + 1
                 )
             })?;
-            Ok((
-                layer_index,
-                QiCutValue::Vector2 {
-                    x: position.0,
-                    y: position.1,
-                },
-            ))
-        })
-        .collect()
+        if !qicut_page_css_space_tokens(base_repeat)
+            .iter()
+            .all(|token| token.eq_ignore_ascii_case("no-repeat"))
+        {
+            return Err(format!(
+                "background shorthand keyframe layer {} requires a static no-repeat base",
+                layer_index + 1
+            ));
+        }
+        let base_size =
+            qicut_page_css_value(&layer_declarations, "background-size").ok_or_else(|| {
+                format!(
+                    "background shorthand keyframe layer {} has no supported static size",
+                    layer_index + 1
+                )
+            })?;
+        let base_size_tokens = qicut_page_css_space_tokens(base_size);
+        let keyframe_size_tokens = qicut_page_css_space_tokens(&image.size);
+        let same_size = base_size_tokens.len() == keyframe_size_tokens.len()
+            && base_size_tokens
+                .iter()
+                .zip(&keyframe_size_tokens)
+                .all(|(base, keyframe)| base.eq_ignore_ascii_case(keyframe));
+        if !same_size {
+            let static_size_is_percent_pair = base_size_tokens.len() == 2
+                && base_size_tokens[0].eq_ignore_ascii_case("100%")
+                && base_size_tokens[1].eq_ignore_ascii_case("100%");
+            if !static_size_is_percent_pair {
+                return Err(format!(
+                    "background shorthand keyframe layer {} changes its size; size animation requires a static 100% 100% base",
+                    layer_index + 1
+                ));
+            }
+            qicut_parse_css_background_geometry_keyframe_value(
+                QiCutAnimatedProperty::BackgroundGradientSize,
+                &image.size,
+            )?;
+            size_changed = true;
+        }
+        let position = qicut_page_parse_background_position(&image.position).ok_or_else(|| {
+            format!(
+                "background shorthand keyframe layer {} has an unsupported position",
+                layer_index + 1
+            )
+        })?;
+        positions.push((
+            layer_index,
+            QiCutValue::Vector2 {
+                x: position.0,
+                y: position.1,
+            },
+        ));
+        keyframe_sizes.push((layer_index, image.size));
+    }
+
+    let sizes = if size_changed {
+        if keyframe_sizes.iter().any(|(layer_index, _)| {
+            let layer_declarations =
+                qicut_page_background_layer_declarations(base_declarations, *layer_index);
+            qicut_page_css_value(&layer_declarations, "background-size").is_none_or(|size| {
+                let tokens = qicut_page_css_space_tokens(size);
+                tokens.len() != 2
+                    || !tokens[0].eq_ignore_ascii_case("100%")
+                    || !tokens[1].eq_ignore_ascii_case("100%")
+            })
+        }) {
+            return Err(
+                "background shorthand size animation requires every static image layer to use 100% 100%"
+                    .to_owned(),
+            );
+        }
+        Some(
+            keyframe_sizes
+                .into_iter()
+                .map(|(layer_index, size)| {
+                    qicut_parse_css_background_geometry_keyframe_value(
+                        QiCutAnimatedProperty::BackgroundGradientSize,
+                        &size,
+                    )
+                    .map(|value| (layer_index, value))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        )
+    } else {
+        None
+    };
+
+    Ok(QiCutCssBackgroundShorthandKeyframeGeometry { positions, sizes })
 }
 
 fn qicut_css_filter_keyframe_property(
@@ -10416,17 +10469,29 @@ fn qicut_parse_css_keyframe_values(
             ) {
                 Ok(layer_values) => {
                     let property = QiCutAnimatedProperty::BackgroundGradientPosition;
-                    if let Some((_, value)) = layer_values.first() {
+                    if let Some((_, value)) = layer_values.positions.first() {
                         values.push((property, false, value.clone()));
                     }
-                    if layer_values.len() > 1 {
-                        background_layer_values
-                            .push((property, QiCutCssBackgroundLayerValues::from(layer_values)));
+                    if layer_values.positions.len() > 1 {
+                        background_layer_values.push((
+                            property,
+                            QiCutCssBackgroundLayerValues::from(layer_values.positions),
+                        ));
+                    }
+                    if let Some(layer_sizes) = layer_values.sizes {
+                        let property = QiCutAnimatedProperty::BackgroundGradientSize;
+                        if let Some((_, value)) = layer_sizes.first() {
+                            values.push((property, false, value.clone()));
+                        }
+                        if layer_sizes.len() > 1 {
+                            background_layer_values
+                                .push((property, QiCutCssBackgroundLayerValues::from(layer_sizes)));
+                        }
                     }
                 }
                 Err(message) => {
-                    let property = QiCutAnimatedProperty::BackgroundGradientPosition;
-                    invalid.push(property);
+                    invalid.push(QiCutAnimatedProperty::BackgroundGradientPosition);
+                    invalid.push(QiCutAnimatedProperty::BackgroundGradientSize);
                     qicut_push_diagnostic(
                         diagnostics,
                         "unsupported_css_background_shorthand_keyframe",
@@ -17872,6 +17937,19 @@ fn qicut_static_page_background_shorthand_layers(
 fn qicut_static_page_background_shorthand_image(
     value: &str,
 ) -> Result<Option<QiCutStaticPageBackgroundShorthandImage>, String> {
+    qicut_page_background_shorthand_image(value, false)
+}
+
+fn qicut_css_background_shorthand_keyframe_image(
+    value: &str,
+) -> Result<Option<QiCutStaticPageBackgroundShorthandImage>, String> {
+    qicut_page_background_shorthand_image(value, true)
+}
+
+fn qicut_page_background_shorthand_image(
+    value: &str,
+    allow_percentage_keyframe_size: bool,
+) -> Result<Option<QiCutStaticPageBackgroundShorthandImage>, String> {
     let slash_parts = qicut_css_split_top_level(value, '/');
     let head = slash_parts.first().copied().unwrap_or_default();
     let head_tokens = qicut_page_css_space_tokens(head);
@@ -17941,17 +18019,27 @@ fn qicut_static_page_background_shorthand_image(
         return Err("background shorthand image positions support percentages, zero, and standard edge keywords".to_owned());
     }
     let size = size_tokens.join(" ");
-    let supported_size = match qicut_page_css_space_tokens(&size).as_slice() {
+    let size_tokens = qicut_page_css_space_tokens(&size);
+    let supported_percentage_size = allow_percentage_keyframe_size
+        && matches!(size_tokens.as_slice(), [width, height]
+            if width.ends_with('%')
+                && height.ends_with('%')
+                && qicut_page_parse_background_size_component(width).is_some()
+                && qicut_page_parse_background_size_component(height).is_some());
+    let supported_size = match size_tokens.as_slice() {
         [keyword] => {
             keyword.eq_ignore_ascii_case("cover") || keyword.eq_ignore_ascii_case("contain")
         }
         [width, height] => *width == "100%" && *height == "100%",
         _ => false,
-    };
+    } || supported_percentage_size;
     if !supported_size {
-        return Err(
-            "local CSS background shorthand size supports cover, contain, or 100% 100%".to_owned(),
-        );
+        return Err(if allow_percentage_keyframe_size {
+            "local CSS background shorthand size supports cover, contain, or two percentage dimensions"
+                .to_owned()
+        } else {
+            "local CSS background shorthand size supports cover, contain, or 100% 100%".to_owned()
+        });
     }
     let repeat = if repeat_tokens.len() == 1 {
         "no-repeat".to_owned()
