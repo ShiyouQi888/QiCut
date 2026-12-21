@@ -10248,12 +10248,18 @@ fn qicut_css_filter_keyframe_value(
     property: QiCutAnimatedProperty,
     arguments: &str,
     declarations: &[(String, String)],
+    stage_dimensions: (u32, u32),
 ) -> Result<QiCutValue, String> {
     if property.is_drop_shadow() {
         return qicut_parse_css_drop_shadow_value(arguments, declarations);
     }
     let (variable, fallback) = match property {
-        QiCutAnimatedProperty::FilterBlurPx => ("--fx-blur", "0px"),
+        QiCutAnimatedProperty::FilterBlurPx => {
+            let resolved =
+                qicut_css_resolve_filter_value(arguments, "--fx-blur", "0px", declarations)?;
+            return qicut_parse_openfilm_filter_blur_px(&resolved, stage_dimensions)
+                .map(|value| QiCutValue::Scalar { value });
+        }
         QiCutAnimatedProperty::FilterBrightness => ("--fx-brightness", "100%"),
         QiCutAnimatedProperty::FilterContrast => ("--fx-contrast", "100%"),
         QiCutAnimatedProperty::FilterGrayscale => ("--fx-grayscale", "0%"),
@@ -10272,6 +10278,7 @@ fn qicut_parse_css_filter_keyframe_values(
     value: &str,
     declarations: &[(String, String)],
     filter_properties: &[QiCutAnimatedProperty],
+    stage_dimensions: (u32, u32),
 ) -> Result<Vec<(QiCutAnimatedProperty, bool, QiCutValue)>, String> {
     if value.trim().eq_ignore_ascii_case("none") {
         let identity_properties = if filter_properties.is_empty() {
@@ -10331,7 +10338,8 @@ fn qicut_parse_css_filter_keyframe_values(
                 "filter keyframes cannot repeat the {property:?} function"
             ));
         }
-        let parsed = qicut_css_filter_keyframe_value(property, arguments, declarations)?;
+        let parsed =
+            qicut_css_filter_keyframe_value(property, arguments, declarations, stage_dimensions)?;
         properties.push(property);
         values.push((property, false, parsed));
     }
@@ -11351,8 +11359,12 @@ fn qicut_parse_css_keyframe_values(
         }
     }
     if let Some(filter_value) = declaration("filter") {
-        match qicut_parse_css_filter_keyframe_values(filter_value, declarations, filter_properties)
-        {
+        match qicut_parse_css_filter_keyframe_values(
+            filter_value,
+            declarations,
+            filter_properties,
+            stage_dimensions,
+        ) {
             Ok(parsed) => values.extend(parsed),
             Err(message) => {
                 if filter_properties.is_empty() {
@@ -15845,6 +15857,25 @@ fn qicut_parse_css_filter_animation_value(
     }
 }
 
+fn qicut_parse_openfilm_filter_blur_px(
+    value: &str,
+    viewport_dimensions: (u32, u32),
+) -> Result<f64, String> {
+    let value = value.trim().to_ascii_lowercase();
+    let sigma_px = if ["vw", "vh", "vmin", "vmax"]
+        .iter()
+        .any(|unit| value.ends_with(unit))
+    {
+        qicut_parse_css_stage_length(&value, viewport_dimensions)?
+    } else {
+        qicut_parse_css_length(&value)?
+    };
+    if !(0.0..=64.0).contains(&sigma_px) {
+        return Err("blur radius must resolve to a value from 0 to 64 px".to_owned());
+    }
+    Ok(sigma_px)
+}
+
 fn qicut_parse_css_filter_effects(
     value: &str,
     declarations: &[(String, String)],
@@ -15884,12 +15915,10 @@ fn qicut_parse_css_filter_effects(
         let name = name.trim().to_ascii_lowercase();
         let parsed = match name.as_str() {
             "blur" => qicut_css_resolve_filter_value(arguments, "--fx-blur", "0px", declarations)
-                .and_then(|resolved| qicut_parse_css_length(&resolved))
-                .and_then(|sigma_px| {
-                    ((0.0..=64.0).contains(&sigma_px))
-                        .then_some(QiCutEffect::GaussianBlur { sigma_px })
-                        .ok_or_else(|| "blur radius must be within 0..=64 px".to_owned())
-                }),
+                .and_then(|resolved| {
+                    qicut_parse_openfilm_filter_blur_px(&resolved, viewport_dimensions)
+                })
+                .map(|sigma_px| QiCutEffect::GaussianBlur { sigma_px }),
             "drop-shadow" => qicut_parse_page_css_drop_shadow(
                 arguments,
                 declarations,

@@ -308,3 +308,5 @@ Use qicut web search brave|keenable|tavily --project . --service-id SERVICE --qu
 ### Composition text letter-spacing animation
 
 Non-wrapping native composition text layers support editable `text_letter_spacing_px` animation from -256 to 256 px. The same scalar track is available in the desktop keyframe editor and through the MCP animation catalog and keyframe tools. OpenFilm `letter-spacing` keyframes in px and em import as editable tracks and export as CSS keyframes; wrapped text and split text animation are excluded.
+
+OpenFilm CSS `filter: blur()` keyframes accept `px`, `vw`, `vh`, `vmin`, `vmax`, and unitless zero. Viewport lengths resolve against the fixed canvas and feed the native 0–64 px blur track used by preview, render, desktop animation editing, and MCP. A non-none static filter chain must read the matching `--fx-blur` property; replacing a different filter-function list remains diagnosed.
