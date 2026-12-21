@@ -164,7 +164,9 @@ use qicut_openfilm_lut::{
 use qicut_openfilm_markers::qicut_import_openfilm_markers;
 use qicut_openfilm_mask::qicut_parse_openfilm_mask_css;
 use qicut_openfilm_media_queries::qicut_expand_openfilm_media_queries;
-use qicut_openfilm_shadow::qicut_parse_css_drop_shadow_value;
+use qicut_openfilm_shadow::{
+    qicut_css_drop_shadow_effect_value, qicut_parse_css_drop_shadow_value,
+};
 use qicut_openfilm_stylesheets::{
     QiCutOpenFilmCssDocument, QiCutOpenFilmStylesheetSource, qicut_load_openfilm_stylesheets,
 };
@@ -394,6 +396,13 @@ struct QiCutCssPropertyKeyframe {
 }
 
 #[derive(Clone)]
+struct QiCutCssFilterKeyframe {
+    progress: f64,
+    functions: Vec<(QiCutAnimatedProperty, QiCutValue)>,
+    timing: Option<QiCutCssAnimationTiming>,
+}
+
+#[derive(Clone)]
 struct QiCutCssKeyframeMetadata {
     source_is_stroke_dashoffset: bool,
     translate_percent_axes: u8,
@@ -474,6 +483,8 @@ struct QiCutCssClipPathKeyframe {
 struct QiCutCssKeyframes {
     name: String,
     tracks: Vec<QiCutCssPropertyKeyframes>,
+    filter_keyframes: Vec<QiCutCssFilterKeyframe>,
+    filter_keyframes_invalid: bool,
     background_image_keyframes: Vec<QiCutCssBackgroundImageKeyframe>,
     background_image_keyframes_invalid: bool,
     mask_tracks: Vec<QiCutCssMaskKeyTrack>,
@@ -540,6 +551,7 @@ struct QiCutCssAnimationEffectTrack {
     effect: QiCutCssAnimationEffect,
     track: QiCutAnimationTrack,
     relative_to_base: bool,
+    from_filter_list: bool,
 }
 
 impl QiCutCssAnimationEffect {
@@ -625,6 +637,7 @@ struct QiCutCssKeyframeOptions {
 #[derive(Default)]
 struct QiCutCssVisualAnimations {
     tracks: Vec<QiCutAnimationTrack>,
+    filter_list_properties: Vec<QiCutAnimatedProperty>,
     orthographic_rotation: bool,
 }
 
@@ -9366,11 +9379,19 @@ fn qicut_parse_css_keyframes(
             )
         };
         let mut filter_properties = Vec::new();
-        let mut filter_signature = None;
-        let mut filter_signature_conflict = false;
+        let mut filter_keyframes_invalid = false;
+        let mut has_filter_list_keyframes = false;
+        let mut has_custom_filter_keyframes = false;
         for (_, declaration_text) in qicut_css_blocks(&body_without_mask_metadata) {
+            let keyframe_declarations = qicut_parse_css_declarations(declaration_text);
+            has_filter_list_keyframes |= keyframe_declarations
+                .iter()
+                .any(|(property, _)| property == "filter");
+            has_custom_filter_keyframes |= keyframe_declarations
+                .iter()
+                .any(|(property, _)| qicut_is_css_filter_custom_property(property));
             let mut declarations = root_custom_properties.to_vec();
-            declarations.extend(qicut_parse_css_declarations(declaration_text));
+            declarations.extend(keyframe_declarations);
             qicut_resolve_css_custom_properties(&mut declarations);
             if let Some((_, filter_value)) = declarations
                 .iter()
@@ -9384,21 +9405,17 @@ fn qicut_parse_css_keyframes(
                                 filter_properties.push(*property);
                             }
                         }
-                        if filter_signature
-                            .as_ref()
-                            .is_some_and(|existing| existing != &signature)
-                        {
-                            filter_signature_conflict = true;
-                        } else {
-                            filter_signature = Some(signature);
-                        }
                     }
                     Ok(None) => {}
-                    Err(_) => filter_signature_conflict = true,
+                    Err(_) => filter_keyframes_invalid = true,
                 }
             }
         }
+        if has_filter_list_keyframes && has_custom_filter_keyframes {
+            filter_keyframes_invalid = true;
+        }
         let mut tracks = Vec::<QiCutCssPropertyKeyframes>::new();
+        let mut filter_keyframes = Vec::<QiCutCssFilterKeyframe>::new();
         let mut background_image_keyframes = Vec::<QiCutCssBackgroundImageKeyframe>::new();
         let mut background_image_keyframes_invalid = false;
         let mut clip_path_keyframes = Vec::<QiCutCssClipPathKeyframe>::new();
@@ -9406,14 +9423,14 @@ fn qicut_parse_css_keyframes(
         let mut keyframe_timings = Vec::<(f64, QiCutCssAnimationTiming)>::new();
         let mut invalid_properties = Vec::<QiCutAnimatedProperty>::new();
         let mut clip_path_final_crop = None;
-        if filter_signature_conflict {
+        if filter_keyframes_invalid {
             invalid_properties.extend(filter_properties.iter().copied());
             qicut_push_diagnostic(
                 diagnostics,
                 "incompatible_css_filter_keyframes",
                 1,
                 format!(
-                    "@keyframes {name} changes the CSS filter function list or order; the native animation model requires one consistent bounded filter chain."
+                    "@keyframes {name} contains an unsupported, repeated, or over-limit CSS filter function list, or mixes filter-list keyframes with animated --fx filter properties."
                 ),
             );
         }
@@ -9606,6 +9623,45 @@ fn qicut_parse_css_keyframes(
                         .find(|(offset, _)| *offset == progress)
                         .map(|(_, timing)| *timing)
                 };
+                if keyframe_declarations
+                    .iter()
+                    .any(|(property, _)| property == "filter")
+                {
+                    let filter_value = declarations
+                        .iter()
+                        .rev()
+                        .find(|(property, _)| property == "filter")
+                        .map(|(_, value)| value.as_str());
+                    let functions = match filter_value {
+                        Some(value) if value.trim().eq_ignore_ascii_case("none") => {
+                            Some(Vec::new())
+                        }
+                        Some(value) => match qicut_css_filter_keyframe_signature(value) {
+                            Ok(Some(signature)) => signature
+                                .into_iter()
+                                .map(|property| {
+                                    parsed_values
+                                        .values
+                                        .iter()
+                                        .find(|(candidate, _, _)| *candidate == property)
+                                        .map(|(_, _, value)| (property, value.clone()))
+                                })
+                                .collect::<Option<Vec<_>>>(),
+                            Ok(None) => Some(Vec::new()),
+                            Err(_) => None,
+                        },
+                        None => None,
+                    };
+                    if let Some(functions) = functions {
+                        filter_keyframes.push(QiCutCssFilterKeyframe {
+                            progress,
+                            functions,
+                            timing: keyframe_timing,
+                        });
+                    } else {
+                        filter_keyframes_invalid = true;
+                    }
+                }
                 if let Some(url_sources) = &parsed_values.background_url_sources {
                     background_image_keyframes.push(QiCutCssBackgroundImageKeyframe {
                         progress,
@@ -9712,6 +9768,26 @@ fn qicut_parse_css_keyframes(
                 invalid_properties.extend(parsed_values.invalid.iter().copied());
             }
         }
+        filter_keyframes.sort_by(|left, right| left.progress.total_cmp(&right.progress));
+        if filter_keyframes.windows(2).any(|pair| {
+            pair[0].progress == pair[1].progress && pair[0].functions != pair[1].functions
+        }) {
+            filter_keyframes_invalid = true;
+            qicut_push_diagnostic(
+                diagnostics,
+                "duplicate_css_filter_keyframe",
+                1,
+                format!(
+                    "@keyframes {name} defines conflicting filter function lists at the same offset."
+                ),
+            );
+        } else {
+            filter_keyframes.dedup_by(|left, right| left.progress == right.progress);
+        }
+        if filter_keyframes_invalid {
+            invalid_properties.extend(filter_properties.iter().copied());
+            filter_keyframes.clear();
+        }
         for track in &mut tracks {
             track
                 .frames
@@ -9786,6 +9862,7 @@ fn qicut_parse_css_keyframes(
             !track.frames.is_empty()
         });
         if !tracks.is_empty()
+            || !filter_keyframes.is_empty()
             || !background_image_keyframes.is_empty()
             || !mask_tracks.is_empty()
             || !clip_path_keyframes.is_empty()
@@ -9795,6 +9872,8 @@ fn qicut_parse_css_keyframes(
             parsed_keyframes.push(QiCutCssKeyframes {
                 name: name.to_owned(),
                 tracks,
+                filter_keyframes,
+                filter_keyframes_invalid,
                 background_image_keyframes,
                 background_image_keyframes_invalid,
                 mask_tracks,
@@ -10344,6 +10423,340 @@ fn qicut_parse_css_filter_keyframe_values(
         values.push((property, false, parsed));
     }
     Ok(values)
+}
+
+fn qicut_css_filter_identity_value(property: QiCutAnimatedProperty) -> Option<QiCutValue> {
+    Some(match property {
+        QiCutAnimatedProperty::FilterBrightness
+        | QiCutAnimatedProperty::FilterContrast
+        | QiCutAnimatedProperty::FilterSaturation => QiCutValue::Scalar { value: 1.0 },
+        QiCutAnimatedProperty::FilterHueDeg
+        | QiCutAnimatedProperty::FilterGrayscale
+        | QiCutAnimatedProperty::FilterSepia
+        | QiCutAnimatedProperty::FilterInvert
+        | QiCutAnimatedProperty::FilterBlurPx
+        | QiCutAnimatedProperty::FilterGlowPx => QiCutValue::Scalar { value: 0.0 },
+        QiCutAnimatedProperty::FilterDropShadow
+        | QiCutAnimatedProperty::FilterDropShadowAt { .. } => QiCutValue::DropShadow {
+            offset_x_px: 0.0,
+            offset_y_px: 0.0,
+            sigma_px: 0.0,
+            red: 0.0,
+            green: 0.0,
+            blue: 0.0,
+            alpha: 0.0,
+        },
+        _ => return None,
+    })
+}
+
+fn qicut_css_filter_function_signature(
+    functions: &[(QiCutAnimatedProperty, QiCutValue)],
+) -> Vec<QiCutAnimatedProperty> {
+    functions.iter().map(|(property, _)| *property).collect()
+}
+
+fn qicut_css_filter_static_keyframe_functions(
+    value: &str,
+    declarations: &[(String, String)],
+    stage_dimensions: (u32, u32),
+    text_font_size_px: f64,
+) -> Result<Vec<(QiCutAnimatedProperty, QiCutValue)>, String> {
+    let tokens = qicut_css_whitespace_tokens(value);
+    if tokens.is_empty() || tokens.len() > 16 {
+        return Err("filter keyframes must contain 1-16 supported CSS filter functions".to_owned());
+    }
+    let mut functions = Vec::with_capacity(tokens.len());
+    let mut drop_shadow_index = 0;
+    for token in tokens {
+        let Some((name, arguments)) = token.split_once('(') else {
+            return Err("filter keyframes must contain supported CSS filter functions".to_owned());
+        };
+        let Some(arguments) = arguments.strip_suffix(')') else {
+            return Err(format!("{}() has no closing parenthesis", name.trim()));
+        };
+        let Some(property) = qicut_css_filter_keyframe_property(name, drop_shadow_index) else {
+            return Err(format!(
+                "filter keyframes do not support the {}() function",
+                name.trim()
+            ));
+        };
+        if property.is_drop_shadow() {
+            drop_shadow_index += 1;
+        }
+        if functions
+            .iter()
+            .any(|(candidate, _)| *candidate == property)
+        {
+            return Err(format!(
+                "filter keyframes cannot repeat the {property:?} function"
+            ));
+        }
+        let parsed = if property.is_drop_shadow() {
+            qicut_parse_page_css_drop_shadow(
+                arguments,
+                declarations,
+                text_font_size_px,
+                stage_dimensions,
+            )
+            .and_then(qicut_css_drop_shadow_effect_value)?
+        } else {
+            qicut_css_filter_keyframe_value(property, arguments, declarations, stage_dimensions)?
+        };
+        functions.push((property, parsed));
+    }
+    Ok(functions)
+}
+
+fn qicut_css_filter_lists_interpolate(
+    left: &[(QiCutAnimatedProperty, QiCutValue)],
+    right: &[(QiCutAnimatedProperty, QiCutValue)],
+) -> bool {
+    let left = qicut_css_filter_function_signature(left);
+    let right = qicut_css_filter_function_signature(right);
+    if left == right {
+        return true;
+    }
+    left.len().max(right.len()) <= 1 && (left.is_empty() || right.is_empty())
+}
+
+fn qicut_css_filter_discrete_switch_fraction(timing: QiCutCssAnimationTiming) -> f64 {
+    if let Some(steps) = timing.steps {
+        let count = steps.count.max(1) as f64;
+        return match steps.position {
+            QiCutCssStepPosition::Start => ((count * 0.5).ceil() - 1.0).max(0.0) / count,
+            QiCutCssStepPosition::End => (count * 0.5).ceil() / count,
+            QiCutCssStepPosition::None => (((count - 1.0) * 0.5).ceil()).max(1.0) / count,
+            QiCutCssStepPosition::Both => {
+                let step = (((count + 1.0) * 0.5).ceil() - 1.0).max(0.0);
+                step / count
+            }
+        }
+        .clamp(0.0, 1.0);
+    }
+    if timing.easing == QiCutEasing::Linear {
+        return 0.5;
+    }
+    let Some(curve) = timing.bezier else {
+        return 1.0;
+    };
+    let mut left = 0.0;
+    for sample_index in 1..=4096 {
+        let right = sample_index as f64 / 4096.0;
+        if curve.sample(right) < 0.5 {
+            left = right;
+            continue;
+        }
+        let mut lower = left;
+        let mut upper = right;
+        for _ in 0..32 {
+            let middle = (lower + upper) * 0.5;
+            if curve.sample(middle) < 0.5 {
+                lower = middle;
+            } else {
+                upper = middle;
+            }
+        }
+        return upper;
+    }
+    1.0
+}
+
+fn qicut_css_filter_animation_keyframe_tracks(
+    definition: &QiCutCssKeyframes,
+    declarations: &[(String, String)],
+    stage_dimensions: (u32, u32),
+    text_font_size_px: f64,
+    default_timing: QiCutCssAnimationTiming,
+) -> Result<Vec<QiCutCssPropertyKeyframes>, String> {
+    if definition.filter_keyframes_invalid {
+        return Err(
+            "the CSS filter keyframe list is invalid or mixes filter animation sources".to_owned(),
+        );
+    }
+    if definition.filter_keyframes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let static_filter = declarations
+        .iter()
+        .rev()
+        .find(|(property, _)| property == "filter")
+        .map_or("none", |(_, value)| value.as_str());
+    let static_functions = if static_filter.trim().eq_ignore_ascii_case("none") {
+        Vec::new()
+    } else {
+        qicut_css_filter_static_keyframe_functions(
+            static_filter,
+            declarations,
+            stage_dimensions,
+            text_font_size_px,
+        )?
+    };
+    let static_keyframe = QiCutCssFilterKeyframe {
+        progress: 0.0,
+        functions: static_functions.clone(),
+        timing: None,
+    };
+    let mut states = definition.filter_keyframes.clone();
+    if states
+        .first()
+        .is_some_and(|keyframe| keyframe.progress > 0.0)
+    {
+        states.insert(0, static_keyframe.clone());
+    }
+    if states
+        .last()
+        .is_some_and(|keyframe| keyframe.progress < 1.0)
+    {
+        states.push(QiCutCssFilterKeyframe {
+            progress: 1.0,
+            functions: static_functions,
+            timing: None,
+        });
+    }
+    if states.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let signatures = states
+        .iter()
+        .map(|state| qicut_css_filter_function_signature(&state.functions))
+        .collect::<Vec<_>>();
+    let same_signature = signatures.windows(2).all(|pair| pair[0] == pair[1]);
+    let only_single_function_lists = signatures.iter().all(|signature| signature.len() <= 1);
+    if !same_signature && !only_single_function_lists {
+        return Err(
+            "filter-list replacement is currently represented exactly only for unchanged function order or single-function list switches"
+                .to_owned(),
+        );
+    }
+
+    let mut properties = Vec::new();
+    for state in &states {
+        for (property, _) in &state.functions {
+            if !properties.contains(property) {
+                properties.push(*property);
+            }
+        }
+    }
+    let mut tracks = Vec::with_capacity(properties.len());
+    for property in properties {
+        let mut frames = Vec::<QiCutCssPropertyKeyframe>::new();
+        let value_for = |state: &QiCutCssFilterKeyframe| {
+            state
+                .functions
+                .iter()
+                .find(|(candidate, _)| *candidate == property)
+                .map_or_else(
+                    || qicut_css_filter_identity_value(property),
+                    |(_, value)| Some(value.clone()),
+                )
+                .expect("filter function properties have an identity value")
+        };
+        for (index, state) in states.iter().enumerate() {
+            let next = states.get(index + 1);
+            let current_value = value_for(state);
+            let current_timing = state.timing.unwrap_or(default_timing);
+            let switch_fraction = next
+                .filter(|next| {
+                    !qicut_css_filter_lists_interpolate(&state.functions, &next.functions)
+                })
+                .map(|_| qicut_css_filter_discrete_switch_fraction(current_timing));
+            if let Some(next) = next {
+                if let Some(switch_fraction) = switch_fraction {
+                    if switch_fraction <= f64::EPSILON {
+                        qicut_css_filter_push_property_keyframe(
+                            &mut frames,
+                            state.progress,
+                            value_for(next),
+                            QiCutCssAnimationTiming {
+                                easing: QiCutEasing::Hold,
+                                bezier: None,
+                                steps: None,
+                            },
+                        );
+                    } else {
+                        qicut_css_filter_push_property_keyframe(
+                            &mut frames,
+                            state.progress,
+                            current_value,
+                            QiCutCssAnimationTiming {
+                                easing: QiCutEasing::Hold,
+                                bezier: None,
+                                steps: None,
+                            },
+                        );
+                        if switch_fraction < 1.0 - f64::EPSILON {
+                            let switch_progress =
+                                state.progress + (next.progress - state.progress) * switch_fraction;
+                            qicut_css_filter_push_property_keyframe(
+                                &mut frames,
+                                switch_progress,
+                                value_for(next),
+                                QiCutCssAnimationTiming {
+                                    easing: QiCutEasing::Hold,
+                                    bezier: None,
+                                    steps: None,
+                                },
+                            );
+                        }
+                    }
+                } else {
+                    qicut_css_filter_push_property_keyframe(
+                        &mut frames,
+                        state.progress,
+                        current_value,
+                        current_timing,
+                    );
+                }
+            } else {
+                qicut_css_filter_push_property_keyframe(
+                    &mut frames,
+                    state.progress,
+                    current_value,
+                    current_timing,
+                );
+            }
+        }
+        if !frames.is_empty() {
+            tracks.push(QiCutCssPropertyKeyframes {
+                property,
+                relative_to_base: false,
+                from_transform_property: false,
+                source_is_stroke_dashoffset: false,
+                frames,
+            });
+        }
+    }
+    Ok(tracks)
+}
+
+fn qicut_css_filter_push_property_keyframe(
+    frames: &mut Vec<QiCutCssPropertyKeyframe>,
+    progress: f64,
+    value: QiCutValue,
+    timing: QiCutCssAnimationTiming,
+) {
+    let frame = QiCutCssPropertyKeyframe {
+        progress,
+        value,
+        background_layer_values: None,
+        background_gradient_signatures: None,
+        translate_percent_axes: 0,
+        translate_percent_offset_px: (0.0, 0.0),
+        background_size_contains_auto: false,
+        background_size_auto_layers: None,
+        deferred_transform_declarations: None,
+        timing: Some(timing),
+    };
+    if let Some(existing) = frames
+        .last_mut()
+        .filter(|existing| existing.progress == progress)
+    {
+        *existing = frame;
+    } else {
+        frames.push(frame);
+    }
 }
 
 fn qicut_parse_css_svg_stroke_length(value: &str) -> Option<f64> {
@@ -11980,12 +12393,20 @@ fn qicut_parse_css_visual_animations(
         }
     }
     let mut tracks = Vec::with_capacity(properties.len());
+    let mut filter_list_properties = Vec::new();
     for property in properties {
         let mut matching = animation_tracks
             .iter()
             .filter(|animation_track| animation_track.track.property == property)
             .collect::<Vec<_>>();
         matching.sort_by_key(|animation_track| animation_track.effect.animation_index);
+        if !matching.is_empty()
+            && matching
+                .iter()
+                .all(|animation_track| animation_track.from_filter_list)
+        {
+            filter_list_properties.push(property);
+        }
         let compose_visibility = property == QiCutAnimatedProperty::Opacity
             && matching
                 .iter()
@@ -12016,25 +12437,38 @@ fn qicut_parse_css_visual_animations(
         .rev()
         .find(|(property, _)| property == "filter")
         .map(|(_, value)| value.as_str());
+    let mismatched_filter_properties = tracks
+        .iter()
+        .filter(|track| qicut_is_css_filter_animation(track.property))
+        .filter(|track| !filter_list_properties.contains(&track.property))
+        .filter(|track| {
+            !filter_value.is_none_or(|filter| {
+                filter.trim().eq_ignore_ascii_case("none")
+                    || qicut_css_filter_references_property(filter, track.property)
+            })
+        })
+        .map(|track| track.property)
+        .collect::<Vec<_>>();
+    if !mismatched_filter_properties.is_empty() {
+        qicut_push_diagnostic(
+            diagnostics,
+            "css_filter_chain_approximated",
+            element.line,
+            format!(
+                "CSS filter keyframes for {mismatched_filter_properties:?} replace a different static filter-function list. QiCut retains the editable animated tracks with the static effects active; whole-list replacement and interpolation may render differently."
+            ),
+        );
+    }
     tracks.retain(|track| {
         if !qicut_is_css_filter_animation(track.property) {
             return true;
         }
-        let referenced = filter_value.is_none_or(|filter| {
-            filter.trim().eq_ignore_ascii_case("none")
-                || qicut_css_filter_references_property(filter, track.property)
-        });
-        if !referenced {
-            qicut_css_animation_warning(
-                element,
-                diagnostics,
-                &format!(
-                    "the CSS filter chain does not read the {:?} custom property",
-                    track.property
-                ),
-            );
-        }
-        referenced
+        filter_list_properties.contains(&track.property)
+            || filter_value.is_none_or(|filter| {
+                filter.trim().eq_ignore_ascii_case("none")
+                    || qicut_css_filter_references_property(filter, track.property)
+            })
+            || mismatched_filter_properties.contains(&track.property)
     });
     let mut parsed = QiCutCssVisualAnimations::default();
     for track in tracks {
@@ -12060,6 +12494,7 @@ fn qicut_parse_css_visual_animations(
                 QiCutAnimatedProperty::RotationXDeg | QiCutAnimatedProperty::RotationYDeg
             )
         });
+    parsed.filter_list_properties = filter_list_properties;
     parsed
 }
 
@@ -12355,6 +12790,23 @@ fn qicut_is_css_filter_animation(property: QiCutAnimatedProperty) -> bool {
             | QiCutAnimatedProperty::FilterInvert
             | QiCutAnimatedProperty::FilterBlurPx
             | QiCutAnimatedProperty::FilterGlowPx
+            | QiCutAnimatedProperty::FilterDropShadow
+            | QiCutAnimatedProperty::FilterDropShadowAt { .. }
+    )
+}
+
+fn qicut_is_css_filter_custom_property(property: &str) -> bool {
+    matches!(
+        property,
+        "--fx-brightness"
+            | "--fx-contrast"
+            | "--fx-saturate"
+            | "--fx-hue"
+            | "--fx-grayscale"
+            | "--fx-sepia"
+            | "--fx-invert"
+            | "--fx-blur"
+            | "--fx-glow"
     )
 }
 
@@ -12810,14 +13262,56 @@ fn qicut_parse_css_visual_animation_from_declarations(
         );
     }
     *orthographic_rotation |= definition.orthographic_rotation;
+    let (animation_property_tracks, filter_list_properties) =
+        if !definition.filter_keyframes.is_empty() || definition.filter_keyframes_invalid {
+            match qicut_css_filter_animation_keyframe_tracks(
+                definition,
+                declarations,
+                context.stage_dimensions,
+                context.text_font_size_px,
+                timing,
+            ) {
+                Ok(filter_tracks) => {
+                    let filter_list_properties = filter_tracks
+                        .iter()
+                        .map(|track| track.property)
+                        .collect::<Vec<_>>();
+                    let mut tracks = definition
+                        .tracks
+                        .iter()
+                        .filter(|track| !qicut_is_css_filter_animation(track.property))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    tracks.extend(filter_tracks);
+                    (tracks, filter_list_properties)
+                }
+                Err(message) => {
+                    qicut_css_animation_warning(
+                        element,
+                        diagnostics,
+                        &format!("CSS filter-list animation was not converted: {message}"),
+                    );
+                    (
+                        definition
+                            .tracks
+                            .iter()
+                            .filter(|track| !qicut_is_css_filter_animation(track.property))
+                            .cloned()
+                            .collect(),
+                        Vec::new(),
+                    )
+                }
+            }
+        } else {
+            (definition.tracks.clone(), Vec::new())
+        };
     let input_frame_count = definition
         .mask_tracks
         .iter()
         .filter(|_| !context.background_geometry_only)
         .map(|track| track.frames.len())
         .chain(
-            definition
-                .tracks
+            animation_property_tracks
                 .iter()
                 .filter(|track| {
                     !context.background_geometry_only
@@ -13088,6 +13582,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                         keyframes: converted,
                     },
                     relative_to_base: false,
+                    from_filter_list: false,
                 });
             }
             Some(_) => {}
@@ -13098,8 +13593,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
             ),
         }
     }
-    for (css_track, is_clip_path_track) in definition
-        .tracks
+    for (css_track, is_clip_path_track) in animation_property_tracks
         .iter()
         .filter(|track| {
             !context.background_geometry_only
@@ -13918,6 +14412,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                     keyframes: converted,
                 },
                 relative_to_base: css_track.relative_to_base,
+                from_filter_list: filter_list_properties.contains(&css_track.property),
             });
         }
     }

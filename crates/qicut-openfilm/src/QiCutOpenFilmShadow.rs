@@ -7,6 +7,12 @@ pub(super) fn qicut_parse_css_drop_shadow_value(
     declarations: &[(String, String)],
 ) -> Result<QiCutValue, String> {
     let effect = qicut_parse_css_drop_shadow(arguments, declarations)?;
+    qicut_css_drop_shadow_effect_value(effect)
+}
+
+pub(super) fn qicut_css_drop_shadow_effect_value(
+    effect: QiCutEffect,
+) -> Result<QiCutValue, String> {
     let (offset_x_px, offset_y_px, sigma_px, color, alpha) = match effect {
         QiCutEffect::CssGlow { sigma_px } => (0.0, 0.0, sigma_px, "FFFFFF".to_owned(), 0.85),
         QiCutEffect::CssDropShadow {
