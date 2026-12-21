@@ -34,7 +34,7 @@ const QICUT_CUSTOM_MASK_CSS_INFO: u16 = 4802;
 const QICUT_CUSTOM_MASK_CSS_STATUS: u16 = 4803;
 const QICUT_CUSTOM_MASK_CSS_SAVE: u16 = 4804;
 const QICUT_CUSTOM_MASK_CSS_CLEAR: u16 = 4805;
-const QICUT_CUSTOM_MASK_CSS_CANCEL: u16 = 4806;
+const QICUT_CUSTOM_MASK_CSS_CANCEL: u16 = 2;
 const QICUT_CUSTOM_MASK_CSS_TEXT_LIMIT: usize = 32_768;
 const QICUT_CUSTOM_MASK_CSS_EM_SETLIMITTEXT: u32 = 0x00c5;
 
@@ -107,6 +107,15 @@ pub(super) fn qicut_open(
         SetForegroundWindow(window);
     }
     Ok(())
+}
+
+pub(super) fn qicut_dialog_window() -> Option<HWND> {
+    qicut_custom_mask_css_context()
+        .lock()
+        .ok()?
+        .as_ref()
+        .map(|state| state.window as HWND)
+        .filter(|window| !window.is_null())
 }
 
 fn qicut_register_class() -> Result<(), String> {

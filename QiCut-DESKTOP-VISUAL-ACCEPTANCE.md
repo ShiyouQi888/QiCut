@@ -125,7 +125,7 @@
 - 2026-12-21 翻译 endpoint path 原生控件：OpenAI-compatible provider 显示可选 Endpoint path 输入框，切换到固定 OpenAI / Google provider 时隐藏；留空沿用 MCP 默认 `/v1/chat/completions`，非空值仅随兼容 provider 请求提交，并按 MCP 的 8192 字符及控制字符约束检查。`target\QiCut-Caption-Translation-Endpoint-Path-Review.png` 确认深色对话框新增字段和间距；本轮未配置服务或发起真实翻译请求。`qicut-desktop` 离线 check/build、严格 Clippy、格式和 `git diff --check` 通过。
 - 2026-12-22 工作区页签交互状态：Media / Effects / Transitions / Titles / Audio 共用一个几何命中函数，点击、手型光标和非选中页签的 hover surface 使用同一边界；离开主窗口会清除 hover，拖拽时不误亮页签。桌面离线 check/build、严格 Clippy、格式和命名检查通过；自动捕获确认主窗口布局，hover 的真实鼠标交互仍待人工验收。
 - 节目监视器画布对齐：在 1440 × 900 工作区中，按参考图将 16:9 画面下移约 13 px；共享预览几何同时供绘制、缩放和画布命中使用。当前桌面进程仍在运行，需下次正常重启窗口后复核截图位置。
-- 2026-12-22 Mask 面板加入 CSS 入口：可在原生深色对话框直接编辑所选视频/Overlay 剪辑的自定义 CSS 蒙版 JSON；Save 和 Clear 使用可撤销、revision-checked 工程编辑，输入受 32,768 字符限制。离线编译和静态检查通过；当前桌面进程没有重启，新按钮/窗口尺寸和 Save、Clear、Cancel、Esc、撤销及 MCP 并发修改仍待运行时验收。
+- 2026-12-22 Mask 面板加入 CSS 入口：可在原生深色对话框直接编辑所选视频/Overlay 剪辑的自定义 CSS 蒙版 JSON；Save 和 Clear 使用可撤销、revision-checked 工程编辑，输入受 32,768 字符限制。消息循环使用原生对话框路由支持 Tab 焦点循环和 Escape 取消。离线编译和静态检查通过；当前桌面进程没有重启，新按钮/窗口尺寸和 Save、Clear、Cancel、Esc、撤销及 MCP 并发修改仍待运行时验收。
 
 ## 检查器验收条件
 

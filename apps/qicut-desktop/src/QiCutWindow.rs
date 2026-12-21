@@ -145,10 +145,10 @@ use windows_sys::Win32::{
             EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN,
             EnumChildWindows, GetClientRect, GetCursorPos, GetDlgCtrlID, GetDlgItem, GetMessageW,
             GetWindowTextLengthW, GetWindowTextW, HMENU, HTCAPTION, HTCLIENT, IDC_ARROW, IDC_HAND,
-            IDC_SIZEWE, IDYES, IsZoomed, KillTimer, LoadCursorW, MB_ICONWARNING, MB_YESNO,
-            MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, MoveWindow,
-            PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
-            SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SendMessageW, SetCursor, SetTimer,
+            IDC_SIZEWE, IDYES, IsDialogMessageW, IsZoomed, KillTimer, LoadCursorW, MB_ICONWARNING,
+            MB_YESNO, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW,
+            MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_MAXIMIZE,
+            SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SendMessageW, SetCursor, SetTimer,
             SetWindowTextW, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
             TranslateMessage, WM_CAPTURECHANGED, WM_CHAR, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT,
             WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDBLCLK,
@@ -697,6 +697,11 @@ pub(super) fn qicut_run(manifest_path: Option<PathBuf>) -> Result<(), String> {
             }
             if status < 0 {
                 return Err("QiCut's Windows message loop failed".to_owned());
+            }
+            if let Some(dialog) = qicut_custom_mask_css_dialog::qicut_dialog_window()
+                && IsDialogMessageW(dialog, &message) != 0
+            {
+                continue;
             }
             TranslateMessage(&message);
             DispatchMessageW(&message);
