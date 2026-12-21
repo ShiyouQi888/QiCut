@@ -54,6 +54,7 @@ static QICUT_TIMELINE_TRACK_LABEL_FONT: OnceLock<isize> = OnceLock::new();
 
 struct QiCutMaskInspectorView<'a> {
     mask: Option<qicut_project::QiCutMask>,
+    custom_mask_css: bool,
     corner_radii: Option<qicut_project::QiCutCornerRadii>,
     radius_target: super::qicut_editor::QiCutDesktopMaskRadiusTarget,
     fade: Option<qicut_project::QiCutMaskFade>,
@@ -4557,6 +4558,7 @@ unsafe fn qicut_draw_inspector_content(
                         bottom,
                         QiCutMaskInspectorView {
                             mask: clip.visual.mask,
+                            custom_mask_css: clip.visual.custom_mask_css.is_some(),
                             corner_radii,
                             radius_target: state.inspector_mask_radius_target,
                             fade: clip.visual.mask_fade,
@@ -5861,6 +5863,7 @@ unsafe fn qicut_draw_inspector_mask(
 
     let QiCutMaskInspectorView {
         mask,
+        custom_mask_css,
         corner_radii,
         radius_target,
         fade,
@@ -5868,13 +5871,28 @@ unsafe fn qicut_draw_inspector_mask(
     } = view;
     let label = if mask.is_some() { "Clear" } else { "Add" };
     let title = if mask.is_none() {
-        "EDGE FADE · NO SHAPE MASK"
+        "EDGE FADE"
     } else {
         "STATIC MASK"
     };
     unsafe {
         qicut_draw_text(hdc, left + 16, QICUT_INSPECTOR_PANEL_TOP, title, QICUT_TEXT);
         let Some(mask) = mask else {
+            qicut_draw_inspector_button(
+                hdc,
+                RECT {
+                    left: right - 108,
+                    top: QICUT_INSPECTOR_PANEL_TOP - 3,
+                    right: right - 60,
+                    bottom: QICUT_INSPECTOR_PANEL_TOP + 17,
+                },
+                "CSS",
+                if custom_mask_css {
+                    QICUT_ACCENT
+                } else {
+                    QICUT_PANEL_ALT
+                },
+            );
             qicut_draw_inspector_button(
                 hdc,
                 RECT {
@@ -5896,6 +5914,21 @@ unsafe fn qicut_draw_inspector_mask(
             return;
         };
 
+        qicut_draw_inspector_button(
+            hdc,
+            RECT {
+                left: right - 160,
+                top: QICUT_INSPECTOR_PANEL_TOP - 3,
+                right: right - 112,
+                bottom: QICUT_INSPECTOR_PANEL_TOP + 17,
+            },
+            "CSS",
+            if custom_mask_css {
+                QICUT_ACCENT
+            } else {
+                QICUT_PANEL_ALT
+            },
+        );
         qicut_draw_inspector_button(
             hdc,
             RECT {

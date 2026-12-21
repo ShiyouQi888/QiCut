@@ -32,6 +32,8 @@ mod qicut_color_white_balance_view;
 mod qicut_community_library_dialog;
 #[path = "QiCutCompositionWorkspace.rs"]
 mod qicut_composition_workspace;
+#[path = "QiCutCustomMaskCssDialog.rs"]
+mod qicut_custom_mask_css_dialog;
 #[path = "QiCutEditor.rs"]
 mod qicut_editor;
 #[path = "QiCutFontPicker.rs"]
@@ -16432,7 +16434,7 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
                 qicut_handle_crop_inspector_click(x, y, right, client.bottom)
             }
             qicut_editor::QiCutDesktopInspectorMode::Mask => {
-                qicut_handle_mask_inspector_click(x, y, right, client.bottom)
+                qicut_handle_mask_inspector_click(hwnd, x, y, right, client.bottom)
             }
             qicut_editor::QiCutDesktopInspectorMode::Transform => {
                 if (478..=502).contains(&y) && (right - 58..right - 10).contains(&x) {
@@ -16728,7 +16730,13 @@ fn qicut_handle_crop_inspector_click(x: i32, y: i32, right: i32, client_height: 
     true
 }
 
-fn qicut_handle_mask_inspector_click(x: i32, y: i32, right: i32, client_height: i32) -> bool {
+fn qicut_handle_mask_inspector_click(
+    hwnd: HWND,
+    x: i32,
+    y: i32,
+    right: i32,
+    client_height: i32,
+) -> bool {
     use qicut_editor::{
         QICUT_INSPECTOR_MASK_LIST_TOP, QICUT_INSPECTOR_MASK_ROW_COUNT,
         QICUT_INSPECTOR_MASK_ROW_HEIGHT, QICUT_INSPECTOR_PANEL_TOP, QiCutDesktopMaskField,
@@ -16737,6 +16745,10 @@ fn qicut_handle_mask_inspector_click(x: i32, y: i32, right: i32, client_height: 
 
     if (QICUT_INSPECTOR_PANEL_TOP - 3..QICUT_INSPECTOR_PANEL_TOP + 18).contains(&y) {
         match qicut_editor::qicut_selected_clip_has_mask() {
+            Ok(true) if (right - 160..right - 112).contains(&x) => {
+                qicut_open_custom_mask_css_dialog(hwnd);
+                return true;
+            }
             Ok(true) if (right - 108..right - 60).contains(&x) => {
                 if let Err(error) = qicut_editor::qicut_toggle_selected_clip_mask_invert() {
                     qicut_set_status(format!("Mask invert failed: {error}"));
@@ -16753,6 +16765,10 @@ fn qicut_handle_mask_inspector_click(x: i32, y: i32, right: i32, client_height: 
                 if let Err(error) = qicut_editor::qicut_add_selected_clip_mask() {
                     qicut_set_status(format!("Mask creation failed: {error}"));
                 }
+                return true;
+            }
+            Ok(false) if (right - 108..right - 60).contains(&x) => {
+                qicut_open_custom_mask_css_dialog(hwnd);
                 return true;
             }
             Err(error) => {
@@ -16931,6 +16947,15 @@ fn qicut_handle_mask_inspector_click(x: i32, y: i32, right: i32, client_height: 
         qicut_set_status(format!("Mask adjustment failed: {error}"));
     }
     true
+}
+
+fn qicut_open_custom_mask_css_dialog(hwnd: HWND) {
+    match qicut_editor::qicut_selected_clip_custom_mask_css_snapshot()
+        .and_then(|snapshot| qicut_custom_mask_css_dialog::qicut_open(hwnd, snapshot))
+    {
+        Ok(()) => {}
+        Err(error) => qicut_set_status(format!("Custom mask editor failed: {error}")),
+    }
 }
 
 fn qicut_handle_anchor_inspector_click(x: i32, y: i32, right: i32, client_height: i32) -> bool {

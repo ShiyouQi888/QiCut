@@ -27020,6 +27020,115 @@ pub(super) fn qicut_selected_clip_has_animation(property: QiCutAnimatedProperty)
     })
 }
 
+pub(super) struct QiCutDesktopCustomMaskCssSnapshot {
+    pub(super) project_id: String,
+    pub(super) clip_id: String,
+    pub(super) revision: u64,
+    pub(super) value: Option<qicut_project::QiCutCustomMaskCss>,
+}
+
+pub(super) fn qicut_selected_clip_custom_mask_css_snapshot()
+-> Result<QiCutDesktopCustomMaskCssSnapshot, String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.busy {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    let clip_id = state
+        .selected_clip_id
+        .as_deref()
+        .ok_or_else(|| "Select a clip before editing its mask".to_owned())?;
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let (_, track, clip) = project
+        .sequences
+        .iter()
+        .find_map(|sequence| {
+            sequence.tracks.iter().find_map(|track| {
+                track
+                    .clips
+                    .iter()
+                    .find(|clip| clip.id == clip_id)
+                    .map(|clip| (sequence, track, clip))
+            })
+        })
+        .ok_or_else(|| "Selected clip no longer exists".to_owned())?;
+    if !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+        return Err("Custom CSS masks can only be edited on video and overlay clips".to_owned());
+    }
+    if track.locked {
+        return Err("Unlock the selected track before editing its mask".to_owned());
+    }
+    Ok(QiCutDesktopCustomMaskCssSnapshot {
+        project_id: project.project_id.clone(),
+        clip_id: clip.id.clone(),
+        revision: project.revision,
+        value: clip.visual.custom_mask_css.clone(),
+    })
+}
+
+pub(super) fn qicut_set_selected_clip_custom_mask_css_at_revision(
+    snapshot: &QiCutDesktopCustomMaskCssSnapshot,
+    value: Option<qicut_project::QiCutCustomMaskCss>,
+) -> Result<(), String> {
+    let visual = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        if project.project_id != snapshot.project_id || project.revision != snapshot.revision {
+            return Err(
+                "The project changed while the mask editor was open. Reopen it and try again."
+                    .to_owned(),
+            );
+        }
+        if state.selected_clip_id.as_deref() != Some(snapshot.clip_id.as_str()) {
+            return Err("The selected clip changed while the mask editor was open".to_owned());
+        }
+        let (_, track, clip) = project
+            .sequences
+            .iter()
+            .find_map(|sequence| {
+                sequence.tracks.iter().find_map(|track| {
+                    track
+                        .clips
+                        .iter()
+                        .find(|clip| clip.id == snapshot.clip_id)
+                        .map(|clip| (sequence, track, clip))
+                })
+            })
+            .ok_or_else(|| "Selected clip no longer exists".to_owned())?;
+        if !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+            return Err(
+                "Custom CSS masks can only be edited on video and overlay clips".to_owned(),
+            );
+        }
+        if track.locked {
+            return Err("Unlock the selected track before editing its mask".to_owned());
+        }
+        let mut visual = clip.visual.clone();
+        if visual.custom_mask_css == value {
+            return Ok(());
+        }
+        visual.custom_mask_css = value;
+        visual
+    };
+    qicut_apply_command_at_revision(
+        QiCutEditCommand::SetClipVisual {
+            clip_id: snapshot.clip_id.clone(),
+            visual,
+        },
+        "Updated the clip's custom CSS mask".to_owned(),
+        snapshot.revision,
+    )
+}
+
 pub(super) fn qicut_selected_composition_text_layers() -> Vec<(String, String)> {
     let Some(state) = qicut_lock_state() else {
         return Vec::new();

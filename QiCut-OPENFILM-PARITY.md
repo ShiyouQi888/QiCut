@@ -1,3 +1,5 @@
+2026-12-22 原生 CSS 蒙版检查器：Mask 面板新增 CSS 按钮和 QiCut 深色 JSON 编辑窗口，直接读写所选 Video/Overlay 片段的 `custom_mask_css`；保存与清除通过 revision-checked `SetClipVisual` 事务，纳入撤销/重做，工程在窗口打开时被 MCP 修改则拒绝过期提交。编辑器沿用项目字段验证，限制 32,768 个输入字符；URL 图层继续要求按图层顺序登记本地图片资产。同步 MCP API、架构和桌面视觉验收说明。离线 desktop/MCP check、严格 Clippy、格式、命名和差异检查通过；未运行自动化测试，现有桌面进程未重启，因此新窗口的运行时交互与截图验收尚未完成。
+
 2026-12-22 OpenFilm CSS mask-image none layers：逗号分层中的 `none` 现在在共享预览/导出渲染器里作为零覆盖率层参与 CSS compositing；独立的 `mask-image: none` 仍表示不应用蒙版。custom_mask_css 动画在尺寸或渐变 stop 变化涉及 none 层时采用现有离散采样，避免把透明占位层误解析成渐变；位置变化仍沿共享布局路径处理。MCP 能力和工具说明、API、架构、system prompt 与 Animation Skill 已同步。Locked offline checks for render/OpenFilm/MCP/desktop, strict Clippy for the same packages, workspace formatting, QiCut source naming (315 Rust files/17 packages), and diff checks pass; no automated tests or rendered-frame comparison were run.
 
 2026-12-22 OpenFilm 时间线完整波形覆盖：MCP `media.waveform` 与原生桌面共用的分析器现在容忍最多 2 秒的解码尾部缺口，并按静音补齐；缺口更大时仍返回媒体解码错误。204 秒 AAC 审阅素材在 MCP 和原生时间线分别得到 4,080 个采样点，三条音轨均显示非零波形。离线 desktop/MCP build、strict Clippy、workspace formatting 和项目校验通过；未运行自动化测试，也未把合成审阅音频当成语音/音乐自然动态形状验收。
