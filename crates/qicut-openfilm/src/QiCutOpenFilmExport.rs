@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutClip, QiCutClipSource, QiCutCustomMaskCss,
     QiCutEffect, QiCutObjectFit, QiCutProject, QiCutTrack, QiCutTrackKind,
-    QiCutTransformProjection, QiCutWebVttDocument, qicut_format_webvtt_document,
+    QiCutTransformProjection, QiCutValue, QiCutWebVttDocument, qicut_format_webvtt_document,
     qicut_parse_cube_lut,
 };
 
@@ -190,7 +190,7 @@ struct QiCutOpenFilmClipStyleColorContext<'a> {
     shared_color_grade_paths: &'a BTreeMap<String, String>,
 }
 
-/// Return sequence media plus images referenced by directly exportable static compositions.
+/// Return sequence media plus images referenced by editable compositions and mask keyframes.
 pub fn qicut_openfilm_export_asset_ids(
     project: &QiCutProject,
     sequence_id: &str,
@@ -208,6 +208,16 @@ pub fn qicut_openfilm_export_asset_ids(
             }
             if let Some(mask) = &clip.visual.custom_mask_css {
                 asset_ids.extend(mask.image_asset_ids.iter().cloned());
+            }
+            for track in &clip.animations {
+                if track.property != QiCutAnimatedProperty::CustomMaskCss {
+                    continue;
+                }
+                for keyframe in &track.keyframes {
+                    if let QiCutValue::CustomMaskCss { value: Some(mask) } = &keyframe.value {
+                        asset_ids.extend(mask.image_asset_ids.iter().cloned());
+                    }
+                }
             }
         }
     }
@@ -700,6 +710,7 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
                 animation_clip_index,
                 box_dimensions,
                 sequence.frame_rate,
+                asset_paths,
             );
             diagnostics.extend(serialized.diagnostics);
             let added_bytes = serialized
@@ -1548,7 +1559,7 @@ pub(super) fn qicut_openfilm_append_custom_mask_css(
     }
 }
 
-fn qicut_openfilm_custom_mask_image_url(
+pub(super) fn qicut_openfilm_custom_mask_image_url(
     mask: &QiCutCustomMaskCss,
     asset_paths: &BTreeMap<String, String>,
 ) -> Option<String> {

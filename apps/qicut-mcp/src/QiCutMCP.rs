@@ -8111,13 +8111,13 @@ impl QiCutMcpServer {
                 "native_rendering": "up to eight total static gradient and registered url() image layers with per-layer CSS layout, alpha or luminance handling, and add/intersect/subtract/exclude compositing; unsupported declarations remain retained and produce diagnostics",
                 "supported_compositing": ["add", "intersect", "subtract", "exclude"],
                 "capability_details": "mask_rendering.custom_css_layout",
-                "unsupported": ["arbitrary CSS execution", "animated URL mask assets", "custom or unknown color profiles", "unsupported gradient/layout syntax"]
+                "unsupported": ["arbitrary CSS execution", "remote or unsupported URL mask sources", "custom or unknown color profiles", "unsupported gradient/layout syntax"]
             }, {
                 "feature": "masks.css_animation",
                 "geometric_keyframe_metadata": "OpenFilm /* mask-keys pos; size; rotate; feather; radius */ annotations are imported as typed native tracks and exported as editable frame-sampled CSS keyframes",
                 "geometric_properties": ["pos", "size", "rotate", "feather", "radius"],
                 "custom_css_keyframe_properties": ["mask-image", "mask-composite", "mask-mode", "mask-size", "mask-position", "mask-repeat", "mask-origin", "mask-clip"],
-                "custom_css_webkit_aliases": ["-webkit-mask-image", "-webkit-mask-composite"],
+                "custom_css_webkit_aliases": ["-webkit-mask-image", "-webkit-mask-composite"], "animated_url_image_keyframes": "direct local URL images are registered per keyframe for clips and static page/pseudo layers; unsupported sources omit the full track with an import diagnostic",
                 "omitted_css_keyframe_fields": "merged_with_computed_static_baseline",
                 "native_preview_and_export": "shared_render_graph",
                 "continuous_custom_css_interpolation": ["compatible mask-position", "compatible numeric mask-size", "matching linear/radial/conic gradient geometry", "matching gradient stop positions and sRGB premultiplied channels"],
@@ -8147,7 +8147,7 @@ impl QiCutMcpServer {
                 "native_polygon_mask": {"max_vertices": QICUT_MASK_POLYGON_VERTEX_LIMIT, "vertex_coordinates": "0..100 percent within the local polygon bounds", "self_intersections": "rejected", "preview_and_export": "shared signed-distance mask renderer"},
                 "openfilm_clip_path_import": {"static_shapes": ["inset", "circle", "ellipse", "polygon", "path"], "inset_round_radius_units": ["px", "percentage", "vw", "vh", "vmin", "vmax"], "viewport_unit_reference": "fixed page or sequence stage dimensions", "polygon_coordinates": ["px", "percentage"], "max_vertices": QICUT_MASK_POLYGON_VERTEX_LIMIT, "path_approximation": {"commands": ["M", "L", "H", "V", "C", "S", "Q", "T", "A", "Z"], "max_segments": 64, "curve_samples_per_segment": 4, "arc_samples_per_quadrant": 4, "max_vertices": QICUT_MASK_POLYGON_VERTEX_LIMIT, "closed_subpaths": 1, "implicitly_closes_open_subpath": true}, "self_intersections": "migration diagnostic"},
                 "custom_css_mode_values": ["alpha", "match-source", "luminance"],
-                "openfilm_custom_css_roundtrip": {"clip_and_page_import": true, "local_static_url_image_import": "timeline_clips_and_composition_page_layers", "fallback_declarations_retained_in_project": true, "openfilm_export_reemits_retained_declarations": true, "native_rendering": "up_to_eight_registered_static_url_image_and_gradient_layers_may_be_mixed_with_CSS_layout_and_compositing; unsupported_values_remain_retained_and_report_render_diagnostics"},
+                "openfilm_custom_css_roundtrip": {"clip_and_page_import": true, "local_static_url_image_import": "timeline_clips_and_composition_page_layers", "local_animated_url_image_import": "timeline_clips_and_static_composition_page_element_or_pseudo_element_tracks", "animated_url_image_export": "timeline_clip_keyframe_assets_are_copied_and_urls_rewritten; composition_page_layer_animation_uses_existing_editable_page_subset", "fallback_declarations_retained_in_project": true, "openfilm_export_reemits_retained_declarations": true, "native_rendering": "up_to_eight_registered_static_url_image_and_gradient_layers_may_be_mixed_with_CSS_layout_and_compositing; unsupported_values_remain_retained_and_report_render_diagnostics"},
                 "custom_css_max_layers": QICUT_CSS_MASK_MAX_LAYERS,
                 "custom_css_max_stops_per_layer": QICUT_CSS_MASK_MAX_STOPS,
                 "max_generated_expression_bytes": QICUT_CSS_MASK_MAX_EXPRESSION_BYTES,

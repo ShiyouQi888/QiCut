@@ -1,6 +1,6 @@
 //! Bounded serialization of native clip keyframes to OpenFilm CSS animations.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutClip, QiCutCustomMaskCss, QiCutEasing,
@@ -8,6 +8,7 @@ use qicut_project::{
     qicut_animated_property_value_is_valid,
 };
 
+use super::qicut_openfilm_export::qicut_openfilm_custom_mask_image_url;
 use super::qicut_openfilm_mask_export::{
     qicut_openfilm_mask_css, qicut_openfilm_mask_stroke_layer_css,
 };
@@ -50,6 +51,7 @@ pub fn qicut_serialize_openfilm_clip_animations(
     clip_index: usize,
     box_dimensions: Option<(f64, f64)>,
     frame_rate: QiCutRational,
+    asset_paths: &BTreeMap<String, String>,
 ) -> QiCutOpenFilmAnimationCss {
     if clip.animations.is_empty() {
         return QiCutOpenFilmAnimationCss::default();
@@ -219,13 +221,18 @@ pub fn qicut_serialize_openfilm_clip_animations(
         let mut definition = format!("@keyframes {name} {{\n");
         let mut valid = true;
         for point in &points {
-            let Some(declaration) = qicut_openfilm_animation_declaration(
-                track.property,
-                &point.value,
-                clip.visual.x_px,
-                clip.visual.y_px,
-                clip.visual.transform_3d.projection,
-            ) else {
+            let declaration = if track.property == QiCutAnimatedProperty::CustomMaskCss {
+                qicut_openfilm_custom_mask_css_declaration_with_assets(&point.value, asset_paths)
+            } else {
+                qicut_openfilm_animation_declaration(
+                    track.property,
+                    &point.value,
+                    clip.visual.x_px,
+                    clip.visual.y_px,
+                    clip.visual.transform_3d.projection,
+                )
+            };
+            let Some(declaration) = declaration else {
                 valid = false;
                 break;
             };
@@ -1855,6 +1862,34 @@ fn qicut_openfilm_custom_mask_css_declaration(value: &QiCutValue) -> Option<Stri
             "border-box",
         ),
     ]);
+    Some(format!("{};", declarations.join("; ")))
+}
+
+fn qicut_openfilm_custom_mask_css_declaration_with_assets(
+    value: &QiCutValue,
+    asset_paths: &BTreeMap<String, String>,
+) -> Option<String> {
+    let QiCutValue::CustomMaskCss { value } = value else {
+        return None;
+    };
+    let Some(mask) = value.as_ref() else {
+        return Some("mask-image: none;".to_owned());
+    };
+    let image = qicut_openfilm_custom_mask_image_url(mask, asset_paths)?;
+    let mut declarations = vec![format!("mask-image: {image}")];
+    for (property, value) in [
+        ("mask-composite", mask.composite.as_deref()),
+        ("mask-mode", mask.mode.as_deref()),
+        ("mask-size", mask.size.as_deref()),
+        ("mask-position", mask.position.as_deref()),
+        ("mask-repeat", mask.repeat.as_deref()),
+        ("mask-origin", mask.origin.as_deref()),
+        ("mask-clip", mask.clip.as_deref()),
+    ] {
+        if let Some(value) = value {
+            declarations.push(format!("{property}: {value}"));
+        }
+    }
     Some(format!("{};", declarations.join("; ")))
 }
 

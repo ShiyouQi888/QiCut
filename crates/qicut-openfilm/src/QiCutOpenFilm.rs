@@ -1093,11 +1093,15 @@ impl QiCutOpenFilmImporter {
                 if animation_result.orthographic_rotation {
                     visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
                 }
-                let animations = qicut_openfilm_filter_animated_url_mask_tracks(
+                mask_asset_context.inline_url_base_directory = None;
+                let animations = qicut_openfilm_import_animated_url_mask_tracks(
                     animation_result.tracks,
                     &element,
+                    &mut mask_asset_context,
+                    &mut used_ids,
                     &mut scan.diagnostics,
-                );
+                )
+                .await;
                 let source_clip_id = element.attrs.get("id").map(String::as_str).unwrap_or("");
                 let clip_id = qicut_unique_id(
                     "clip",
@@ -1451,11 +1455,15 @@ impl QiCutOpenFilmImporter {
             if animation_result.orthographic_rotation {
                 visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
             }
-            let mut animations = qicut_openfilm_filter_animated_url_mask_tracks(
+            mask_asset_context.inline_url_base_directory = None;
+            let mut animations = qicut_openfilm_import_animated_url_mask_tracks(
                 animation_result.tracks,
                 &element,
+                &mut mask_asset_context,
+                &mut used_ids,
                 &mut scan.diagnostics,
-            );
+            )
+            .await;
             if animations.iter().any(|track| {
                 matches!(
                     track.property,
@@ -2562,6 +2570,24 @@ impl QiCutOpenFilmImporter {
                     "OpenFilm Trim keyframes apply only to SVG path layers and were omitted here.",
                 );
             }
+            let mut animation_asset_context = QiCutStaticPageImageAssetContext {
+                root,
+                page_dir,
+                url_base_directories: &url_base_directories,
+                inline_url_base_directory: None,
+                media_probe: &self.media_probe,
+                assets,
+                asset_indices,
+                media_infos,
+            };
+            layer_animations = qicut_openfilm_import_animated_url_mask_tracks(
+                layer_animations,
+                element,
+                &mut animation_asset_context,
+                used_ids,
+                &mut page.diagnostics,
+            )
+            .await;
             if let Some(border) = border {
                 let animations = layer_animations
                     .iter()
@@ -17062,7 +17088,14 @@ async fn qicut_append_static_page_pseudo_layers(
                 visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
                 clip_visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
             }
-            let animations = animation_result.tracks;
+            let animations = qicut_openfilm_import_animated_url_mask_tracks(
+                animation_result.tracks,
+                &node.element,
+                &mut asset_context,
+                used_ids,
+                diagnostics,
+            )
+            .await;
             let content_animations = animations
                 .iter()
                 .filter(|track| {
@@ -17611,16 +17644,7 @@ fn qicut_static_page_mask_image_sources(
     if layers.is_empty() || layers.len() > 8 {
         return Err("static page CSS masks support one to eight local URL image layers".to_owned());
     }
-    let sources = layers
-        .into_iter()
-        .map(|image| qicut_parse_static_css_url(image.trim()))
-        .collect::<Result<Vec<_>, _>>()?;
-    let image_sources = sources.into_iter().flatten().collect::<Vec<_>>();
-    if !image_sources.is_empty() {
-        Ok(Some(image_sources))
-    } else {
-        Ok(None)
-    }
+    qicut_openfilm_mask_url_sources(image)
 }
 
 async fn qicut_openfilm_import_static_clip_mask_image(
@@ -17636,7 +17660,7 @@ async fn qicut_openfilm_import_static_clip_mask_image(
     if !mask.image_asset_ids.is_empty() {
         return;
     }
-    let image_sources = match qicut_openfilm_static_mask_url_sources(&mask.image) {
+    let image_sources = match qicut_openfilm_mask_url_sources(&mask.image) {
         Ok(Some(image_sources)) => image_sources,
         Ok(None) => return,
         Err(message) => {
@@ -17668,60 +17692,96 @@ async fn qicut_openfilm_import_static_clip_mask_image(
     mask.image_asset_ids = asset_ids;
 }
 
-fn qicut_openfilm_static_mask_url_sources(image: &str) -> Result<Option<Vec<String>>, String> {
+fn qicut_openfilm_mask_url_sources(image: &str) -> Result<Option<Vec<String>>, String> {
+    let layers = qicut_css_split_top_level(image, ',');
+    if layers.is_empty() || layers.len() > 8 {
+        return Err("CSS masks support one to eight image layers".to_owned());
+    }
     if !image.to_ascii_lowercase().contains("url(") {
         return Ok(None);
     }
-    let layers = qicut_css_split_top_level(image, ',');
-    if layers.is_empty() || layers.len() > 8 {
-        return Err(
-            "timeline clip CSS masks support one to eight local URL image layers".to_owned(),
-        );
+    let mut image_sources = Vec::new();
+    for layer in layers {
+        match qicut_parse_static_css_url(layer.trim())? {
+            Some(source) => image_sources.push(source),
+            None if layer.to_ascii_lowercase().contains("url(") => {
+                return Err(
+                    "CSS mask image URLs must be direct local url() layers, not nested functions"
+                        .to_owned(),
+                );
+            }
+            None => {}
+        }
     }
-    let image_sources = layers
-        .into_iter()
-        .map(|layer| qicut_parse_static_css_url(layer.trim()))
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
     if image_sources.is_empty() {
-        return Err(
-            "timeline clip CSS mask uses an unsupported nested URL image function".to_owned(),
-        );
+        return Err("CSS mask image URL layers are not supported".to_owned());
     }
     Ok(Some(image_sources))
 }
 
-fn qicut_openfilm_filter_animated_url_mask_tracks(
+async fn qicut_openfilm_import_animated_url_mask_tracks(
     animations: Vec<QiCutAnimationTrack>,
     element: &QiCutOpenFilmElement,
+    asset_context: &mut QiCutStaticPageImageAssetContext<'_>,
+    used_ids: &mut BTreeSet<String>,
     diagnostics: &mut Vec<QiCutDiagnostic>,
 ) -> Vec<QiCutAnimationTrack> {
-    animations
-        .into_iter()
-        .filter_map(|track| {
-            let has_url_mask = track.property == QiCutAnimatedProperty::CustomMaskCss
-                && track.keyframes.iter().any(|keyframe| {
-                    matches!(
-                        &keyframe.value,
-                        QiCutValue::CustomMaskCss {
-                            value: Some(mask)
-                        } if mask.image.to_ascii_lowercase().contains("url(")
-                    )
-                });
-            if has_url_mask {
-                qicut_css_animation_warning(
-                    element,
-                    diagnostics,
-                    "animated URL-backed CSS mask images need per-keyframe asset registration and were not imported; only static local URL masks are supported",
-                );
-                None
-            } else {
-                Some(track)
+    let mut registered_tracks = Vec::with_capacity(animations.len());
+    for mut track in animations {
+        if track.property != QiCutAnimatedProperty::CustomMaskCss {
+            registered_tracks.push(track);
+            continue;
+        }
+        let asset_checkpoint = asset_context.assets.len();
+        let mut failure = None;
+        for keyframe in &mut track.keyframes {
+            let QiCutValue::CustomMaskCss { value: Some(mask) } = &mut keyframe.value else {
+                continue;
+            };
+            let image_sources = match qicut_openfilm_mask_url_sources(&mask.image) {
+                Ok(Some(image_sources)) => image_sources,
+                Ok(None) => {
+                    mask.image_asset_ids.clear();
+                    continue;
+                }
+                Err(message) => {
+                    failure = Some(message);
+                    break;
+                }
+            };
+            if mask.image_asset_ids.len() == image_sources.len() {
+                continue;
             }
-        })
-        .collect()
+            let mut asset_ids = Vec::with_capacity(image_sources.len());
+            for image_source in &image_sources {
+                match qicut_static_page_image_asset_id(asset_context, image_source, used_ids).await
+                {
+                    Ok(asset_id) => asset_ids.push(asset_id),
+                    Err(message) => {
+                        failure = Some(message);
+                        break;
+                    }
+                }
+            }
+            if failure.is_some() {
+                break;
+            }
+            mask.image_asset_ids = asset_ids;
+        }
+        if let Some(message) = failure {
+            qicut_static_page_rollback_image_assets(asset_context, asset_checkpoint, used_ids);
+            qicut_css_animation_warning(
+                element,
+                diagnostics,
+                &format!(
+                    "animated CSS mask image could not be registered: {message}; the complete mask track was omitted"
+                ),
+            );
+        } else {
+            registered_tracks.push(track);
+        }
+    }
+    registered_tracks
 }
 
 fn qicut_static_page_inline_mask_image_declared(element: &QiCutOpenFilmElement) -> bool {
