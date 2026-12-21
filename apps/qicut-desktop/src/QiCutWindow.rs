@@ -431,6 +431,8 @@ const QICUT_CONTROL_CAPTION_BROWSER: u16 = 4450;
 const QICUT_CONTROL_CAPTION_SETTINGS_LABEL: u16 = 4441;
 const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS: u16 = 4452;
 const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS_LABEL: u16 = 4453;
+const QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS: u16 = 4454;
+const QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS_LABEL: u16 = 4455;
 const QICUT_EM_SETLIMITTEXT: u32 = 0x00c5;
 const QICUT_CAPTION_STYLES_TEXT_LIMIT: usize = 65_536;
 const QICUT_CAPTION_SHADOW_LAYERS_TEXT_LIMIT: usize = 8_192;
@@ -3593,6 +3595,7 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
         QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH,
         QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS,
         QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM,
+        QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS,
     ] {
         let class = qicut_wide("EDIT");
         let value = qicut_wide("");
@@ -3688,6 +3691,10 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
         (
             QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM_LABEL,
             "Text transform",
+        ),
+        (
+            QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS_LABEL,
+            "Box radius em",
         ),
         (
             QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS_LABEL,
@@ -5131,6 +5138,7 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH,
         QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS,
         QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM,
+        QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS,
     ]
     .map(|id| unsafe { GetDlgItem(hwnd, i32::from(id)) });
     let visual_labels = [
@@ -5154,6 +5162,7 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH_LABEL,
         QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS_LABEL,
         QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM_LABEL,
+        QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS_LABEL,
     ]
     .map(|id| unsafe { GetDlgItem(hwnd, i32::from(id)) });
     let visual_apply = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_VISUAL_APPLY)) };
@@ -5233,20 +5242,20 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         }
         MoveWindow(new_cue, left + 16, 136, 120, 28, 1);
         MoveWindow(styles_apply, left + 16, timeline_top - 74, 108, 28, 1);
-        MoveWindow(visual_apply, left + 16, 428, 108, 28, 1);
+        MoveWindow(visual_apply, left + 16, 454, 108, 28, 1);
         MoveWindow(
             style_scope,
             left + 132,
-            if show_visual_style_controls { 428 } else { 104 },
+            if show_visual_style_controls { 454 } else { 104 },
             (available_width - 116).max(1),
             28,
             1,
         );
-        MoveWindow(shadow_layers_label, left + 16, 400, 120, 22, 1);
+        MoveWindow(shadow_layers_label, left + 16, 426, 120, 22, 1);
         MoveWindow(
             shadow_layers,
             left + 140,
-            396,
+            422,
             (available_width - 124).max(1),
             24,
             1,
@@ -6285,6 +6294,7 @@ unsafe fn qicut_sync_caption_visual_controls(hwnd: HWND) {
         QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH,
         QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS,
         QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM,
+        QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS,
     ]
     .into_iter()
     .zip(values.iter())
@@ -6294,7 +6304,7 @@ unsafe fn qicut_sync_caption_visual_controls(hwnd: HWND) {
     }
     let shadow_layers =
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS)) };
-    unsafe { SetWindowTextW(shadow_layers, qicut_wide(&values[20]).as_ptr()) };
+    unsafe { SetWindowTextW(shadow_layers, qicut_wide(&values[21]).as_ptr()) };
 }
 
 unsafe fn qicut_save_caption_styles_from_controls(hwnd: HWND) -> Result<(), String> {
@@ -6325,6 +6335,7 @@ unsafe fn qicut_save_caption_visual_from_controls(hwnd: HWND) -> Result<(), Stri
         read(QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH)?,
         read(QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS)?,
         read(QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM)?,
+        read(QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS)?,
         read(QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS)?,
     ];
     let family = values[0].clone();

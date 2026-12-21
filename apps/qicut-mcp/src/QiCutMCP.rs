@@ -8817,13 +8817,14 @@ impl QiCutMcpServer {
         });
         capabilities["caption_visual_styles"] = json!({
             "tool": "caption.set_visual_style",
-            "available_properties": ["font-family", "font-size", "font-stretch", "line-height", "color", "background-color", "padding", "opacity", "letter-spacing", "text-shadow", "font-weight", "font-style", "font-variant-caps", "text-transform", "text-decoration", "outline"],
+            "available_properties": ["font-family", "font-size", "font-stretch", "line-height", "color", "background-color", "padding", "border-radius", "opacity", "letter-spacing", "text-shadow", "font-weight", "font-style", "font-variant-caps", "text-transform", "text-decoration", "outline"],
             "ranges": {
                 "font_size_px": [6, 400],
                 "font_stretch_percent": [50, 200],
                 "line_height_multiplier": [0.5, 5],
                 "background_padding_x_em": [0, 2],
                 "background_padding_y_em": [0, 2],
+                "background_radius_em": [0, 1.5],
                 "opacity_percent": [0, 100],
                 "letter_spacing_px": [-64, 64],
                 "shadow_offset_x_px": [-8, 8],
@@ -8844,12 +8845,12 @@ impl QiCutMcpServer {
                 "empty_array_clears": true
             },
             "shadow_offset_axis": "horizontal_and_vertical",
-            "typed_fields": ["font_style", "small_caps", "text_transform", "shadow_layers", "background_padding_x_em", "background_padding_y_em"],
-            "background_padding_renderer": "Static CSS padding accepts one or two nonnegative px/em/pt lengths up to 2 em per axis; the shared ASS renderer maps horizontal/vertical padding to separate opaque-box borders. Rounded box corners, percentage padding, and animated padding are not represented.",
+            "typed_fields": ["font_style", "small_caps", "text_transform", "shadow_layers", "background_padding_x_em", "background_padding_y_em", "background_radius_em"],
+            "background_padding_renderer": "Static CSS padding accepts one or two nonnegative px/em/pt lengths up to 2 em per axis; the shared ASS renderer maps horizontal/vertical padding to separate opaque-box borders. Equal static caption corner radii accept one nonnegative px/em/pt length up to 1.5 em. A one-line, unspanned, untimed cue with a static background can use a rounded ASS vector clip when it has no shadow, blur, transform, small-caps, explicit line-height, vertical writing, or cue animation; the rounded background is a separate event so its clip does not cut glyphs. Multiline/wrapped, region, and other unsupported layouts remain square. Percentage padding and animated padding are not represented.",
             "font_style_values": ["normal", "italic", "oblique"],
             "font_weight_keyword_mapping": {"normal": 400, "lighter": 400, "bold": 700, "bolder": 700},
             "css_property_and_keyword_case_insensitive": true,
-            "invalid_declaration_preservation": ["font-size", "font-stretch", "line-height", "color", "background-color", "opacity", "letter-spacing", "font-weight"],
+            "invalid_declaration_preservation": ["font-size", "font-stretch", "line-height", "color", "background-color", "border-radius", "opacity", "letter-spacing", "font-weight"],
             "explicit_clear_keywords": {"outline": ["none"], "text-shadow": ["none"], "text-decoration": ["none"]},
             "line_height_normal_mapping": "clear_typed_multiplier",
             "small_caps_mapping": {"false": "normal", "true": "small-caps"},
@@ -8866,7 +8867,7 @@ impl QiCutMcpServer {
             "presets": QiCutCaptionLook::ALL,
             "scope": {"default": "all_cues_on_track", "optional_cue_id": "one_cue", "optional_caption_ids": "1_to_256_distinct_selected_cues", "cue_id_and_caption_ids_mutually_exclusive": true},
             "mutation": "Revision-checked and undoable; track scope replaces QiCut-generated look/visual overrides, cue and batch scopes replace only their selected cues' generated look while preserving authored WebVTT styles.",
-            "renderer_limitations": "Separate outline/shadow colors map to ASS. ASS edge blur approximates CSS shadow blur; tracks with nontransparent cue-background rules reserve ASS BackColour for boxes and suppress separate shadow tags. Static rectangular cue-box padding maps to separate horizontal/vertical ASS border extents; rounded corners and independent glyph stroke plus box padding are not represented. Font stacks reduce to a platform font."
+            "renderer_limitations": "Separate outline/shadow colors map to ASS. ASS edge blur approximates CSS shadow blur; tracks with nontransparent cue-background rules reserve ASS BackColour for boxes and suppress separate shadow tags. Static rectangular cue-box padding maps to separate horizontal/vertical ASS border extents; equal rounded corners are vector-clipped on a separate background event for eligible one-line, unspanned, untimed cues. Shadows, blur, transforms, small-caps, explicit line-height, vertical writing, animation, multiline/wrapped cues, and regions prevent rounded-box rendering. Independent glyph stroke plus box-padding combinations remain approximate or unsupported. Font stacks reduce to a platform font."
         });
         capabilities["caption_saved_looks"] = json!({
             "scope": "Per-user and shared across projects",
@@ -8880,7 +8881,7 @@ impl QiCutMcpServer {
             "limit": QICUT_SAVED_CAPTION_LOOK_LIMIT,
             "saved_properties": [
                 "font_family", "font_weight", "font_stretch_percent", "font_style", "italic", "text_color", "background_color",
-                "background_padding_x_em", "background_padding_y_em",
+                "background_padding_x_em", "background_padding_y_em", "background_radius_em",
                 "outline_width_px", "outline_width_em", "outline_color",
                 "shadow_offset_x_px", "shadow_offset_x_em", "shadow_offset_y_px",
                 "shadow_offset_y_em", "shadow_blur_px", "shadow_blur_em", "shadow_color",
@@ -8888,7 +8889,7 @@ impl QiCutMcpServer {
             ],
             "preserves_caption_size": true,
             "mutation": "Saved profile data uses a cross-process lock and atomic replace; applying a look is revision-checked and undoable.",
-            "limitations": "ASS approximates CSS relative em stroke/spacing and represents rectangular box padding, but does not represent rounded corners, independent glyph outline plus box padding, or glow."
+            "limitations": "ASS approximates CSS relative em stroke/spacing; equal static rounded corners are vector-clipped on a separate background event for eligible one-line, unspanned, untimed caption boxes. Shadows, blur, transforms, small-caps, explicit line-height, vertical writing, animation, multiline/wrapped cues, and regions prevent rounded-box rendering. Independent glyph outline plus box padding and glow are unsupported."
         });
         capabilities["caption_word_effects"] = json!({
             "tools": ["caption.word_timing.auto", "caption.word_effect"],
@@ -34889,7 +34890,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.look.apply",
-        description = "Apply one OpenFilm built-in static caption look to a captions track, one cue via cue_id, or 1..256 distinct cues via caption_ids; cue_id and caption_ids are mutually exclusive. Presets are outline, bar, bold, yellow, clean, soft-box, white-box, yellow-box, news, variety, pink, blue-edge, gold, block, neon, cinema, type, thin, or none. Without a cue selection, `none` removes all QiCut-generated track and cue looks plus typed visual overrides. With cue_id or caption_ids, `none` removes generated looks only from the selected cue scope. Authored WebVTT STYLE rules remain; the change is revision-checked, undoable, and uses the shared native subtitle preview/export renderer. A cue without a WebVTT selector ID receives a stable QiCut ID in the same transaction. Outline and shadow colors map separately; ASS edge blur approximates CSS shadow blur. Box presets map static horizontal/vertical padding to rectangular ASS boxes; rounded corners and independent glyph outline plus box padding are unsupported. A track with nontransparent cue-background CSS reserves ASS BackColour for boxes, suppressing separate shadow tags. Font stacks reduce to a platform font."
+        description = "Apply one OpenFilm built-in static caption look to a captions track, one cue via cue_id, or 1..256 distinct cues via caption_ids; cue_id and caption_ids are mutually exclusive. Presets are outline, bar, bold, yellow, clean, soft-box, white-box, yellow-box, news, variety, pink, blue-edge, gold, block, neon, cinema, type, thin, or none. Without a cue selection, `none` removes all QiCut-generated track and cue looks plus typed visual overrides. With cue_id or caption_ids, `none` removes generated looks only from the selected cue scope. Authored WebVTT STYLE rules remain; the change is revision-checked, undoable, and uses the shared native subtitle preview/export renderer. A cue without a WebVTT selector ID receives a stable QiCut ID in the same transaction. Outline and shadow colors map separately; ASS edge blur approximates CSS shadow blur. Box presets preserve their OpenFilm radius and static horizontal/vertical padding; eligible one-line, unspanned, untimed cue boxes use a separate rounded background event. Shadows, blur, transforms, small-caps, explicit line-height, vertical writing, animation, multiline/wrapped layouts, and REGION cues remain square. Independent glyph outline plus box padding is unsupported. A track with nontransparent cue-background CSS reserves ASS BackColour for boxes, suppressing separate shadow tags. Font stacks reduce to a platform font."
     )]
     async fn caption_look_apply(
         &self,
@@ -35042,7 +35043,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.look.saved.apply",
-        description = "Apply a saved per-user caption look to a captions track, one cue via cue_id, or 1..256 distinct cues via caption_ids; cue_id and caption_ids are mutually exclusive. Caption size remains unchanged. Cue and style changes are assigned atomically through one revision-checked, undoable project mutation; a cue without a WebVTT ID receives a stable QiCut selector ID. Authored CSS and independent animation/word-effect styles remain intact. Track scope replaces QiCut-generated looks on all cues; cue or batch scope changes only the selected cues. Static horizontal/vertical background padding renders as a rectangular ASS box; rounded corners and independent text outline plus box padding are unsupported."
+        description = "Apply a saved per-user caption look to a captions track, one cue via cue_id, or 1..256 distinct cues via caption_ids; cue_id and caption_ids are mutually exclusive. Caption size remains unchanged. Cue and style changes are assigned atomically through one revision-checked, undoable project mutation; a cue without a WebVTT ID receives a stable QiCut selector ID. Authored CSS and independent animation/word-effect styles remain intact. Track scope replaces QiCut-generated looks on all cues; cue or batch scope changes only the selected cues. Static horizontal/vertical background padding renders as an ASS box, and equal static corner radii vector-clip an eligible one-line, unspanned, untimed cue with a static background. Shadows, blur, transforms, small-caps, explicit line-height, vertical writing, animation, multiline/wrapped layouts, and REGION cues remain square; independent text outline plus box padding is unsupported."
     )]
     async fn caption_saved_look_apply(
         &self,
@@ -35226,7 +35227,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.set_visual_style",
-        description = "Set typed caption font family/size, line_height_multiplier (0.5..5 times font size), text/background/outline/shadow colors, background_padding_x_em and background_padding_y_em (0..2 em each), opacity_percent (0..100), letter_spacing_px (-64..64), shadow_offset_x_px and shadow_offset_y_px (-8..8 each; legacy shadow_offset_px remains accepted as X), shadow_blur_px (0..8), font weight, font_style (normal, italic, oblique), small_caps, text_transform (none, capitalize, uppercase, lowercase), underline, strike, and outline width for a captions track, one cue, or a selected cue batch. Static rectangular background padding is rendered through separate ASS horizontal/vertical box borders; rounded corners are unsupported, and CSS outline shares the ASS border channel when a background box is active. For layered shadows, provide shadow_layers as an ordered array of up to eight objects with offset_x_px or offset_x_em, offset_y_px or offset_y_em, optional blur_px or blur_em, and color; px/em are exclusive per measurement. An empty array clears text-shadow. When shadow_layers is present, omit the legacy single-shadow fields; omitting the array retains the legacy scalar interface. Omit cue_id and caption_ids to apply to all cues; provide cue_id for one cue or 1..256 distinct caption_ids for a batch (the two selection fields are mutually exclusive). The legacy italic boolean remains accepted; font_style takes precedence when both are supplied. Font weight accepts integer values from 1 to 1000 and renders through the ASS regular/bold threshold at 600. Outline width is 0..16 px. Small caps maps only normal/small-caps to ASS; capitalize uses QiCut's deterministic Unicode alphanumeric word boundaries. This replaces QiCut-generated visual overrides at the requested scope, preserves user-authored STYLE rules, uses one shared revision-checked undoable transaction and subtitle rendering, and reports the resulting scope. Set a property to null to clear it."
+        description = "Set typed caption font family/size, line_height_multiplier (0.5..5 times font size), text/background/outline/shadow colors, background_padding_x_em and background_padding_y_em (0..2 em each), background_radius_em (0..1.5), opacity_percent (0..100), letter_spacing_px (-64..64), shadow_offset_x_px and shadow_offset_y_px (-8..8 each; legacy shadow_offset_px remains accepted as X), shadow_blur_px (0..8), font weight, font_style (normal, italic, oblique), small_caps, text_transform (none, capitalize, uppercase, lowercase), underline, strike, and outline width for a captions track, one cue, or a selected cue batch. Static background padding renders through separate ASS horizontal/vertical box borders; equal static corner radii use vector clipping on a separate background event for eligible one-line, unspanned, untimed cues with a static cue background. Shadows, blur, transforms, small-caps, explicit line-height, vertical writing, animation, multiline/wrapped layouts, and region captions remain square; CSS outline still shares the ASS border channel when a background box is active. For layered shadows, provide shadow_layers as an ordered array of up to eight objects with offset_x_px or offset_x_em, offset_y_px or offset_y_em, optional blur_px or blur_em, and color; px/em are exclusive per measurement. An empty array clears text-shadow. When shadow_layers is present, omit the legacy single-shadow fields; omitting the array retains the legacy scalar interface. Omit cue_id and caption_ids to apply to all cues; provide cue_id for one cue or 1..256 distinct caption_ids for a batch (the two selection fields are mutually exclusive). The legacy italic boolean remains accepted; font_style takes precedence when both are supplied. Font weight accepts integer values from 1 to 1000 and renders through the ASS regular/bold threshold at 600. Outline width is 0..16 px. Small caps maps only normal/small-caps to ASS; capitalize uses QiCut's deterministic Unicode alphanumeric word boundaries. This replaces QiCut-generated visual overrides at the requested scope, preserves user-authored STYLE rules, uses one shared revision-checked undoable transaction and subtitle rendering, and reports the resulting scope. Set a property to null to clear it."
     )]
     async fn caption_set_visual_style(
         &self,

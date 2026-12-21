@@ -486,6 +486,18 @@ fn qicut_caption_look_declarations(look: QiCutCaptionLook) -> Vec<String> {
     if let Some((horizontal, vertical)) = box_padding {
         declarations.push(format!("  padding: {vertical:.3}em {horizontal:.3}em;"));
     }
+    let background_radius = match look {
+        QiCutCaptionLook::Bar => Some(0.08),
+        QiCutCaptionLook::SoftBox => Some(0.45),
+        QiCutCaptionLook::WhiteBox => Some(0.14),
+        QiCutCaptionLook::YellowBox => Some(0.10),
+        QiCutCaptionLook::News => Some(0.0),
+        QiCutCaptionLook::Type => Some(0.04),
+        _ => None,
+    };
+    if let Some(radius) = background_radius {
+        declarations.push(format!("  border-radius: {radius:.3}em;"));
+    }
     if let Some((dx_em, dy_em, blur_em, color)) = shadow {
         declarations.push(format!(
             "  text-shadow: {dx_em:.3}em {dy_em:.3}em {blur_em:.3}em {color};"

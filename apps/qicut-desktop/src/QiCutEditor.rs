@@ -13096,7 +13096,7 @@ fn qicut_caption_transcript_snapshot(
     })
 }
 
-pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 21]> {
+pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 22]> {
     let (track_id, styles, _) = qicut_selected_caption_styles()?;
     let state = qicut_lock_state()?;
     let sequence_id = state.selected_sequence_id.as_deref()?;
@@ -13251,6 +13251,9 @@ pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 21]> {
             }
             .to_owned()
         }),
+        visual
+            .background_radius_em
+            .map_or_else(String::new, |radius| format!("{radius:.3}")),
         shadow_json,
     ])
 }
@@ -13260,7 +13263,7 @@ pub(super) fn qicut_selected_caption_shadow_layer_count() -> usize {
         return 0;
     };
     if let Ok(layers) =
-        serde_json::from_str::<Vec<qicut_project::QiCutCaptionVisualShadowLayer>>(&values[20])
+        serde_json::from_str::<Vec<qicut_project::QiCutCaptionVisualShadowLayer>>(&values[21])
     {
         return layers.len();
     }
@@ -13268,7 +13271,7 @@ pub(super) fn qicut_selected_caption_shadow_layer_count() -> usize {
 }
 
 pub(super) fn qicut_apply_selected_caption_visual_style(
-    values: [String; 21],
+    values: [String; 22],
 ) -> Result<(), String> {
     let [
         font_family,
@@ -13291,11 +13294,12 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
         font_stretch,
         small_caps,
         text_transform,
+        background_radius,
         shadow_layers_json,
     ] = values;
     let preserved_shadow_layers_json = if shadow_layers_json.trim().is_empty() {
         qicut_selected_caption_visual_values()
-            .and_then(|current| (!current[20].trim().is_empty()).then(|| current[20].clone()))
+            .and_then(|current| (!current[21].trim().is_empty()).then(|| current[21].clone()))
     } else {
         None
     };
@@ -13513,6 +13517,21 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
                 .ok_or_else(|| "Font stretch must be from 50 to 200 percent".to_owned())?,
         )
     };
+    let background_radius = background_radius.trim();
+    let background_radius_em = if background_radius.is_empty() {
+        None
+    } else {
+        Some(
+            background_radius
+                .strip_suffix("em")
+                .unwrap_or(background_radius)
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|radius| radius.is_finite() && (0.0..=1.5).contains(radius))
+                .ok_or_else(|| "Background radius must be from 0 to 1.5 em".to_owned())?,
+        )
+    };
 
     let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
     let project = state
@@ -13595,6 +13614,7 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
         background_color,
         background_padding_x_em: existing_padding_style.background_padding_x_em,
         background_padding_y_em: existing_padding_style.background_padding_y_em,
+        background_radius_em,
         opacity_percent,
         letter_spacing_px,
         letter_spacing_em,

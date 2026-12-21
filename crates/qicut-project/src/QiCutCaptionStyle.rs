@@ -83,6 +83,10 @@ pub struct QiCutCaptionVisualStyle {
     #[schemars(range(min = 0, max = 2))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_padding_y_em: Option<f64>,
+    /// Equal caption background corner radius relative to the computed font size, from 0 through 1.5 em.
+    #[schemars(range(min = 0, max = 1.5))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_radius_em: Option<f64>,
     /// Caption opacity as a percentage from 0 through 100.
     #[schemars(range(min = 0, max = 100))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -274,6 +278,18 @@ fn qicut_caption_visual_style_parse_block(style: &str, visual: &mut QiCutCaption
                     if (0.0..=2.0).contains(&horizontal) {
                         visual.background_padding_x_em = Some(horizontal);
                     }
+                }
+            }
+            "border-radius" => {
+                let lengths = normalized_value
+                    .split_ascii_whitespace()
+                    .collect::<Vec<_>>();
+                if lengths.len() == 1
+                    && let Some((radius, true)) = qicut_caption_css_visual_length(lengths[0])
+                    && radius.is_finite()
+                    && (0.0..=1.5).contains(&radius)
+                {
+                    visual.background_radius_em = Some(radius);
                 }
             }
             "opacity" => {
@@ -521,6 +537,12 @@ pub fn qicut_update_caption_visual_styles(
     {
         return Err("Caption background padding must be from 0 to 2 em per axis".to_owned());
     }
+    if visual
+        .background_radius_em
+        .is_some_and(|radius| !radius.is_finite() || !(0.0..=1.5).contains(&radius))
+    {
+        return Err("Caption background radius must be from 0 to 1.5 em".to_owned());
+    }
     let outline_color =
         qicut_caption_visual_color(visual.outline_color.as_deref(), "Outline color")?;
     let shadow_color = qicut_caption_visual_color(visual.shadow_color.as_deref(), "Shadow color")?;
@@ -624,6 +646,7 @@ pub fn qicut_update_caption_visual_styles(
         && background_color.is_none()
         && visual.background_padding_x_em.is_none()
         && visual.background_padding_y_em.is_none()
+        && visual.background_radius_em.is_none()
         && visual.opacity_percent.is_none()
         && visual.letter_spacing_px.is_none()
         && visual.letter_spacing_em.is_none()
@@ -673,6 +696,9 @@ pub fn qicut_update_caption_visual_styles(
         let horizontal = visual.background_padding_x_em.unwrap_or_default();
         let vertical = visual.background_padding_y_em.unwrap_or_default();
         declarations.push(format!("  padding: {vertical:.3}em {horizontal:.3}em;"));
+    }
+    if let Some(background_radius_em) = visual.background_radius_em {
+        declarations.push(format!("  border-radius: {background_radius_em:.3}em;"));
     }
     if let Some(opacity_percent) = visual.opacity_percent {
         declarations.push(format!(

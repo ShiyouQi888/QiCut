@@ -99,6 +99,7 @@ struct QiCutCaptionStyle {
     background_box_may_be_used: bool,
     background_padding_x_css: Option<String>,
     background_padding_y_css: Option<String>,
+    background_radius_css: Option<String>,
     outline_color: QiCutCaptionColor,
     outline_px: u8,
     shadows: Vec<QiCutCaptionStaticShadow>,
@@ -138,6 +139,7 @@ impl QiCutCaptionStyle {
             background_box_may_be_used: false,
             background_padding_x_css: None,
             background_padding_y_css: None,
+            background_radius_css: None,
             outline_color: QiCutCaptionColor::default(),
             outline_px: 2,
             shadows: Vec::new(),
@@ -189,6 +191,12 @@ impl QiCutCaptionStyle {
                     {
                         self.background_padding_y_css = Some(values[0].to_owned());
                         self.background_padding_x_css = Some(values[1].to_owned());
+                    }
+                }
+                "border-radius" => {
+                    let lengths = qicut_caption_css_top_level_words(value);
+                    if lengths.len() == 1 && qicut_caption_padding_length_is_supported(lengths[0]) {
+                        self.background_radius_css = Some(lengths[0].to_owned());
                     }
                 }
                 "font-family" => {
@@ -574,6 +582,7 @@ struct QiCutCaptionPlacement {
     override_tags: String,
     margin_left: u32,
     margin_right: u32,
+    position: Option<(u32, u32, u8)>,
 }
 
 /// Convert a WebVTT document into one self-contained ASS stream using the supported CSS subset
@@ -921,6 +930,33 @@ pub(super) fn qicut_webvtt_to_ass(
                 &regions,
                 scroll_placement,
             );
+            let rounded_box_clip = if cue_style.background.is_some()
+                && cue_style.background_radius_css.is_some()
+                && cue_style.shadows.is_empty()
+                && cue_style.blur_hundredths_px == 0
+                && cue_style.static_transform_tags.is_none()
+                && !cue_style.small_caps
+                && cue_style.line_height_css.is_none()
+                && animations.is_empty()
+                && past_animations.is_empty()
+                && future_animations.is_empty()
+                && !has_timestamp_state_rules
+                && !has_timed_text
+                && region_id.is_none()
+                && !cue
+                    .settings
+                    .split_ascii_whitespace()
+                    .any(|setting| setting.starts_with("vertical:"))
+                && runs.len() == 1
+                && runs[0].timestamp_us.is_none()
+                && runs[0].spans.is_empty()
+                && !runs[0].text.contains('\n')
+                && !runs[0].text.contains('\r')
+            {
+                qicut_caption_rounded_box_clip(&runs[0].text, &cue_style, &placement, canvas_width)
+            } else {
+                None
+            };
             let start = qicut_ass_timestamp(segment_start_us);
             let end = qicut_ass_timestamp(segment_end_us);
             if let Some(line_height_px) = qicut_caption_explicit_line_height_px(&cue_style)
@@ -984,9 +1020,30 @@ pub(super) fn qicut_webvtt_to_ass(
                     continue;
                 }
             }
+            if let Some(clip) = rounded_box_clip.as_deref() {
+                let background_tags = qicut_ass_placement_with_clip(&placement.override_tags, clip);
+                let background_tags =
+                    qicut_ass_append_override_tags(&background_tags, "\\1a&HFF&\\3a&HFF&");
+                let background_event = format!(
+                    "Dialogue: {layer},{start},{end},{style_name},,{},{},{default_margin},,{background_tags}{payload}\n",
+                    placement.margin_left, placement.margin_right,
+                );
+                rendered_ass_bytes = rendered_ass_bytes.saturating_add(background_event.len());
+                if rendered_ass_bytes > QICUT_CAPTION_MAX_ASS_BYTES {
+                    return Err(format!(
+                        "caption rendering exceeds the {QICUT_CAPTION_MAX_ASS_BYTES} byte ASS limit"
+                    ));
+                }
+                events.push_str(&background_event);
+            }
+            let placement_tags = if rounded_box_clip.is_some() {
+                qicut_ass_append_override_tags(&placement.override_tags, "\\4a&HFF&")
+            } else {
+                placement.override_tags.clone()
+            };
             let event = format!(
                 "Dialogue: {layer},{start},{end},{style_name},,{},{},{default_margin},,{}{payload}\n",
-                placement.margin_left, placement.margin_right, placement.override_tags,
+                placement.margin_left, placement.margin_right, placement_tags,
             );
             rendered_ass_bytes = rendered_ass_bytes.saturating_add(event.len());
             if rendered_ass_bytes > QICUT_CAPTION_MAX_ASS_BYTES {
@@ -1616,6 +1673,12 @@ fn qicut_caption_background_padding_px(value: &str, font_size_px: u32) -> Option
         .then_some(padding)
 }
 
+fn qicut_caption_background_radius_px(value: &str, font_size_px: u32) -> Option<f64> {
+    let radius = qicut_caption_shadow_length_px(value, font_size_px)?;
+    (radius.is_finite() && (0.0..=f64::from(font_size_px) * 1.5).contains(&radius))
+        .then_some(radius)
+}
+
 fn qicut_caption_parse_text_stroke(
     value: &str,
     font_size_px: u32,
@@ -2152,6 +2215,7 @@ fn qicut_ass_placement(
             ),
             margin_left: left.round() as u32,
             margin_right: (f64::from(canvas_width) - right).max(0.0).round() as u32,
+            position: None,
         };
     }
     let horizontal = settings
@@ -2231,7 +2295,134 @@ fn qicut_ass_placement(
         ),
         margin_left: box_left.round() as u32,
         margin_right: (f64::from(canvas_width) - box_right).round() as u32,
+        position: Some((x, y, alignment)),
     }
+}
+
+fn qicut_ass_placement_with_clip(placement_tags: &str, clip_path: &str) -> String {
+    qicut_ass_append_override_tags(placement_tags, &format!("\\clip(1,{clip_path})"))
+}
+
+fn qicut_ass_append_override_tags(placement_tags: &str, additional_tags: &str) -> String {
+    placement_tags.strip_suffix('}').map_or_else(
+        || placement_tags.to_owned(),
+        |tags| format!("{tags}{additional_tags}}}"),
+    )
+}
+
+fn qicut_caption_rounded_box_clip(
+    text: &str,
+    style: &QiCutCaptionStyle,
+    placement: &QiCutCaptionPlacement,
+    canvas_width: u32,
+) -> Option<String> {
+    let (anchor_x, anchor_y, alignment) = placement.position?;
+    let radius = style
+        .background_radius_css
+        .as_deref()
+        .and_then(|radius| qicut_caption_background_radius_px(radius, style.font_size_px))?
+        .max(0.0);
+    if radius <= 0.0 || text.is_empty() {
+        return None;
+    }
+    if !qicut_caption_lines_fit_without_wrapping(&[text], placement, canvas_width, style) {
+        return None;
+    }
+    let displayed = style.text_transform.apply(&qicut_decode_vtt_entities(text));
+    let font_style = if style.italic {
+        super::QiCutFontStyle::Italic
+    } else {
+        super::QiCutFontStyle::Normal
+    };
+    let text_width = super::qicut_text_font_metrics(
+        &style.font_family,
+        &displayed,
+        f64::from(style.font_size_px),
+        f64::from(style.letter_spacing_hundredths_px) / 100.0,
+        f64::from(style.outline_px),
+        if style.bold { 700.0 } else { 400.0 },
+        font_style,
+        None,
+    )?
+    .measure(&displayed)
+        * f64::from(style.font_stretch_percent)
+        / 100.0;
+    let horizontal_padding = style
+        .background_padding_x_css
+        .as_deref()
+        .and_then(|padding| qicut_caption_background_padding_px(padding, style.font_size_px))
+        .unwrap_or_default();
+    let vertical_padding = style
+        .background_padding_y_css
+        .as_deref()
+        .and_then(|padding| qicut_caption_background_padding_px(padding, style.font_size_px))
+        .unwrap_or_default();
+    let width = text_width + horizontal_padding * 2.0 + 2.0;
+    let height = f64::from(style.font_size_px) * 1.2 + vertical_padding * 2.0 + 2.0;
+    let available_width = f64::from(
+        canvas_width.saturating_sub(placement.margin_left.saturating_add(placement.margin_right)),
+    );
+    if !width.is_finite()
+        || !height.is_finite()
+        || width <= 0.0
+        || height <= 0.0
+        || width > available_width
+        || width > f64::from(canvas_width).max(1.0) * 2.0
+    {
+        return None;
+    }
+    let horizontal_alignment = alignment % 3;
+    let left = match horizontal_alignment {
+        1 => f64::from(anchor_x),
+        2 => f64::from(anchor_x) - width / 2.0,
+        _ => f64::from(anchor_x) - width,
+    };
+    let top = match alignment {
+        7..=9 => f64::from(anchor_y),
+        4..=6 => f64::from(anchor_y) - height / 2.0,
+        _ => f64::from(anchor_y) - height,
+    };
+    let right = left + width;
+    let bottom = top + height;
+    let radius = radius.min(width / 2.0).min(height / 2.0);
+    let tangent = radius * 0.552_284_75;
+    Some(format!(
+        "m {:.2} {:.2} l {:.2} {:.2} b {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} l {:.2} {:.2} b {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} l {:.2} {:.2} b {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} l {:.2} {:.2} b {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c",
+        left + radius,
+        top,
+        right - radius,
+        top,
+        right - radius + tangent,
+        top,
+        right,
+        top + radius - tangent,
+        right,
+        top + radius,
+        right,
+        bottom - radius,
+        right,
+        bottom - radius + tangent,
+        right - radius + tangent,
+        bottom,
+        right - radius,
+        bottom,
+        left + radius,
+        bottom,
+        left + radius - tangent,
+        bottom,
+        left,
+        bottom - radius + tangent,
+        left,
+        bottom - radius,
+        left,
+        top + radius,
+        left,
+        top + radius - tangent,
+        left + radius - tangent,
+        top,
+        left + radius,
+        top,
+    ))
 }
 
 fn qicut_percentage(value: &str) -> Option<f64> {
