@@ -16785,8 +16785,8 @@ unsafe fn qicut_preview_viewport_rect(hwnd: HWND) -> Option<RECT> {
                 qicut_paint::qicut_color_scope_sidecar_bounds(&state, client.right, client.bottom)
                     .map_or(preview_right, |bounds| bounds.left - 14);
             qicut_workspace_layout::qicut_program_frame(
-                qicut_media_panel_width(),
-                scope_right,
+                qicut_media_panel_width() + 9,
+                scope_right - 3,
                 46,
                 filmstrip_top,
             )
