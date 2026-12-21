@@ -78,7 +78,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU8, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -134,15 +134,17 @@ use qicut_openfilm_filter::qicut_openfilm_filter_curve_cube;
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetKind, QiCutBezierCurve,
     QiCutBlendMode, QiCutChromaKeyAlgorithm, QiCutClip, QiCutClipColorGrade, QiCutClipSource,
-    QiCutClipVisual, QiCutColorAdjust, QiCutColorGradeLayer, QiCutColorWheels, QiCutComposition,
-    QiCutCornerRadii, QiCutCrop, QiCutEffect, QiCutFontStyle, QiCutHueCurves, QiCutLayer,
-    QiCutLayerContent, QiCutLutInterpolation, QiCutMask, QiCutObjectFit, QiCutObjectPosition,
-    QiCutProject, QiCutRational, QiCutSequence, QiCutShape, QiCutTextAlign, QiCutTextAnimation,
-    QiCutTextGradientFill, QiCutTextPreset, QiCutTextShadow, QiCutTextTransform, QiCutTextUnit,
-    QiCutTextWhiteSpace, QiCutTrack, QiCutTrackKind, QiCutTransform3d, QiCutTransformAnchor,
-    QiCutTransformProjection, QiCutValue, QiCutVideoCutoutModel, QiCutWebVttDocument,
-    qicut_builtin_input_transform, qicut_builtin_output_transform, qicut_color_adjust_acescct_luts,
-    qicut_convert_ctf_lut_to_cube, qicut_css_color_rgba, qicut_hue_curves_acescct_cube,
+    QiCutClipVisual, QiCutColorAdjust, QiCutColorGradeLayer, QiCutColorTransformChainEntry,
+    QiCutColorTransformChainRole, QiCutColorTransformChainTarget, QiCutColorWheels,
+    QiCutComposition, QiCutCornerRadii, QiCutCrop, QiCutEffect, QiCutFontStyle, QiCutHueCurves,
+    QiCutLayer, QiCutLayerContent, QiCutLutInterpolation, QiCutMask, QiCutObjectFit,
+    QiCutObjectPosition, QiCutProject, QiCutRational, QiCutSequence, QiCutShape, QiCutTextAlign,
+    QiCutTextAnimation, QiCutTextGradientFill, QiCutTextPreset, QiCutTextShadow,
+    QiCutTextTransform, QiCutTextUnit, QiCutTextWhiteSpace, QiCutTrack, QiCutTrackKind,
+    QiCutTransform3d, QiCutTransformAnchor, QiCutTransformProjection, QiCutValue,
+    QiCutVideoCutoutModel, QiCutWebVttDocument, qicut_builtin_input_transform,
+    qicut_builtin_output_transform, qicut_color_adjust_acescct_luts, qicut_convert_ctf_lut_to_cube,
+    qicut_convert_openfilm_lut_chain_to_cube, qicut_css_color_rgba, qicut_hue_curves_acescct_cube,
     qicut_openfilm_filter_interpolate, qicut_parse_cube_lut, qicut_rgb_curves_acescct_cube,
 };
 pub use qicut_proxy::{QiCutProxyError, QiCutProxyResult};
@@ -420,6 +422,7 @@ pub struct QiCutRenderEngine {
     media_probe: QiCutMediaProbe,
     timeout: Duration,
     default_rec709_luts: Arc<OnceLock<Result<Arc<QiCutDefaultRec709Luts>, String>>>,
+    default_hdr_sdr_luts: Arc<Mutex<QiCutDefaultHdrSdrLuts>>,
 }
 
 /// Codec-aware rate-control quality choices shared by QiCut UI, CLI, MCP, and asynchronous render jobs.
@@ -1393,6 +1396,7 @@ struct QiCutRenderLutPaths<'a> {
     lut3d: &'a HashMap<String, QiCutRenderLut>,
     default_input_transform: Option<&'a Path>,
     default_output_transform: Option<&'a Path>,
+    hdr_sdr_input_transforms: Option<&'a HashMap<&'static str, PathBuf>>,
     has_project_output_transform: bool,
     rgb_curves: &'a HashMap<String, PathBuf>,
     color_wheels: &'a HashMap<String, PathBuf>,
@@ -1431,6 +1435,12 @@ struct QiCutDefaultRec709Luts {
     _temp_dir: TempDir,
     input: PathBuf,
     output: PathBuf,
+}
+
+#[derive(Debug, Default)]
+struct QiCutDefaultHdrSdrLuts {
+    temp_dir: Option<TempDir>,
+    transforms: HashMap<&'static str, PathBuf>,
 }
 
 #[derive(Clone)]
@@ -1572,6 +1582,7 @@ impl QiCutRenderEngine {
             media_probe: QiCutMediaProbe::from_environment(),
             timeout: QICUT_RENDER_TIMEOUT,
             default_rec709_luts: Arc::new(OnceLock::new()),
+            default_hdr_sdr_luts: Arc::new(Mutex::new(QiCutDefaultHdrSdrLuts::default())),
         }
     }
 
@@ -1585,6 +1596,7 @@ impl QiCutRenderEngine {
             media_probe,
             timeout,
             default_rec709_luts: Arc::new(OnceLock::new()),
+            default_hdr_sdr_luts: Arc::new(Mutex::new(QiCutDefaultHdrSdrLuts::default())),
         }
     }
 
@@ -4633,6 +4645,42 @@ impl QiCutRenderEngine {
         let mut openfilm_filter_curve_paths = HashMap::<String, PathBuf>::new();
         let project_has_output_transform =
             project.color_management.output_transform_lut_id.is_some();
+        let hdr_sdr_input_transform_ids = schedule
+            .iter()
+            .filter(|item| !qicut_visual_has_input_transform(&item.clip.visual))
+            .filter_map(|item| {
+                item.media
+                    .video_streams
+                    .first()
+                    .and_then(qicut_hdr_sdr_input_transform_id)
+            })
+            .collect::<HashSet<_>>();
+        let default_hdr_sdr_input_transforms = if !hdr_sdr_input_transform_ids.is_empty() {
+            let cache = Arc::clone(&self.default_hdr_sdr_luts);
+            let transform_ids = hdr_sdr_input_transform_ids;
+            Some(
+                tokio::task::spawn_blocking(move || {
+                    let mut cached = cache.lock().map_err(|error| {
+                        QiCutRenderError::Media(format!(
+                            "default HDR display LUT cache is unavailable: {error}"
+                        ))
+                    })?;
+                    for transform_id in transform_ids {
+                        qicut_prepare_default_hdr_sdr_lut(&mut cached, transform_id)
+                            .map_err(QiCutRenderError::Media)?;
+                    }
+                    Ok::<_, QiCutRenderError>(cached.transforms.clone())
+                })
+                .await
+                .map_err(|error| {
+                    QiCutRenderError::Media(format!(
+                        "default HDR display LUT worker failed: {error}"
+                    ))
+                })??,
+            )
+        } else {
+            None
+        };
         let needs_default_input_transform = schedule.iter().any(|item| {
             qicut_visual_uses_acescct_working_space(&item.clip.visual, &project.color_grade_layers)
                 && !qicut_visual_has_input_transform(&item.clip.visual)
@@ -5102,6 +5150,7 @@ impl QiCutRenderEngine {
             lut3d: &lut_paths,
             default_input_transform: default_input_transform_path,
             default_output_transform: default_output_transform_path,
+            hdr_sdr_input_transforms: default_hdr_sdr_input_transforms.as_ref(),
             has_project_output_transform: project_has_output_transform,
             rgb_curves: &rgb_curve_paths,
             color_wheels: &color_wheel_paths,
@@ -11614,6 +11663,71 @@ fn qicut_create_default_rec709_luts() -> Result<QiCutDefaultRec709Luts, String> 
     })
 }
 
+/// Cache one tagged-HDR to Rec.709 display transform only when that transfer is used.
+/// A single 65-cube LUT keeps the existing SDR composite graph bounded while preserving the
+/// OpenFilm ACES 2.0 tone and gamut mapping instead of applying FFmpeg's generic Mobius curve.
+fn qicut_prepare_default_hdr_sdr_lut(
+    cache: &mut QiCutDefaultHdrSdrLuts,
+    id: &'static str,
+) -> Result<(), String> {
+    if cache.transforms.contains_key(id) {
+        return Ok(());
+    }
+    let output = qicut_builtin_output_transform("rec709")
+        .ok_or_else(|| "built-in Rec.709 output transform is unavailable".to_owned())?;
+    let input = qicut_builtin_input_transform(id)
+        .ok_or_else(|| format!("built-in {id} input transform is unavailable"))?;
+    let cube = qicut_convert_openfilm_lut_chain_to_cube(
+        &[
+            QiCutColorTransformChainEntry {
+                input: input.ctf,
+                source_format: "ctf",
+                role: QiCutColorTransformChainRole::Input,
+            },
+            QiCutColorTransformChainEntry {
+                input: output.ctf,
+                source_format: "ctf",
+                role: QiCutColorTransformChainRole::Output,
+            },
+        ],
+        QiCutColorTransformChainTarget::Video,
+    )
+    .map_err(|error| {
+        format!("could not compile the OpenFilm {id}-to-Rec.709 transform: {error}")
+    })?;
+    if cache.temp_dir.is_none() {
+        cache.temp_dir = Some(
+            Builder::new()
+                .prefix("QiCut-hdr-display-luts-")
+                .tempdir()
+                .map_err(|error| format!("could not create HDR display LUT directory: {error}"))?,
+        );
+    }
+    let temp_dir = cache.temp_dir.as_ref().ok_or_else(|| {
+        "HDR display LUT directory is unavailable after initialization".to_owned()
+    })?;
+    let path = temp_dir
+        .path()
+        .join(format!("QiCut-hdr-{id}-to-rec709.cube"));
+    fs::write(&path, cube.as_bytes())
+        .map_err(|error| format!("could not write the OpenFilm {id} display transform: {error}"))?;
+    cache.transforms.insert(id, path);
+    Ok(())
+}
+
+fn qicut_hdr_sdr_input_transform_id(video: &QiCutVideoStream) -> Option<&'static str> {
+    if video.color_primaries.as_deref()? != "bt2020"
+        || !matches!(video.color_matrix.as_deref()?, "bt2020nc" | "bt2020c")
+    {
+        return None;
+    }
+    match video.color_transfer.as_deref()? {
+        "smpte2084" => Some("pq"),
+        "arib-std-b67" => Some("hlg"),
+        _ => None,
+    }
+}
+
 fn qicut_append_default_output_transform_filter(
     clip_id: &str,
     lut_paths: &QiCutRenderLutPaths<'_>,
@@ -11650,7 +11764,7 @@ fn qicut_hdr_sdr_input_filter(video: &QiCutVideoStream) -> Option<String> {
         _ => "",
     };
     Some(format!(
-        "zscale=primariesin=bt2020:transferin={transfer}:matrixin={matrix}{input_range}:primaries=bt2020:transfer=linear:npl=100:matrix=gbr,format=gbrpf32le,tonemap=mobius:desat=2,zscale=primaries=bt709:transfer=bt709:matrix=bt709:range=limited,format=rgba"
+        "zscale=primariesin=bt2020:transferin={transfer}:matrixin={matrix}{input_range}:primaries=bt2020:transfer={transfer}:matrix=gbr:range=full,format=gbrpf32le"
     ))
 }
 
@@ -11835,9 +11949,29 @@ fn qicut_visual_geometry(
     let use_default_output_transform = acescct_working_space
         && !has_explicit_output_transform
         && !lut_paths.has_project_output_transform;
-    if !has_explicit_input_transform && let Some(filter) = qicut_hdr_sdr_input_filter(source_video)
+    if !has_explicit_input_transform
+        && let Some(profile) = qicut_hdr_sdr_input_transform_id(source_video)
     {
-        filters.push(QiCutVisualFilter::Chain(filter));
+        let path = lut_paths
+            .hdr_sdr_input_transforms
+            .and_then(|transforms| transforms.get(profile))
+            .ok_or_else(|| QiCutRenderError::InvalidEffect {
+                clip_id: clip.id.clone(),
+                message: format!(
+                    "OpenFilm {profile} HDR display transform was not prepared for rendering"
+                ),
+            })?;
+        let input_rgb_filter = qicut_hdr_sdr_input_filter(source_video).ok_or_else(|| {
+            QiCutRenderError::InvalidEffect {
+                clip_id: clip.id.clone(),
+                message: format!("OpenFilm {profile} HDR input tags are incomplete"),
+            }
+        })?;
+        filters.push(QiCutVisualFilter::Chain(input_rgb_filter));
+        filters.push(QiCutVisualFilter::Chain(format!(
+            "lut3d=file='{}':interp=tetrahedral",
+            qicut_escape_filter_option(&path.to_string_lossy())
+        )));
     }
     if visual
         .effects
