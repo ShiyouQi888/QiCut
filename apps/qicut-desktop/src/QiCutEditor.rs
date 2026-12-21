@@ -20406,6 +20406,9 @@ pub(super) fn qicut_selected_clip_animation_value(
             QiCutAnimatedProperty::Opacity => Some(QiCutValue::Scalar {
                 value: clip.visual.opacity,
             }),
+            QiCutAnimatedProperty::AudioGain => Some(QiCutValue::Scalar {
+                value: clip.audio_gain,
+            }),
             QiCutAnimatedProperty::MaskPosition => {
                 let mask = clip.visual.mask.unwrap_or_default();
                 Some(QiCutValue::Vector2 {
@@ -20586,6 +20589,7 @@ pub(super) fn qicut_selected_clip_static_transform_value(
             Some(format!("{:.3}", clip.visual.transform_3d.rotate_y_deg))
         }
         QiCutAnimatedProperty::Opacity => Some(format!("{:.3}", clip.visual.opacity)),
+        QiCutAnimatedProperty::AudioGain => Some(format!("{:.3}", clip.audio_gain)),
         QiCutAnimatedProperty::MaskPosition => {
             let mask = clip.visual.mask?;
             Some(format!("{:.3}, {:.3}", mask.x_percent, mask.y_percent))
@@ -20678,6 +20682,40 @@ pub(super) fn qicut_set_selected_clip_static_transform(
         return qicut_set_selected_composition_layer_static_transform(property, value_text);
     }
     let (clip, sequence_width, sequence_height, track_kind) = qicut_selected_clip_context()?;
+    if property == QiCutAnimatedProperty::AudioGain {
+        if !matches!(
+            track_kind,
+            QiCutTrackKind::Audio | QiCutTrackKind::Video | QiCutTrackKind::Overlay
+        ) {
+            return Err("Audio gain animation requires an audio-capable clip track".to_owned());
+        }
+        if clip
+            .animations
+            .iter()
+            .any(|track| track.property == property && !track.keyframes.is_empty())
+        {
+            return Err(
+                "Audio gain has keyframes. Use Set to edit the animation or remove its keyframes first"
+                    .to_owned(),
+            );
+        }
+        let QiCutValue::Scalar { value } = qicut_parse_clip_keyframe_value(property, value_text)?
+        else {
+            return Err("Audio gain must be a scalar multiplier".to_owned());
+        };
+        if (clip.audio_gain - value).abs() < f64::EPSILON {
+            return Ok(());
+        }
+        return qicut_apply_command(
+            QiCutEditCommand::SetClipState {
+                clip_id: clip.id,
+                enabled: None,
+                audio_gain: Some(value),
+                audio_pan: None,
+            },
+            format!("Set clip audio gain to {value:.3}×"),
+        );
+    }
     qicut_require_visual_track(track_kind)?;
     if clip
         .animations
@@ -20868,7 +20906,16 @@ pub(super) fn qicut_set_selected_clip_keyframe(
         return qicut_set_selected_composition_layer_keyframe(property, value_text, easing);
     }
     let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
-    qicut_require_visual_track(track_kind)?;
+    if property == QiCutAnimatedProperty::AudioGain {
+        if !matches!(
+            track_kind,
+            QiCutTrackKind::Audio | QiCutTrackKind::Video | QiCutTrackKind::Overlay
+        ) {
+            return Err("Audio gain animation requires an audio-capable clip track".to_owned());
+        }
+    } else {
+        qicut_require_visual_track(track_kind)?;
+    }
     let at_us = qicut_selected_clip_keyframe_time(&clip)?;
     let value = qicut_parse_clip_keyframe_value(property, value_text)?;
     let mut keyframes = clip
@@ -21773,6 +21820,13 @@ fn qicut_parse_clip_keyframe_value(
             let value = parse_number(value_text)?;
             if !(0.0..=1.0).contains(&value) {
                 return Err("Opacity keyframes must be between 0 and 1".to_owned());
+            }
+            Ok(QiCutValue::Scalar { value })
+        }
+        QiCutAnimatedProperty::AudioGain => {
+            let value = parse_number(value_text)?;
+            if !(0.0..=100.0).contains(&value) {
+                return Err("Audio gain keyframes must be between 0 and 100×".to_owned());
             }
             Ok(QiCutValue::Scalar { value })
         }
@@ -27934,7 +27988,8 @@ fn qicut_composition_layer_animation_baseline(
         QiCutAnimatedProperty::CustomMaskCss => Some(QiCutValue::CustomMaskCss {
             value: visual.custom_mask_css.clone(),
         }),
-        QiCutAnimatedProperty::FaceRetouch { .. }
+        QiCutAnimatedProperty::AudioGain
+        | QiCutAnimatedProperty::FaceRetouch { .. }
         | QiCutAnimatedProperty::FaceRetouchColor { .. }
         | QiCutAnimatedProperty::Text => None,
     }
@@ -28138,7 +28193,8 @@ fn qicut_composition_layer_static_transform_value(
             qicut_clip_filter_effect_value(&visual.effects, property)
         )),
         QiCutAnimatedProperty::CustomMaskCss => serde_json::to_string(&visual.custom_mask_css).ok(),
-        QiCutAnimatedProperty::FaceRetouch { .. }
+        QiCutAnimatedProperty::AudioGain
+        | QiCutAnimatedProperty::FaceRetouch { .. }
         | QiCutAnimatedProperty::FaceRetouchColor { .. }
         | QiCutAnimatedProperty::Text => None,
     }
@@ -29167,6 +29223,42 @@ pub(super) fn qicut_selected_clip_supports_visual_properties() -> bool {
                 && track.clips.iter().any(|clip| &clip.id == clip_id)
         })
     })
+}
+
+pub(super) fn qicut_selected_clip_supports_audio_gain_animation() -> bool {
+    let Some(state) = qicut_lock_state() else {
+        return false;
+    };
+    qicut_selected_clip_supports_audio_gain_animation_in_state(&state)
+}
+
+pub(super) fn qicut_selected_clip_supports_audio_gain_animation_in_state(
+    state: &QiCutDesktopState,
+) -> bool {
+    let (Some(project), Some(sequence_id), Some(clip_id)) = (
+        state.project.as_ref(),
+        state.selected_sequence_id.as_ref(),
+        state.selected_clip_id.as_ref(),
+    ) else {
+        return false;
+    };
+    project
+        .sequences
+        .iter()
+        .find(|sequence| &sequence.id == sequence_id)
+        .is_some_and(|sequence| {
+            sequence.tracks.iter().any(|track| {
+                matches!(
+                    track.kind,
+                    QiCutTrackKind::Audio | QiCutTrackKind::Video | QiCutTrackKind::Overlay
+                ) && track.clips.iter().any(|clip| {
+                    &clip.id == clip_id
+                        && super::qicut_timeline_audio_gain::qicut_clip_has_timeline_audio(
+                            project, track, clip,
+                        )
+                })
+            })
+        })
 }
 
 pub(super) fn qicut_selected_clip_source_bar_snapshot() -> Option<QiCutDesktopSourceBarSnapshot> {

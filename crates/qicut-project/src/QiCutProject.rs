@@ -3425,6 +3425,8 @@ pub enum QiCutAnimatedProperty {
     RotationXDeg,
     RotationYDeg,
     Opacity,
+    /// Linear clip gain multiplier; zero is silence and one is unity gain.
+    AudioGain,
     MaskPosition,
     MaskSize,
     MaskRotationDeg,
@@ -7288,41 +7290,48 @@ fn validate_clip_animations(
             );
         }
         let is_visual_track = matches!(track_kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay);
-        if !is_visual_track
-            || !(animation.property.is_drop_shadow()
-                || matches!(
-                    animation.property,
-                    QiCutAnimatedProperty::Position
-                        | QiCutAnimatedProperty::Scale
-                        | QiCutAnimatedProperty::Anchor
-                        | QiCutAnimatedProperty::AnchorX
-                        | QiCutAnimatedProperty::AnchorY
-                        | QiCutAnimatedProperty::RotationDeg
-                        | QiCutAnimatedProperty::DepthPx
-                        | QiCutAnimatedProperty::RotationXDeg
-                        | QiCutAnimatedProperty::RotationYDeg
-                        | QiCutAnimatedProperty::Opacity
-                        | QiCutAnimatedProperty::MaskPosition
-                        | QiCutAnimatedProperty::MaskSize
-                        | QiCutAnimatedProperty::MaskRotationDeg
-                        | QiCutAnimatedProperty::MaskFeatherPercent
-                        | QiCutAnimatedProperty::MaskRadiusPercent
-                        | QiCutAnimatedProperty::MaskCornerRadiiPercent
-                        | QiCutAnimatedProperty::BorderRadiusPercent
-                        | QiCutAnimatedProperty::CustomMaskCss
-                        | QiCutAnimatedProperty::FilterBrightness
-                        | QiCutAnimatedProperty::FilterContrast
-                        | QiCutAnimatedProperty::FilterSaturation
-                        | QiCutAnimatedProperty::FilterHueDeg
-                        | QiCutAnimatedProperty::FilterGrayscale
-                        | QiCutAnimatedProperty::FilterSepia
-                        | QiCutAnimatedProperty::FilterInvert
-                        | QiCutAnimatedProperty::FilterBlurPx
-                        | QiCutAnimatedProperty::FilterGlowPx
-                        | QiCutAnimatedProperty::FilterDropShadow
-                        | QiCutAnimatedProperty::FaceRetouch { .. }
-                        | QiCutAnimatedProperty::FaceRetouchColor { .. }
-                ))
+        let is_audio_capable_track = matches!(
+            track_kind,
+            QiCutTrackKind::Video | QiCutTrackKind::Overlay | QiCutTrackKind::Audio
+        );
+        let supports_audio_gain =
+            is_audio_capable_track && animation.property == QiCutAnimatedProperty::AudioGain;
+        if !(supports_audio_gain
+            || (is_visual_track
+                && (animation.property.is_drop_shadow()
+                    || matches!(
+                        animation.property,
+                        QiCutAnimatedProperty::Position
+                            | QiCutAnimatedProperty::Scale
+                            | QiCutAnimatedProperty::Anchor
+                            | QiCutAnimatedProperty::AnchorX
+                            | QiCutAnimatedProperty::AnchorY
+                            | QiCutAnimatedProperty::RotationDeg
+                            | QiCutAnimatedProperty::DepthPx
+                            | QiCutAnimatedProperty::RotationXDeg
+                            | QiCutAnimatedProperty::RotationYDeg
+                            | QiCutAnimatedProperty::Opacity
+                            | QiCutAnimatedProperty::MaskPosition
+                            | QiCutAnimatedProperty::MaskSize
+                            | QiCutAnimatedProperty::MaskRotationDeg
+                            | QiCutAnimatedProperty::MaskFeatherPercent
+                            | QiCutAnimatedProperty::MaskRadiusPercent
+                            | QiCutAnimatedProperty::MaskCornerRadiiPercent
+                            | QiCutAnimatedProperty::BorderRadiusPercent
+                            | QiCutAnimatedProperty::CustomMaskCss
+                            | QiCutAnimatedProperty::FilterBrightness
+                            | QiCutAnimatedProperty::FilterContrast
+                            | QiCutAnimatedProperty::FilterSaturation
+                            | QiCutAnimatedProperty::FilterHueDeg
+                            | QiCutAnimatedProperty::FilterGrayscale
+                            | QiCutAnimatedProperty::FilterSepia
+                            | QiCutAnimatedProperty::FilterInvert
+                            | QiCutAnimatedProperty::FilterBlurPx
+                            | QiCutAnimatedProperty::FilterGlowPx
+                            | QiCutAnimatedProperty::FilterDropShadow
+                            | QiCutAnimatedProperty::FaceRetouch { .. }
+                            | QiCutAnimatedProperty::FaceRetouchColor { .. }
+                    ))))
         {
             push_diagnostic(
                 diagnostics,

@@ -1413,7 +1413,8 @@ fn qicut_openfilm_animation_property_name(property: QiCutAnimatedProperty) -> Op
         QiCutAnimatedProperty::FilterDropShadowAt { .. } => return None,
         QiCutAnimatedProperty::FaceRetouch { parameter } => return Some(parameter.catalog_id()),
         QiCutAnimatedProperty::FaceRetouchColor { pigment } => return Some(pigment.catalog_id()),
-        QiCutAnimatedProperty::MaskPosition
+        QiCutAnimatedProperty::AudioGain
+        | QiCutAnimatedProperty::MaskPosition
         | QiCutAnimatedProperty::MaskSize
         | QiCutAnimatedProperty::MaskRotationDeg
         | QiCutAnimatedProperty::MaskFeatherPercent
@@ -1791,7 +1792,8 @@ fn qicut_openfilm_animation_declaration(
                 qicut_openfilm_gradient_stop_css_property(index)?
             )
         }
-        QiCutAnimatedProperty::MaskPosition
+        QiCutAnimatedProperty::AudioGain
+        | QiCutAnimatedProperty::MaskPosition
         | QiCutAnimatedProperty::MaskSize
         | QiCutAnimatedProperty::MaskRotationDeg
         | QiCutAnimatedProperty::MaskFeatherPercent

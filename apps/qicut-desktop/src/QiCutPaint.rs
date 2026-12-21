@@ -4249,7 +4249,9 @@ unsafe fn qicut_draw_inspector_content(
                 QICUT_TEXT_MUTED,
             );
         }
-        if supports_visual {
+        if supports_visual
+            || qicut_editor::qicut_selected_clip_supports_audio_gain_animation_in_state(state)
+        {
             qicut_draw_inspector_mode_tabs(hdc, state, left, right);
             match state.inspector_mode {
                 super::qicut_editor::QiCutDesktopInspectorMode::Audio
@@ -4286,12 +4288,20 @@ unsafe fn qicut_draw_inspector_content(
                             },
                             QICUT_ACCENT,
                         );
-                    } else {
+                    } else if supports_visual {
                         qicut_draw_text(
                             hdc,
                             left + 16,
                             562,
                             "Static base · scale relative to sequence",
+                            QICUT_TEXT_MUTED,
+                        );
+                    } else {
+                        qicut_draw_text(
+                            hdc,
+                            left + 16,
+                            562,
+                            "Audio gain · clip-local keyframes · 0–100×",
                             QICUT_TEXT_MUTED,
                         );
                     }
@@ -10457,7 +10467,9 @@ fn qicut_timeline_keyframe_color(property: QiCutAnimatedProperty) -> COLORREF {
         | QiCutAnimatedProperty::DepthPx
         | QiCutAnimatedProperty::RotationXDeg
         | QiCutAnimatedProperty::RotationYDeg => QICUT_ACCENT,
-        QiCutAnimatedProperty::Opacity | QiCutAnimatedProperty::Text => QICUT_WAVEFORM,
+        QiCutAnimatedProperty::Opacity
+        | QiCutAnimatedProperty::AudioGain
+        | QiCutAnimatedProperty::Text => QICUT_WAVEFORM,
         QiCutAnimatedProperty::FaceRetouch { .. }
         | QiCutAnimatedProperty::FaceRetouchColor { .. } => QICUT_VIDEO_TRACK,
         QiCutAnimatedProperty::MaskPosition
@@ -10506,6 +10518,7 @@ fn qicut_timeline_motion_property_label(property: QiCutAnimatedProperty) -> &'st
         QiCutAnimatedProperty::RotationXDeg => "Rotate X",
         QiCutAnimatedProperty::RotationYDeg => "Rotate Y",
         QiCutAnimatedProperty::Opacity => "Opacity",
+        QiCutAnimatedProperty::AudioGain => "Audio gain",
         QiCutAnimatedProperty::MaskPosition => "Mask pos",
         QiCutAnimatedProperty::MaskSize => "Mask size",
         QiCutAnimatedProperty::TextGradientPosition => "Gradient position",

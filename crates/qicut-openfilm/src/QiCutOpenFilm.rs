@@ -14389,6 +14389,7 @@ fn qicut_css_visual_animation_baseline(
         QiCutAnimatedProperty::Opacity => QiCutValue::Scalar {
             value: visual.opacity,
         },
+        QiCutAnimatedProperty::AudioGain => QiCutValue::Scalar { value: 1.0 },
         QiCutAnimatedProperty::TextColor => QiCutValue::Color {
             value: qicut_openfilm_text_style_color(
                 qicut_page_css_value(declarations, "color").unwrap_or("black"),

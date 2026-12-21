@@ -85,8 +85,10 @@ pub(super) fn qicut_clip_has_timeline_audio(
     track: &QiCutTrack,
     clip: &QiCutClip,
 ) -> bool {
-    matches!(track.kind, QiCutTrackKind::Audio | QiCutTrackKind::Video)
-        && qicut_clip_source_has_audio(project, clip, &mut HashSet::new(), 0)
+    matches!(
+        track.kind,
+        QiCutTrackKind::Audio | QiCutTrackKind::Video | QiCutTrackKind::Overlay
+    ) && qicut_clip_source_has_audio(project, clip, &mut HashSet::new(), 0)
 }
 
 fn qicut_clip_source_has_audio(

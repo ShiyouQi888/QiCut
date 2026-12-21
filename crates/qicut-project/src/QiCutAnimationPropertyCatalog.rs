@@ -274,6 +274,20 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
             "Linear and Bezier interpolate; sampled opacity is clamped to 0..1."
         ),
         descriptor!(
+            Property::AudioGain,
+            "audio_gain",
+            QICUT_CLIP_TARGET_ONLY,
+            "scalar",
+            "linear_gain_multiplier",
+            Rule::Scalar {
+                minimum: Some(0.0),
+                maximum: Some(100.0)
+            },
+            r#"{"kind":"scalar","value":1}"#,
+            "Audio, video, or overlay clip with a rendered audio stream; 0 is silence and 1 is unity gain.",
+            "Linear, Hold, and Bezier interpolate using the same clip-local timebase as other animation tracks."
+        ),
+        descriptor!(
             Property::MaskPosition,
             "mask_position",
             QICUT_BOTH_VISUAL_TARGETS,

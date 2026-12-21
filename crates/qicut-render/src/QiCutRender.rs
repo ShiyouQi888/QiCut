@@ -11167,7 +11167,20 @@ fn qicut_audio_filter(
     for factor in qicut_atempo_factors(schedule.playback_rate) {
         filter.push_str(&format!(",atempo={factor:.8}"));
     }
-    if clip.audio_fade_in_us > 0 || clip.audio_fade_out_us > 0 {
+    let audio_gain_track = clip
+        .animations
+        .iter()
+        .find(|track| track.property == QiCutAnimatedProperty::AudioGain);
+    let animated_gain = audio_gain_track.and_then(|track| {
+        let animation_time = format!("(t+{})", qicut_seconds(clip.animation_offset_us));
+        qicut_animation_expression(track, &animation_time, QiCutAnimationComponent::Scalar)
+    });
+    let audio_gain = animated_gain.as_ref().map_or_else(
+        || format!("{:.8}", clip.audio_gain),
+        |expression| expression.clone(),
+    );
+    let has_animated_gain = animated_gain.is_some();
+    if clip.audio_fade_in_us > 0 || clip.audio_fade_out_us > 0 || has_animated_gain {
         let origin_duration_us = if clip.audio_fade_origin_duration_us == 0 {
             schedule.timeline_duration_us
         } else {
@@ -11189,13 +11202,17 @@ fn qicut_audio_filter(
                 "if(gt({local_time},{fade_start}),max(0,({origin_duration}-{local_time})/{fade_out}),1)"
             ));
         }
-        let expression = format!("{}*{}", clip.audio_gain, envelope.join("*"));
+        let expression = if envelope.is_empty() {
+            audio_gain
+        } else {
+            format!("({audio_gain})*{}", envelope.join("*"))
+        };
         filter.push_str(&format!(
             ",volume='{}':eval=frame",
             qicut_escape_filter_expression(&expression)
         ));
     } else {
-        filter.push_str(&format!(",volume={:.6}", clip.audio_gain));
+        filter.push_str(&format!(",volume={audio_gain}"));
     }
     if clip.audio_pan.abs() > f64::EPSILON {
         filter.push_str(&format!(
@@ -13794,15 +13811,15 @@ fn qicut_animation_expression(
         qicut_seconds(first.at_us),
         first_value = value(&first.value)?,
     );
-    Some(
-        if track.property == QiCutAnimatedProperty::Opacity
-            && component == QiCutAnimationComponent::Scalar
-        {
+    Some(match (track.property, component) {
+        (QiCutAnimatedProperty::Opacity, QiCutAnimationComponent::Scalar) => {
             format!("max(0,min(1,({expression})))")
-        } else {
-            expression
-        },
-    )
+        }
+        (QiCutAnimatedProperty::AudioGain, QiCutAnimationComponent::Scalar) => {
+            format!("max(0,min(100,({expression})))")
+        }
+        _ => expression,
+    })
 }
 
 // FFmpeg's expression parser has a finite nesting depth. Balanced branches keep
