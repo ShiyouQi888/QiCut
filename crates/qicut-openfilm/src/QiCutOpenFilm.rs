@@ -3281,6 +3281,7 @@ impl QiCutOpenFilmImporter {
                             &css_node_styles,
                             declarations,
                             font_size_px,
+                            (page_width, page_height),
                             &color,
                         ) {
                             Ok(outline) => outline,
@@ -4345,6 +4346,7 @@ fn qicut_page_letter_spacing_syntax_is_supported(value: &str) -> bool {
 fn qicut_page_text_stroke_syntax(
     value: &str,
     font_size_px: f64,
+    viewport_dimensions: (u32, u32),
 ) -> Result<(f64, Option<String>), String> {
     let value = value.trim();
     if value.eq_ignore_ascii_case("none") {
@@ -4353,30 +4355,30 @@ fn qicut_page_text_stroke_syntax(
     let mut width_px = None;
     let mut color = None;
     for token in qicut_css_whitespace_tokens(value) {
-        if let Some(raw) = token.strip_suffix("px") {
-            width_px = Some(qicut_parse_page_signed_css_number(
-                raw,
-                "text outline width",
-            )?);
-        } else if let Some(raw) = token.strip_suffix("em") {
-            width_px =
-                Some(qicut_parse_page_signed_css_number(raw, "text outline width")? * font_size_px);
-        } else if token
-            .parse::<f64>()
-            .ok()
-            .is_some_and(|number| number == 0.0)
+        if let Ok(width) =
+            qicut_parse_page_text_stroke_width_px(token, font_size_px, viewport_dimensions)
         {
-            width_px = Some(0.0);
-        } else if token.eq_ignore_ascii_case("currentcolor") {
-            color = Some(token.to_owned());
-        } else if let Some(native_color) = qicut_page_color_to_native(token) {
-            color = Some(native_color);
-        } else {
-            return Err(
-                "text outline shorthand must use one px/em width and one supported color"
-                    .to_owned(),
-            );
+            if width_px.replace(width).is_some() {
+                return Err("text outline shorthand can contain only one width".to_owned());
+            }
+            continue;
         }
+        if token.eq_ignore_ascii_case("currentcolor") {
+            if color.replace(token.to_owned()).is_some() {
+                return Err("text outline shorthand can contain only one color".to_owned());
+            }
+            continue;
+        }
+        if let Some(native_color) = qicut_page_color_to_native(token) {
+            if color.replace(native_color).is_some() {
+                return Err("text outline shorthand can contain only one color".to_owned());
+            }
+            continue;
+        }
+        return Err(
+            "text outline shorthand must use one px, em, vw, or vh width and one supported color"
+                .to_owned(),
+        );
     }
     let width_px = width_px.unwrap_or(0.0);
     if !width_px.is_finite() || !(0.0..=64.0).contains(&width_px) {
@@ -4385,20 +4387,41 @@ fn qicut_page_text_stroke_syntax(
     Ok((width_px, color))
 }
 
-fn qicut_page_text_stroke_width_syntax_is_supported(value: &str) -> bool {
+fn qicut_parse_page_text_stroke_width_px(
+    value: &str,
+    font_size_px: f64,
+    viewport_dimensions: (u32, u32),
+) -> Result<f64, String> {
     let value = value.trim().to_ascii_lowercase();
-    if value
+    let width_px = if let Some(raw) = value.strip_suffix("px") {
+        qicut_parse_page_signed_css_number(raw, "text outline width")?
+    } else if let Some(raw) = value.strip_suffix("em") {
+        qicut_parse_page_signed_css_number(raw, "text outline width")? * font_size_px
+    } else if let Some(raw) = value.strip_suffix("vw") {
+        qicut_parse_page_signed_css_number(raw, "text outline width")?
+            * f64::from(viewport_dimensions.0.max(1))
+            / 100.0
+    } else if let Some(raw) = value.strip_suffix("vh") {
+        qicut_parse_page_signed_css_number(raw, "text outline width")?
+            * f64::from(viewport_dimensions.1.max(1))
+            / 100.0
+    } else if value
         .parse::<f64>()
         .ok()
         .is_some_and(|number| number == 0.0)
     {
-        return true;
-    }
-    ["px", "em"].into_iter().any(|suffix| {
-        value.strip_suffix(suffix).is_some_and(|raw| {
-            qicut_parse_page_signed_css_number(raw, "text outline width").is_ok()
-        })
-    })
+        0.0
+    } else {
+        return Err("text outline width must use px, em, vw, vh, or zero".to_owned());
+    };
+    Ok(width_px)
+}
+
+fn qicut_page_text_stroke_width_syntax_is_supported(
+    value: &str,
+    viewport_dimensions: (u32, u32),
+) -> bool {
+    qicut_parse_page_text_stroke_width_px(value, 32.0, viewport_dimensions).is_ok()
 }
 
 fn qicut_resolve_page_text_outline(
@@ -4407,6 +4430,7 @@ fn qicut_resolve_page_text_outline(
     css_node_styles: &[Vec<(String, String)>],
     declarations: &[(String, String)],
     current_font_size_px: f64,
+    viewport_dimensions: (u32, u32),
     text_color: &str,
 ) -> Result<(Option<f64>, Option<String>), String> {
     let (mut width_px, mut outline_color) = qicut_page_inherited_css_source(
@@ -4424,7 +4448,7 @@ fn qicut_resolve_page_text_outline(
             css_node_styles,
             current_font_size_px,
         );
-        qicut_page_text_stroke_syntax(&value, owner_font_size_px)
+        qicut_page_text_stroke_syntax(&value, owner_font_size_px, viewport_dimensions)
     })
     .transpose()?
     .unwrap_or((0.0, None));
@@ -4436,7 +4460,6 @@ fn qicut_resolve_page_text_outline(
         declarations,
         "-webkit-text-stroke-width",
     ) {
-        let value = value.trim().to_ascii_lowercase();
         let owner_font_size_px = qicut_page_css_owner_font_size_px(
             node_index,
             owner_node_index,
@@ -4444,13 +4467,8 @@ fn qicut_resolve_page_text_outline(
             css_node_styles,
             current_font_size_px,
         );
-        width_px = if let Some(raw) = value.strip_suffix("px") {
-            qicut_parse_page_signed_css_number(raw, "text outline width")?
-        } else if let Some(raw) = value.strip_suffix("em") {
-            qicut_parse_page_signed_css_number(raw, "text outline width")? * owner_font_size_px
-        } else {
-            qicut_parse_page_signed_css_number(&value, "text outline width")?
-        };
+        width_px =
+            qicut_parse_page_text_stroke_width_px(&value, owner_font_size_px, viewport_dimensions)?;
     }
     if !width_px.is_finite() || !(0.0..=64.0).contains(&width_px) {
         return Err("text outline width must resolve to a value from 0 to 64 px".to_owned());
@@ -6689,8 +6707,12 @@ fn qicut_parse_page_layer_visual(
             "font-style" => qicut_parse_page_font_style(value).is_none(),
             "line-height" => !qicut_page_line_height_syntax_is_supported(value),
             "letter-spacing" => !qicut_page_letter_spacing_syntax_is_supported(value),
-            "-webkit-text-stroke" => qicut_page_text_stroke_syntax(value, 32.0).is_err(),
-            "-webkit-text-stroke-width" => !qicut_page_text_stroke_width_syntax_is_supported(value),
+            "-webkit-text-stroke" => {
+                qicut_page_text_stroke_syntax(value, 32.0, viewport_dimensions).is_err()
+            }
+            "-webkit-text-stroke-width" => {
+                !qicut_page_text_stroke_width_syntax_is_supported(value, viewport_dimensions)
+            }
             "-webkit-text-stroke-color" => {
                 !value.eq_ignore_ascii_case("currentcolor") && !qicut_page_color_is_valid(value)
             }
@@ -17378,6 +17400,7 @@ async fn qicut_append_static_page_pseudo_layers(
                 node_styles,
                 &declarations,
                 font_size_px,
+                viewport_dimensions,
                 &color,
             ) {
                 Ok(outline) => outline,
