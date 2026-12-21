@@ -197,6 +197,18 @@ fn qicut_page_grid_line_name_group(token: &str) -> Result<Option<Vec<&str>>, ()>
     Ok(Some(names))
 }
 
+fn qicut_page_grid_repeat_arguments(token: &str) -> Option<(&str, &str)> {
+    let lower = token.to_ascii_lowercase();
+    if !lower.starts_with("repeat(") || !lower.ends_with(')') {
+        return None;
+    }
+    let arguments = qicut_page_grid_split_top_level(&token[7..token.len() - 1], ',');
+    match arguments.as_slice() {
+        [count, pattern] => Some((*count, *pattern)),
+        _ => None,
+    }
+}
+
 fn qicut_page_grid_area_name_is_valid(value: &str) -> bool {
     let value = value.trim();
     if value.is_empty()
@@ -691,6 +703,89 @@ pub(super) fn qicut_page_grid_track_list_is_supported(
     .is_some()
 }
 
+fn qicut_page_grid_line_names_from_tokens(
+    tokens: &[&str],
+    available: u32,
+    gap: f64,
+    viewport: (u32, u32),
+    font_size: f64,
+    auto_repeat_track_count: Option<usize>,
+    depth: usize,
+) -> Option<(Vec<QiCutOpenFilmGridNamedLine>, usize)> {
+    if depth > 8 {
+        return None;
+    }
+    let mut line_names = Vec::new();
+    let mut track_count = 0usize;
+    for token in tokens.iter().copied() {
+        if let Some(names) = qicut_page_grid_line_name_group(token).ok()? {
+            line_names.extend(names.into_iter().map(|name| QiCutOpenFilmGridNamedLine {
+                name: name.to_owned(),
+                line: track_count,
+            }));
+            continue;
+        }
+        let parsed_track_count =
+            if let Some((repeat_count, pattern)) = qicut_page_grid_repeat_arguments(token) {
+                let repeat_count = repeat_count.trim();
+                if repeat_count.eq_ignore_ascii_case("auto-fill")
+                    || repeat_count.eq_ignore_ascii_case("auto-fit")
+                {
+                    auto_repeat_track_count?
+                } else {
+                    let repeat_count = repeat_count.parse::<usize>().ok()?;
+                    if repeat_count == 0 || repeat_count > 12 {
+                        return None;
+                    }
+                    let pattern_tokens = qicut_page_grid_track_tokens(pattern)?;
+                    let (pattern_line_names, pattern_track_count) =
+                        qicut_page_grid_line_names_from_tokens(
+                            &pattern_tokens,
+                            available,
+                            0.0,
+                            viewport,
+                            font_size,
+                            None,
+                            depth + 1,
+                        )?;
+                    if pattern_track_count == 0 {
+                        return None;
+                    }
+                    let repeated_track_count = pattern_track_count.checked_mul(repeat_count)?;
+                    if track_count.checked_add(repeated_track_count)? > 12 {
+                        return None;
+                    }
+                    for repetition in 0..repeat_count {
+                        let line_offset = track_count
+                            .checked_add(pattern_track_count.checked_mul(repetition)?)?;
+                        line_names.extend(pattern_line_names.iter().map(|line_name| {
+                            QiCutOpenFilmGridNamedLine {
+                                name: line_name.name.clone(),
+                                line: line_offset + line_name.line,
+                            }
+                        }));
+                    }
+                    repeated_track_count
+                }
+            } else {
+                qicut_page_grid_track_list_with_auto_repeat(
+                    Some(token),
+                    available,
+                    gap,
+                    viewport,
+                    font_size,
+                    false,
+                )?
+                .len()
+            };
+        track_count = track_count.checked_add(parsed_track_count)?;
+        if track_count > 12 {
+            return None;
+        }
+    }
+    Some((line_names, track_count))
+}
+
 fn qicut_page_grid_template_line_names(
     value: Option<&str>,
     available: u32,
@@ -704,28 +799,56 @@ fn qicut_page_grid_template_line_names(
         return Some(Vec::new());
     };
     let tokens = qicut_page_grid_track_tokens(value)?;
-    let mut line_names = Vec::new();
-    let mut track_count = 0usize;
-    for token in tokens {
-        if let Some(names) = qicut_page_grid_line_name_group(token).ok()? {
-            line_names.extend(names.into_iter().map(|name| QiCutOpenFilmGridNamedLine {
-                name: name.to_owned(),
-                line: track_count,
-            }));
-            continue;
-        }
-        let parsed = qicut_page_grid_track_list_with_auto_repeat(
-            Some(token),
-            available,
-            gap,
-            viewport,
-            font_size,
-            true,
-        )?;
-        track_count = track_count.checked_add(parsed.len())?;
-        if track_count > 12 {
-            return None;
-        }
+    let resolved_track_count = qicut_page_grid_track_list_with_auto_repeat(
+        Some(value),
+        available,
+        gap,
+        viewport,
+        font_size,
+        true,
+    )?
+    .len();
+    let auto_repeat_index = tokens.iter().position(|token| {
+        qicut_page_grid_repeat_arguments(token).is_some_and(|(count, _)| {
+            count.trim().eq_ignore_ascii_case("auto-fill")
+                || count.trim().eq_ignore_ascii_case("auto-fit")
+        })
+    });
+    let auto_repeat_track_count = if let Some(auto_repeat_index) = auto_repeat_index {
+        let explicit_track_count = tokens
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != auto_repeat_index)
+            .try_fold(0usize, |total, (_, token)| {
+                if qicut_page_grid_line_name_group(token).ok()?.is_some() {
+                    return Some(total);
+                }
+                let count = qicut_page_grid_track_list_with_auto_repeat(
+                    Some(token),
+                    available,
+                    gap,
+                    viewport,
+                    font_size,
+                    false,
+                )?
+                .len();
+                total.checked_add(count)
+            })?;
+        Some(resolved_track_count.checked_sub(explicit_track_count)?)
+    } else {
+        None
+    };
+    let (mut line_names, track_count) = qicut_page_grid_line_names_from_tokens(
+        &tokens,
+        available,
+        gap,
+        viewport,
+        font_size,
+        auto_repeat_track_count,
+        0,
+    )?;
+    if track_count != resolved_track_count {
+        return None;
     }
     line_names.sort_by(|left, right| {
         left.line
