@@ -467,17 +467,36 @@ fn qicut_add_selected_image_url(window: HWND) {
             return;
         }
     };
+    let layers = qicut_css_mask_layers(&value.image);
+    if layers.last().is_some_and(|layer| layer.trim().is_empty()) {
+        qicut_set_status(
+            window,
+            "Remove the trailing CSS layer comma before adding an image.",
+        );
+        return;
+    }
+    if layers.len() >= 8 {
+        qicut_set_status(
+            window,
+            "A CSS mask can contain at most eight total image layers.",
+        );
+        return;
+    }
+    let url_asset_count = layers
+        .iter()
+        .filter(|layer| qicut_css_mask_url_requires_asset(layer))
+        .count();
+    if url_asset_count != value.image_asset_ids.len() {
+        qicut_set_status(
+            window,
+            "The current image_asset_ids do not match the URL layers. Fix their order before adding another image.",
+        );
+        return;
+    }
     if value.image_asset_ids.len() >= 8 {
         qicut_set_status(
             window,
             "A CSS mask can register at most eight URL image layers.",
-        );
-        return;
-    }
-    if qicut_css_mask_layer_count(&value.image) >= 8 {
-        qicut_set_status(
-            window,
-            "A CSS mask can contain at most eight total image layers.",
         );
         return;
     }
@@ -520,12 +539,16 @@ fn qicut_add_selected_image_url(window: HWND) {
     }
 }
 
-fn qicut_css_mask_layer_count(value: &str) -> usize {
-    let mut layers = 0_usize;
+fn qicut_css_mask_layers(value: &str) -> Vec<&str> {
+    if value.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut layers = Vec::new();
     let mut depth = 0_usize;
     let mut quote = None;
     let mut escaped = false;
-    for character in value.chars() {
+    let mut segment_start = 0;
+    for (index, character) in value.char_indices() {
         if let Some(delimiter) = quote {
             if escaped {
                 escaped = false;
@@ -540,15 +563,38 @@ fn qicut_css_mask_layer_count(value: &str) -> usize {
             '\'' | '"' => quote = Some(character),
             '(' => depth = depth.saturating_add(1),
             ')' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => layers = layers.saturating_add(1),
+            ',' if depth == 0 => {
+                layers.push(&value[segment_start..index]);
+                segment_start = index + character.len_utf8();
+            }
             _ => {}
         }
     }
-    if value.trim().is_empty() {
-        0
-    } else {
-        layers.saturating_add(1)
+    layers.push(&value[segment_start..]);
+    layers
+}
+
+fn qicut_css_mask_url_requires_asset(layer: &str) -> bool {
+    let layer = layer.trim();
+    if !layer
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("url("))
+        || !layer.ends_with(')')
+    {
+        return false;
     }
+    let arguments = layer[4..layer.len() - 1].trim();
+    let source = match arguments.as_bytes().first().copied() {
+        Some(quote @ (b'\'' | b'"'))
+            if arguments.as_bytes().last().copied() == Some(quote) && arguments.len() >= 2 =>
+        {
+            &arguments[1..arguments.len() - 1]
+        }
+        _ => arguments,
+    };
+    !source
+        .get(..18)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:image/svg+xml"))
 }
 
 fn qicut_save(window: HWND) {
