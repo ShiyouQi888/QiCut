@@ -20657,6 +20657,7 @@ pub(super) fn qicut_selected_clip_animation_value(
             }
             QiCutAnimatedProperty::TextGradientPosition
             | QiCutAnimatedProperty::TextGradientSize
+            | QiCutAnimatedProperty::TextLetterSpacingPx
             | QiCutAnimatedProperty::BackgroundGradientPosition
             | QiCutAnimatedProperty::BackgroundGradientSize
             | QiCutAnimatedProperty::BackgroundImagePosition
@@ -20836,6 +20837,7 @@ pub(super) fn qicut_selected_clip_static_transform_value(
         }
         QiCutAnimatedProperty::TextGradientPosition
         | QiCutAnimatedProperty::TextGradientSize
+        | QiCutAnimatedProperty::TextLetterSpacingPx
         | QiCutAnimatedProperty::BackgroundGradientPosition
         | QiCutAnimatedProperty::BackgroundGradientSize
         | QiCutAnimatedProperty::BackgroundImagePosition
@@ -22092,6 +22094,18 @@ fn qicut_parse_clip_keyframe_value(
             let value = parse_number(value_text)?;
             if !(0.0..=1.0).contains(&value) {
                 return Err("Opacity keyframes must be between 0 and 1".to_owned());
+            }
+            Ok(QiCutValue::Scalar { value })
+        }
+        QiCutAnimatedProperty::TextLetterSpacingPx => {
+            let value = parse_number(value_text)?;
+            if !(qicut_project::QICUT_TEXT_LETTER_SPACING_ANIMATION_RANGE_PX[0]
+                ..=qicut_project::QICUT_TEXT_LETTER_SPACING_ANIMATION_RANGE_PX[1])
+                .contains(&value)
+            {
+                return Err(
+                    "Text letter spacing keyframes must be between -256 and 256 pixels".to_owned(),
+                );
             }
             Ok(QiCutValue::Scalar { value })
         }
@@ -28244,6 +28258,17 @@ fn qicut_composition_layer_animation_baseline(
                 value: color.clone(),
             })
         }
+        QiCutAnimatedProperty::TextLetterSpacingPx => {
+            let qicut_project::QiCutLayerContent::Text {
+                letter_spacing_px, ..
+            } = &layer.content
+            else {
+                return None;
+            };
+            Some(QiCutValue::Scalar {
+                value: letter_spacing_px.unwrap_or(0.0),
+            })
+        }
         QiCutAnimatedProperty::ShapeColor => {
             let qicut_project::QiCutLayerContent::Shape { fill, .. } = &layer.content else {
                 return None;
@@ -28455,6 +28480,15 @@ fn qicut_composition_layer_static_transform_value(
                 return None;
             };
             Some(color.clone())
+        }
+        QiCutAnimatedProperty::TextLetterSpacingPx => {
+            let qicut_project::QiCutLayerContent::Text {
+                letter_spacing_px, ..
+            } = &layer.content
+            else {
+                return None;
+            };
+            Some(format!("{:.3}", letter_spacing_px.unwrap_or(0.0)))
         }
         QiCutAnimatedProperty::ShapeColor => {
             let qicut_project::QiCutLayerContent::Shape { fill, .. } = &layer.content else {
@@ -28683,6 +28717,26 @@ fn qicut_set_selected_composition_layer_static_transform(
         ));
     }
     let value = qicut_parse_clip_keyframe_value(property, value_text)?;
+    if property == QiCutAnimatedProperty::TextLetterSpacingPx {
+        let QiCutValue::Scalar { value } = value else {
+            return Err("Text letter spacing requires a scalar pixel value".to_owned());
+        };
+        let mut content = layer.content.clone();
+        let qicut_project::QiCutLayerContent::Text {
+            letter_spacing_px, ..
+        } = &mut content
+        else {
+            return Err("Text letter spacing requires a text composition layer".to_owned());
+        };
+        if !(-64.0..=64.0).contains(&value) {
+            return Err("Static text letter spacing must be between -64 and 64 pixels".to_owned());
+        }
+        *letter_spacing_px = Some(value);
+        return qicut_apply_command(
+            QiCutEditCommand::SetLayerContent { layer_id, content },
+            format!("Set composition text letter spacing to {value:.3}px"),
+        );
+    }
     if property == QiCutAnimatedProperty::TextColor {
         let QiCutValue::Color { value } = value else {
             return Err("Text color requires a CSS color value".to_owned());

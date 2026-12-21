@@ -8238,6 +8238,10 @@ fn qicut_text_layer_filter(
         .animations
         .iter()
         .find(|animation| animation.property == QiCutAnimatedProperty::Text);
+    let letter_spacing_track = layer
+        .animations
+        .iter()
+        .find(|animation| animation.property == QiCutAnimatedProperty::TextLetterSpacingPx);
     let text_color_track = if text_fill_color.is_none() && text_gradient_fill.is_none() {
         layer
             .animations
@@ -8369,7 +8373,7 @@ fn qicut_text_layer_filter(
         let line_height = line_height_px.unwrap_or(*font_size_px * 1.2);
         let spacing = letter_spacing_px.unwrap_or(0.0);
         let content_width_px = (f64::from(width) - padding_left_px - padding_right_px).max(1.0);
-        let metrics = if spacing != 0.0 || white_space.wraps() {
+        let metrics = if spacing != 0.0 || white_space.wraps() || letter_spacing_track.is_some() {
             Some(
                 qicut_text_font_metrics(
                     font_family,
@@ -8434,19 +8438,51 @@ fn qicut_text_layer_filter(
                         glyph_metrics.measure(glyph)
                     })
                     .collect::<Vec<_>>();
-                let total =
-                    widths.iter().sum::<f64>() + spacing * glyphs.len().saturating_sub(1) as f64;
+                let dynamic_spacing = letter_spacing_track.and_then(|track| {
+                    qicut_animation_expression(track, "t", QiCutAnimationComponent::Scalar)
+                });
+                let width_sum = widths.iter().sum::<f64>();
+                let gaps = glyphs.len().saturating_sub(1);
+                let total = width_sum + spacing * gaps as f64;
                 let mut x = padding_left_px
                     + match text_align {
                         QiCutTextAlign::Left => 0.0,
                         QiCutTextAlign::Center => (content_width_px - total) / 2.0,
                         QiCutTextAlign::Right => content_width_px - total,
                     };
-                for (glyph, advance) in glyphs.into_iter().zip(widths) {
+                let mut prefix_advance = 0.0;
+                for (glyph_index, (glyph, advance)) in glyphs.into_iter().zip(widths).enumerate() {
                     if !glyph.trim().is_empty() {
-                        runs.push((glyph, qicut_decimal(x), line_y_positions[line_index]));
+                        let x_expression = dynamic_spacing.as_ref().map_or_else(
+                            || qicut_decimal(x),
+                            |spacing_expression| {
+                                let spacing_width = if gaps == 0 {
+                                    "0".to_owned()
+                                } else {
+                                    format!("({spacing_expression})*{gaps}")
+                                };
+                                let alignment = match text_align {
+                                    QiCutTextAlign::Left => "0".to_owned(),
+                                    QiCutTextAlign::Center => format!(
+                                        "(({content_width_px}-({width_sum}+{spacing_width}))/2)"
+                                    ),
+                                    QiCutTextAlign::Right => format!(
+                                        "({content_width_px}-({width_sum}+{spacing_width}))"
+                                    ),
+                                };
+                                format!(
+                                    "({}+{}+{}+({spacing_expression})*{})",
+                                    qicut_decimal(padding_left_px),
+                                    alignment,
+                                    qicut_decimal(prefix_advance),
+                                    glyph_index
+                                )
+                            },
+                        );
+                        runs.push((glyph, x_expression, line_y_positions[line_index]));
                     }
                     x += advance + spacing;
+                    prefix_advance += advance;
                 }
             } else if !line.is_empty() {
                 runs.push((

@@ -605,6 +605,9 @@ struct QiCutCssAnimationContext<'a> {
     static_transform: Option<QiCutOpenFilmTransform>,
     allow_text_color: bool,
     allow_background_color: bool,
+    allow_text_letter_spacing: bool,
+    text_font_size_px: f64,
+    base_letter_spacing_px: f64,
     text_color_baseline: Option<&'a str>,
     background_layer_index: Option<usize>,
     background_geometry_only: bool,
@@ -1095,6 +1098,9 @@ impl QiCutOpenFilmImporter {
                         text_color_baseline: None,
                         background_layer_index: None,
                         background_geometry_only: false,
+                        allow_text_letter_spacing: false,
+                        text_font_size_px: 16.0,
+                        base_letter_spacing_px: 0.0,
                     },
                     &mut scan.diagnostics,
                 );
@@ -1456,6 +1462,9 @@ impl QiCutOpenFilmImporter {
                         text_color_baseline: None,
                         background_layer_index: None,
                         background_geometry_only: false,
+                        allow_text_letter_spacing: false,
+                        text_font_size_px: 16.0,
+                        base_letter_spacing_px: 0.0,
                     },
                     &mut scan.diagnostics,
                 )
@@ -2443,6 +2452,26 @@ impl QiCutOpenFilmImporter {
             };
             let background_animation_paints =
                 qicut_page_background_paints(declarations, has_text).0;
+            let animation_white_space = qicut_page_inherited_css_value(
+                node_index,
+                &page.nodes,
+                &css_node_styles,
+                declarations,
+                "white-space",
+            )
+            .as_deref()
+            .and_then(qicut_parse_page_text_white_space)
+            .unwrap_or(QiCutTextWhiteSpace::Normal);
+            let animation_base_letter_spacing_px = qicut_resolve_page_letter_spacing(
+                node_index,
+                &page.nodes,
+                &css_node_styles,
+                declarations,
+                text_font_size_px,
+            )
+            .ok()
+            .flatten()
+            .unwrap_or(0.0);
             let animation_context = QiCutCssAnimationContext {
                 keyframes: node_css_keyframes,
                 clip_duration_us: page_duration_us,
@@ -2463,6 +2492,11 @@ impl QiCutOpenFilmImporter {
                 background_layer_index: qicut_static_page_background_image_sources(declarations)
                     .and_then(|sources| sources.first().map(|(index, _)| *index)),
                 background_geometry_only: false,
+                allow_text_letter_spacing: has_text
+                    && !animation_white_space.wraps()
+                    && page.nodes[node_index].text_animation.is_none(),
+                text_font_size_px,
+                base_letter_spacing_px: animation_base_letter_spacing_px,
             };
             let resolved_animation_declarations = qicut_page_resolve_animation_delay_inheritance(
                 page.nodes.get(node_index).and_then(|node| node.parent),
@@ -2740,6 +2774,9 @@ impl QiCutOpenFilmImporter {
                                 text_color_baseline: animation_text_color.as_deref(),
                                 background_layer_index: Some(image_index),
                                 background_geometry_only: true,
+                                allow_text_letter_spacing: false,
+                                text_font_size_px: 16.0,
+                                base_letter_spacing_px: 0.0,
                             },
                             &mut layer_diagnostics,
                         )
@@ -2913,6 +2950,9 @@ impl QiCutOpenFilmImporter {
                         text_color_baseline: None,
                         background_layer_index: None,
                         background_geometry_only: false,
+                        allow_text_letter_spacing: false,
+                        text_font_size_px: 16.0,
+                        base_letter_spacing_px: 0.0,
                     },
                     &mut page.diagnostics,
                 ) {
@@ -4423,6 +4463,43 @@ fn qicut_resolve_page_letter_spacing(
         return Err("letter-spacing must resolve to a value from -64 to 64 px".to_owned());
     }
     Ok(Some(letter_spacing_px))
+}
+
+fn qicut_parse_page_letter_spacing_value(
+    value: &str,
+    font_size_px: f64,
+    inherited_spacing_px: f64,
+) -> Result<f64, String> {
+    let value = value.trim().to_ascii_lowercase();
+    if matches!(value.as_str(), "normal" | "initial") {
+        return Ok(0.0);
+    }
+    if matches!(value.as_str(), "inherit" | "unset") {
+        return Ok(inherited_spacing_px);
+    }
+    let letter_spacing_px = if let Some(raw) = value.strip_suffix("px") {
+        qicut_parse_page_signed_css_number(raw, "letter-spacing")?
+    } else if let Some(raw) = value.strip_suffix("em") {
+        qicut_parse_page_signed_css_number(raw, "letter-spacing")? * font_size_px
+    } else if value
+        .parse::<f64>()
+        .ok()
+        .is_some_and(|number| number == 0.0)
+    {
+        0.0
+    } else {
+        return Err("letter-spacing must use normal, px, em, or a unitless zero".to_owned());
+    };
+    if !letter_spacing_px.is_finite()
+        || !(qicut_project::QICUT_TEXT_LETTER_SPACING_ANIMATION_RANGE_PX[0]
+            ..=qicut_project::QICUT_TEXT_LETTER_SPACING_ANIMATION_RANGE_PX[1])
+            .contains(&letter_spacing_px)
+    {
+        return Err(
+            "animated letter-spacing must resolve to a value from -256 to 256 px".to_owned(),
+        );
+    }
+    Ok(letter_spacing_px)
 }
 
 fn qicut_parse_page_signed_css_number(value: &str, property: &str) -> Result<f64, String> {
@@ -9441,6 +9518,7 @@ fn qicut_parse_css_keyframes(
                         | "visibility"
                         | "opacity"
                         | "border-radius"
+                        | "letter-spacing"
                         | "transform"
                 ) && !(allow_stroke_trim
                     && matches!(property.as_str(), "--fx-trim" | "stroke-dashoffset"))
@@ -10710,6 +10788,15 @@ fn qicut_parse_css_keyframe_values(
                 );
             }
         }
+    }
+    if let Some(value) = declaration("letter-spacing") {
+        values.push((
+            QiCutAnimatedProperty::TextLetterSpacingPx,
+            false,
+            QiCutValue::Text {
+                value: value.trim().to_owned(),
+            },
+        ));
     }
     if allow_background_color
         && keyframe_declarations
@@ -13202,6 +13289,16 @@ fn qicut_parse_css_visual_animation_from_declarations(
             );
             continue;
         }
+        if css_track.property == QiCutAnimatedProperty::TextLetterSpacingPx
+            && !context.allow_text_letter_spacing
+        {
+            qicut_css_animation_warning(
+                element,
+                diagnostics,
+                "letter-spacing keyframes require a non-wrapping native text layer",
+            );
+            continue;
+        }
         if css_track.property == QiCutAnimatedProperty::ShapeColor
             && !context.allow_background_color
         {
@@ -13365,7 +13462,11 @@ fn qicut_parse_css_visual_animation_from_declarations(
             );
             continue;
         }
-        let baseline = if is_clip_path_track {
+        let baseline = if css_track.property == QiCutAnimatedProperty::TextLetterSpacingPx {
+            QiCutValue::Scalar {
+                value: context.base_letter_spacing_px,
+            }
+        } else if is_clip_path_track {
             context
                 .clip_path_base_geometry
                 .and_then(|geometry| {
@@ -13447,6 +13548,35 @@ fn qicut_parse_css_visual_animation_from_declarations(
             baseline
         };
         let mut frames = css_track.frames.clone();
+        if css_track.property == QiCutAnimatedProperty::TextLetterSpacingPx {
+            let mut parse_error = None;
+            for frame in &mut frames {
+                let QiCutValue::Text { value } = &frame.value else {
+                    parse_error =
+                        Some("letter-spacing keyframes must use CSS length values".to_owned());
+                    break;
+                };
+                match qicut_parse_page_letter_spacing_value(
+                    value,
+                    context.text_font_size_px,
+                    context.base_letter_spacing_px,
+                ) {
+                    Ok(value) => frame.value = QiCutValue::Scalar { value },
+                    Err(message) => {
+                        parse_error = Some(message);
+                        break;
+                    }
+                }
+            }
+            if let Some(message) = parse_error {
+                qicut_css_animation_warning(
+                    element,
+                    diagnostics,
+                    &format!("animated letter spacing was not imported: {message}"),
+                );
+                continue;
+            }
+        }
         if css_track.source_is_stroke_dashoffset {
             let dash_length = stroke_dash_length.flatten().unwrap_or_default();
             let mut frames_valid = true;
@@ -15048,6 +15178,7 @@ fn qicut_css_visual_animation_baseline(
                 y: size.1,
             }
         }
+        QiCutAnimatedProperty::TextLetterSpacingPx => QiCutValue::Scalar { value: 0.0 },
         QiCutAnimatedProperty::MaskRotationDeg => QiCutValue::Scalar {
             value: visual.mask.unwrap_or_default().rotation_deg,
         },
@@ -17607,6 +17738,20 @@ async fn qicut_append_static_page_pseudo_layers(
                 background_layer_index: qicut_static_page_background_image_sources(&declarations)
                     .and_then(|sources| sources.first().map(|(index, _)| *index)),
                 background_geometry_only: false,
+                allow_text_letter_spacing: has_text
+                    && !white_space.wraps()
+                    && nodes[node_index].text_animation.is_none(),
+                text_font_size_px,
+                base_letter_spacing_px: qicut_resolve_page_letter_spacing(
+                    node_index,
+                    nodes,
+                    node_styles,
+                    &declarations,
+                    text_font_size_px,
+                )
+                .ok()
+                .flatten()
+                .unwrap_or(0.0),
             };
             let resolved_animation_declarations = qicut_page_resolve_animation_delay_inheritance(
                 Some(node_index),
@@ -17737,6 +17882,9 @@ async fn qicut_append_static_page_pseudo_layers(
                                 text_color_baseline: has_text.then_some(color.as_str()),
                                 background_layer_index: Some(image_index),
                                 background_geometry_only: true,
+                                allow_text_letter_spacing: false,
+                                text_font_size_px,
+                                base_letter_spacing_px: 0.0,
                             },
                             &mut layer_diagnostics,
                         )

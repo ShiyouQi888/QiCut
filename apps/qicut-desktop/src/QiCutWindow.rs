@@ -4098,6 +4098,15 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
     unsafe { SendMessageW(combo, CB_ADDSTRING, 0, audio_gain_label.as_ptr() as LPARAM) };
     let audio_pan_label = qicut_wide("Audio pan (L −1 / C 0 / R +1)");
     unsafe { SendMessageW(combo, CB_ADDSTRING, 0, audio_pan_label.as_ptr() as LPARAM) };
+    let text_letter_spacing_label = qicut_wide("Text letter spacing (px, −256 to 256)");
+    unsafe {
+        SendMessageW(
+            combo,
+            CB_ADDSTRING,
+            0,
+            text_letter_spacing_label.as_ptr() as LPARAM,
+        )
+    };
     unsafe { SendMessageW(combo, CB_SETCURSEL, 0, 0) };
 
     let easing_combo = unsafe {
@@ -6834,6 +6843,7 @@ unsafe fn qicut_selected_keyframe_property(hwnd: HWND) -> qicut_project::QiCutAn
         },
         109 => qicut_project::QiCutAnimatedProperty::AudioGain,
         110 => qicut_project::QiCutAnimatedProperty::AudioPan,
+        111 => qicut_project::QiCutAnimatedProperty::TextLetterSpacingPx,
         _ => qicut_project::QiCutAnimatedProperty::Position,
     }
 }
@@ -6853,6 +6863,7 @@ unsafe fn qicut_set_keyframe_property(hwnd: HWND, property: qicut_project::QiCut
         qicut_project::QiCutAnimatedProperty::Opacity => 7,
         qicut_project::QiCutAnimatedProperty::AudioGain => 109,
         qicut_project::QiCutAnimatedProperty::AudioPan => 110,
+        qicut_project::QiCutAnimatedProperty::TextLetterSpacingPx => 111,
         qicut_project::QiCutAnimatedProperty::FilterBrightness => 8,
         qicut_project::QiCutAnimatedProperty::FilterContrast => 9,
         qicut_project::QiCutAnimatedProperty::FilterSaturation => 10,

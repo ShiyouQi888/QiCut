@@ -148,8 +148,9 @@ pub use qicut_animation_presets::{
 #[path = "QiCutAnimationPropertyCatalog.rs"]
 mod qicut_animation_property_catalog;
 pub use qicut_animation_property_catalog::{
-    QiCutAnimatedPropertyDescriptor, QiCutAnimatedPropertyValueRule,
-    qicut_animated_property_catalog, qicut_animated_property_value_is_valid,
+    QICUT_TEXT_LETTER_SPACING_ANIMATION_RANGE_PX, QiCutAnimatedPropertyDescriptor,
+    QiCutAnimatedPropertyValueRule, qicut_animated_property_catalog,
+    qicut_animated_property_value_is_valid,
 };
 #[path = "QiCutClipMotionPresets.rs"]
 mod qicut_clip_motion_presets;
@@ -3492,6 +3493,8 @@ pub enum QiCutAnimatedProperty {
     BackgroundImageSize,
     TextGradientPosition,
     TextGradientSize,
+    /// Additional advance between adjacent glyphs in a non-wrapping composition text layer.
+    TextLetterSpacingPx,
     /// Color of one CSS text-gradient stop, addressed by its zero-based ordinal.
     TextGradientStopColorAt {
         index: u8,
@@ -5641,6 +5644,22 @@ impl QiCutProject {
                             "text_color_animation_on_non_text_layer",
                             &animation_path,
                             "The text color property can only be animated on a text layer.",
+                        );
+                    }
+                    if animation.property == QiCutAnimatedProperty::TextLetterSpacingPx
+                        && !matches!(
+                            &layer.content,
+                            QiCutLayerContent::Text {
+                                white_space,
+                                ..
+                            } if !white_space.wraps() && layer.text_animation.is_none()
+                        )
+                    {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "text_letter_spacing_animation_on_unsupported_layer",
+                            &animation_path,
+                            "Animated letter spacing requires a non-wrapping text layer without a split text animation.",
                         );
                     }
                     if animation.property == QiCutAnimatedProperty::ShapeColor

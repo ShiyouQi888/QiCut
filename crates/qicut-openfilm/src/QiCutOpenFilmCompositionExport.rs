@@ -184,15 +184,24 @@ fn qicut_openfilm_composition_layer_animations_are_supported(
             || match &layer.content {
                 QiCutLayerContent::Text {
                     text_gradient_fill: Some(_),
+                    white_space,
                     ..
-                } => matches!(
-                    track.property,
-                    QiCutAnimatedProperty::TextGradientPosition
-                        | QiCutAnimatedProperty::TextGradientSize
-                        | QiCutAnimatedProperty::TextGradientStopColorAt { .. }
-                ),
-                QiCutLayerContent::Text { .. } => {
+                } => {
+                    track.property == QiCutAnimatedProperty::TextGradientPosition
+                        || track.property == QiCutAnimatedProperty::TextGradientSize
+                        || matches!(
+                            track.property,
+                            QiCutAnimatedProperty::TextGradientStopColorAt { .. }
+                        )
+                        || (track.property == QiCutAnimatedProperty::TextLetterSpacingPx
+                            && !white_space.wraps()
+                            && layer.text_animation.is_none())
+                }
+                QiCutLayerContent::Text { white_space, .. } => {
                     track.property == QiCutAnimatedProperty::TextColor
+                        || (track.property == QiCutAnimatedProperty::TextLetterSpacingPx
+                            && !white_space.wraps()
+                            && layer.text_animation.is_none())
                 }
                 QiCutLayerContent::Shape { .. } => {
                     track.property == QiCutAnimatedProperty::ShapeColor

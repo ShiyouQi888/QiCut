@@ -304,3 +304,7 @@ Use qicut web search brave|keenable|tavily --project . --service-id SERVICE --qu
 ```
 
 默认使用本地 debug 可执行文件及 1440 × 900 窗口。可通过 Executable、Width、Height 和 SettleSeconds 参数调整。截图检查只拒绝空白图像，布局与功能是否正确仍需人工查看和交互验证。
+
+### Composition text letter-spacing animation
+
+Non-wrapping native composition text layers support editable `text_letter_spacing_px` animation from -256 to 256 px. The same scalar track is available in the desktop keyframe editor and through the MCP animation catalog and keyframe tools. OpenFilm `letter-spacing` keyframes in px and em import as editable tracks and export as CSS keyframes; wrapped text and split text animation are excluded.

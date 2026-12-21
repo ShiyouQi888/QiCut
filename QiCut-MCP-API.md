@@ -1822,3 +1822,7 @@ Set `measure_audio` (CLI `--measure-audio`) to include EBU R128 integrated loudn
 ## Clipped text gradient stop animation
 
 Composition text layers with one supported ackground-clip:text gradient expose 	ext_gradient_stop_color_at in the animation property catalog. Its index is the zero-based stop ordinal from 0 through 15 and its value is a CSS color. Linear and Bezier easing interpolate premultiplied sRGB channels and alpha; Hold preserves the preceding color. OpenFilm import and editable-page export support stop-color keyframes while gradient kind, geometry, stop count, and stop positions stay fixed. Static gradient geometry and color declarations use the same indexed native track in desktop editing, preview, render, and MCP keyframe tools.
+
+## Composition text letter-spacing animation
+
+`animation.property.catalog` exposes the composition-layer-only `text_letter_spacing_px` scalar in pixels, bounded to -256..256 for animated values. It animates additional advance between adjacent glyphs on non-wrapping text layers without a split text animation. OpenFilm CSS values in `px` and `em` resolve against the element font size; `normal` and `initial` resolve to zero, while `inherit` and `unset` use the computed static spacing. Native preview/render, desktop keyframe editing, MCP keyframe edits, and editable OpenFilm page export use the same track. Wrapped text and split text animations remain outside this property because animated spacing can change line breaks and per-glyph layout.

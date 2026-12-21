@@ -464,6 +464,7 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
                     | QiCutAnimatedProperty::BackgroundImageSize
                     | QiCutAnimatedProperty::TextGradientPosition
                     | QiCutAnimatedProperty::TextGradientSize
+                    | QiCutAnimatedProperty::TextLetterSpacingPx
                     | QiCutAnimatedProperty::TextColor
                     | QiCutAnimatedProperty::ShapeColor
                     | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
@@ -592,6 +593,7 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
             QiCutAnimatedProperty::BackgroundImageSize => "background_image_size".to_owned(),
             QiCutAnimatedProperty::TextGradientPosition => "text_gradient_position".to_owned(),
             QiCutAnimatedProperty::TextGradientSize => "text_gradient_size".to_owned(),
+            QiCutAnimatedProperty::TextLetterSpacingPx => "text_letter_spacing_px".to_owned(),
             QiCutAnimatedProperty::TextColor => "text_color".to_owned(),
             QiCutAnimatedProperty::ShapeColor => "shape_color".to_owned(),
             QiCutAnimatedProperty::BackgroundGradientStopColorAt { index } => {
@@ -1444,6 +1446,7 @@ fn qicut_openfilm_animation_property_name(property: QiCutAnimatedProperty) -> Op
         | QiCutAnimatedProperty::BackgroundImageSize
         | QiCutAnimatedProperty::TextGradientPosition
         | QiCutAnimatedProperty::TextGradientSize
+        | QiCutAnimatedProperty::TextLetterSpacingPx
         | QiCutAnimatedProperty::TextColor
         | QiCutAnimatedProperty::ShapeColor
         | QiCutAnimatedProperty::Text => return None,
@@ -1776,6 +1779,15 @@ fn qicut_openfilm_animation_declaration(
                 "background-size: {}% {}%;",
                 qicut_openfilm_animation_number(x),
                 qicut_openfilm_animation_number(y)
+            )
+        }
+        QiCutAnimatedProperty::TextLetterSpacingPx => {
+            let QiCutValue::Scalar { value } = value else {
+                return None;
+            };
+            format!(
+                "letter-spacing: {}px;",
+                qicut_openfilm_animation_number(*value)
             )
         }
         QiCutAnimatedProperty::TextColor => {

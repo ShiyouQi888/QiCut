@@ -8,6 +8,9 @@ use super::{
     qicut_css_color_rgba, qicut_custom_mask_css_is_valid, qicut_face_retouch_color_is_valid,
 };
 
+/// Maximum animated glyph advance used by native text layers and imported OpenFilm CSS.
+pub const QICUT_TEXT_LETTER_SPACING_ANIMATION_RANGE_PX: [f64; 2] = [-256.0, 256.0];
+
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum QiCutAnimatedPropertyValueRule {
@@ -644,6 +647,20 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
             r##"{"kind":"color","value":"#FFCC00"}"##,
             "Composition text layer. Accepts CSS named colors or #RGB, #RGBA, #RRGGBB, and #RRGGBBAA values.",
             "Linear and Bezier interpolate premultiplied sRGB channels and alpha; Hold keeps the prior color."
+        ),
+        descriptor!(
+            Property::TextLetterSpacingPx,
+            "text_letter_spacing_px",
+            QICUT_LAYER_TARGET_ONLY,
+            "scalar",
+            "pixels_between_glyphs",
+            Rule::Scalar {
+                minimum: Some(QICUT_TEXT_LETTER_SPACING_ANIMATION_RANGE_PX[0]),
+                maximum: Some(QICUT_TEXT_LETTER_SPACING_ANIMATION_RANGE_PX[1])
+            },
+            r#"{"kind":"scalar","value":2}"#,
+            "Non-wrapping composition text layer without a split text animation.",
+            "Linear and Bezier interpolate the per-glyph advance; Hold keeps the prior value."
         ),
         descriptor!(
             Property::ShapeColor,

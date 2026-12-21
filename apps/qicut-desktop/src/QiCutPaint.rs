@@ -10627,6 +10627,7 @@ fn qicut_timeline_keyframe_color(property: QiCutAnimatedProperty) -> COLORREF {
         | QiCutAnimatedProperty::StrokeTrimPercent
         | QiCutAnimatedProperty::TextGradientPosition
         | QiCutAnimatedProperty::TextGradientSize
+        | QiCutAnimatedProperty::TextLetterSpacingPx
         | QiCutAnimatedProperty::TextColor
         | QiCutAnimatedProperty::ShapeColor
         | QiCutAnimatedProperty::BackgroundGradientPosition
@@ -10669,6 +10670,7 @@ fn qicut_timeline_motion_property_label(property: QiCutAnimatedProperty) -> &'st
         QiCutAnimatedProperty::MaskSize => "Mask size",
         QiCutAnimatedProperty::TextGradientPosition => "Gradient position",
         QiCutAnimatedProperty::TextGradientSize => "Gradient size",
+        QiCutAnimatedProperty::TextLetterSpacingPx => "Letter spacing",
         QiCutAnimatedProperty::TextColor => "Text color",
         QiCutAnimatedProperty::ShapeColor => "Shape color",
         QiCutAnimatedProperty::BackgroundGradientPosition => "Background gradient position",

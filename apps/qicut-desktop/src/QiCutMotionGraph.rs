@@ -517,6 +517,10 @@ fn qicut_motion_graph_property_bounds(
         QiCutAnimatedProperty::MaskSize => Some((0.5, 1_000.0)),
         QiCutAnimatedProperty::TextGradientPosition => Some((-10_000.0, 10_000.0)),
         QiCutAnimatedProperty::TextGradientSize => Some((0.01, 10_000.0)),
+        QiCutAnimatedProperty::TextLetterSpacingPx => Some((
+            qicut_project::QICUT_TEXT_LETTER_SPACING_ANIMATION_RANGE_PX[0],
+            qicut_project::QICUT_TEXT_LETTER_SPACING_ANIMATION_RANGE_PX[1],
+        )),
         QiCutAnimatedProperty::TextColor
         | QiCutAnimatedProperty::ShapeColor
         | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
