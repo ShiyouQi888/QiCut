@@ -226,25 +226,6 @@ pub fn qicut_openfilm_export_asset_ids(
             qicut_openfilm_static_composition_asset_ids(project, &composition_id)
         {
             asset_ids.extend(layer_assets);
-            if let Some(composition) = project
-                .compositions
-                .iter()
-                .find(|composition| composition.id == composition_id)
-            {
-                asset_ids.extend(
-                    composition
-                        .layers
-                        .iter()
-                        .filter_map(|layer| {
-                            layer
-                                .visual
-                                .custom_mask_css
-                                .as_ref()
-                                .map(|mask| mask.image_asset_ids.iter().cloned())
-                        })
-                        .flatten(),
-                );
-            }
         }
     }
     Ok(asset_ids.into_iter().collect())

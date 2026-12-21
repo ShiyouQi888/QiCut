@@ -432,6 +432,7 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
     base_x_px: f64,
     base_y_px: f64,
     projection: QiCutTransformProjection,
+    asset_paths: &BTreeMap<String, String>,
 ) -> QiCutOpenFilmAnimationCss {
     if tracks.is_empty() {
         return QiCutOpenFilmAnimationCss::default();
@@ -467,6 +468,7 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
                     | QiCutAnimatedProperty::ShapeColor
                     | QiCutAnimatedProperty::BackgroundGradientStopColorAt { .. }
                     | QiCutAnimatedProperty::TextGradientStopColorAt { .. }
+                    | QiCutAnimatedProperty::CustomMaskCss
             )
         })
         .collect::<Vec<_>>();
@@ -614,6 +616,7 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
                 }
                 format!("text_gradient_stop_color_{}", index)
             }
+            QiCutAnimatedProperty::CustomMaskCss => "custom_mask".to_owned(),
             _ => unreachable!("CSS track property was validated above"),
         };
         let name = format!("qicut_layer_{layer_index:04}_{property_name}");
@@ -663,13 +666,18 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
         }
         let mut definition = format!("@keyframes {name} {{\n");
         for point in &points {
-            let Some(declaration) = qicut_openfilm_animation_declaration(
-                track.property,
-                &point.value,
-                base_x_px,
-                base_y_px,
-                projection,
-            ) else {
+            let declaration = if track.property == QiCutAnimatedProperty::CustomMaskCss {
+                qicut_openfilm_custom_mask_css_declaration_with_assets(&point.value, asset_paths)
+            } else {
+                qicut_openfilm_animation_declaration(
+                    track.property,
+                    &point.value,
+                    base_x_px,
+                    base_y_px,
+                    projection,
+                )
+            };
+            let Some(declaration) = declaration else {
                 return QiCutOpenFilmAnimationCss {
                     diagnostics: vec![format!(
                         "CSS layer {layer_index} {:?} keyframe value cannot be serialized as CSS.",

@@ -1,6 +1,6 @@
 //! Serialization of bounded static QiCut compositions to editable OpenFilm pages.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutComposition, QiCutEffect, QiCutFontStyle,
@@ -15,7 +15,10 @@ use super::qicut_openfilm_animation_export::{
     qicut_serialize_openfilm_css_property_animations_with_base,
     qicut_serialize_openfilm_svg_trim_animation,
 };
-use super::qicut_openfilm_export::{qicut_openfilm_append_custom_mask_css, qicut_openfilm_number};
+use super::qicut_openfilm_export::{
+    qicut_openfilm_append_custom_mask_css, qicut_openfilm_custom_mask_image_url,
+    qicut_openfilm_number,
+};
 use super::qicut_openfilm_svg::{
     qicut_openfilm_svg_page_geometry_supported, qicut_openfilm_svg_prepare_page_markup,
 };
@@ -107,6 +110,17 @@ fn qicut_openfilm_composition_layer_animations_are_supported(
     layer: &QiCutLayer,
     duration_us: u64,
 ) -> bool {
+    let has_custom_mask_animation = layer
+        .animations
+        .iter()
+        .any(|track| track.property == QiCutAnimatedProperty::CustomMaskCss);
+    if has_custom_mask_animation
+        && (layer.visual.mask.is_some()
+            || layer.visual.mask_fade.is_some()
+            || layer.visual.mask_stroke.is_some())
+    {
+        return false;
+    }
     if layer.visual.transform_3d.projection == QiCutTransformProjection::Orthographic {
         let has_rotation_x = layer.visual.transform_3d.rotate_x_deg.abs() > f64::EPSILON
             || layer
@@ -161,6 +175,7 @@ fn qicut_openfilm_composition_layer_animations_are_supported(
     let css_properties_supported = layer.animations.iter().all(|track| {
         qicut_openfilm_composition_transform_animation_is_supported(track.property)
             || qicut_openfilm_composition_filter_animation_is_supported(track.property)
+            || track.property == QiCutAnimatedProperty::CustomMaskCss
             || match &layer.content {
                 QiCutLayerContent::Text {
                     text_gradient_fill: Some(_),
@@ -211,6 +226,7 @@ fn qicut_openfilm_composition_layer_animations_are_supported(
             layer.visual.x_px,
             layer.visual.y_px,
             layer.visual.transform_3d.projection,
+            &qicut_openfilm_composition_animation_asset_paths(layer),
         );
         animation.shorthand.is_some() && animation.diagnostics.is_empty()
     } else if let QiCutLayerContent::Svg {
@@ -236,6 +252,42 @@ fn qicut_openfilm_composition_layer_animations_are_supported(
     } else {
         false
     }
+}
+
+fn qicut_openfilm_composition_animation_asset_paths(
+    layer: &QiCutLayer,
+) -> BTreeMap<String, String> {
+    layer
+        .animations
+        .iter()
+        .filter(|track| track.property == QiCutAnimatedProperty::CustomMaskCss)
+        .flat_map(|track| &track.keyframes)
+        .filter_map(|keyframe| match &keyframe.value {
+            qicut_project::QiCutValue::CustomMaskCss { value: Some(mask) } => Some(mask),
+            _ => None,
+        })
+        .flat_map(|mask| &mask.image_asset_ids)
+        .map(|asset_id| (asset_id.clone(), asset_id.clone()))
+        .collect()
+}
+
+fn qicut_openfilm_composition_mask_asset_ids(
+    project: &QiCutProject,
+    mask: &qicut_project::QiCutCustomMaskCss,
+) -> Option<Vec<String>> {
+    let asset_paths = mask
+        .image_asset_ids
+        .iter()
+        .map(|asset_id| (asset_id.clone(), asset_id.clone()))
+        .collect::<BTreeMap<_, _>>();
+    qicut_openfilm_custom_mask_image_url(mask, &asset_paths)?;
+    for asset_id in &mask.image_asset_ids {
+        let asset = project.assets.iter().find(|asset| asset.id == *asset_id)?;
+        if asset.kind != QiCutAssetKind::Image {
+            return None;
+        }
+    }
+    Some(mask.image_asset_ids.clone())
 }
 
 /// Return the media assets that a composition can keep editable in a static OpenFilm page.
@@ -310,6 +362,23 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
             || !qicut_openfilm_page_effects_supported(&visual.effects)
         {
             return None;
+        }
+
+        if let Some(mask) = visual.custom_mask_css.as_ref() {
+            asset_ids.extend(qicut_openfilm_composition_mask_asset_ids(project, mask)?);
+        }
+        for track in layer
+            .animations
+            .iter()
+            .filter(|track| track.property == QiCutAnimatedProperty::CustomMaskCss)
+        {
+            for keyframe in &track.keyframes {
+                if let qicut_project::QiCutValue::CustomMaskCss { value: Some(mask) } =
+                    &keyframe.value
+                {
+                    asset_ids.extend(qicut_openfilm_composition_mask_asset_ids(project, mask)?);
+                }
+            }
         }
 
         match &layer.content {
@@ -563,6 +632,7 @@ pub(super) fn qicut_openfilm_static_composition_page_estimated_bytes(
                 layer.visual.x_px,
                 layer.visual.y_px,
                 layer.visual.transform_3d.projection,
+                &qicut_openfilm_composition_animation_asset_paths(layer),
             );
             if !animation.diagnostics.is_empty() {
                 return None;
@@ -733,6 +803,7 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 x_px,
                 y_px,
                 visual.transform_3d.projection,
+                asset_paths,
             );
             if !animation.diagnostics.is_empty() {
                 return None;
