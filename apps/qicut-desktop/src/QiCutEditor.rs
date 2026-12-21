@@ -3014,10 +3014,16 @@ pub(super) fn qicut_publish_desktop_context() {
                                         QiCutClipSource::Composition { .. } => None,
                                     },
                                     "source": clip.source,
+                                    "enabled": clip.enabled,
                                     "start_us": clip.start_us,
                                     "end_us": clip.start_us.saturating_add(clip.timeline_duration_us().unwrap_or_default()),
                                     "source_in_us": clip.source_in_us,
                                     "source_out_us": clip.source_out_us,
+                                    "effect_count": clip.visual.effects.len(),
+                                    "animation_tracks": clip.animations.iter().map(|track| serde_json::json!({
+                                        "property": track.property,
+                                        "keyframe_count": track.keyframes.len(),
+                                    })).collect::<Vec<_>>(),
                                 }),
                             )
                         })
