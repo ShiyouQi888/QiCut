@@ -851,6 +851,7 @@ fn qicut_page_grid_explicit_track_count(
 fn qicut_page_grid_axis_line(
     value: &str,
     line_names: &[QiCutOpenFilmGridNamedLine],
+    explicit_track_count: usize,
 ) -> Option<QiCutOpenFilmGridAxisPlacement> {
     let value = value.trim();
     if value.eq_ignore_ascii_case("auto") {
@@ -872,27 +873,51 @@ fn qicut_page_grid_axis_line(
             .contains(&span)
             .then_some(QiCutOpenFilmGridAxisPlacement { start: None, span });
     }
-    if let Ok(line) = value.parse::<usize>() {
-        return (1..=12)
-            .contains(&line)
-            .then_some(QiCutOpenFilmGridAxisPlacement {
-                start: Some(line - 1),
-                span: 1,
-            });
+    if let Ok(line) = value.parse::<i32>() {
+        let line = if line > 0 {
+            let line = usize::try_from(line).ok()?;
+            if line > 13 {
+                return None;
+            }
+            line - 1
+        } else {
+            let distance = usize::try_from(line.unsigned_abs()).ok()?;
+            if explicit_track_count == 0 || distance > explicit_track_count + 1 {
+                return None;
+            }
+            explicit_track_count.checked_add(1)?.checked_sub(distance)?
+        };
+        return (line <= 12).then_some(QiCutOpenFilmGridAxisPlacement {
+            start: Some(line),
+            span: 1,
+        });
     }
     let (name, occurrence) = match tokens.as_slice() {
-        [name] => (*name, 1),
-        [name, occurrence] => (*name, occurrence.parse::<usize>().ok()?),
+        [name] => (*name, 1_i32),
+        [name, occurrence] => (*name, occurrence.parse::<i32>().ok()?),
         _ => return None,
     };
-    if !(1..=12).contains(&occurrence) || !qicut_page_grid_area_name_is_valid(name) {
+    let occurrence_count = usize::try_from(occurrence.unsigned_abs()).ok()?;
+    if occurrence == 0
+        || !(1..=13).contains(&occurrence_count)
+        || !qicut_page_grid_area_name_is_valid(name)
+    {
         return None;
     }
-    let line = line_names
+    let matching_lines = line_names
         .iter()
         .filter(|candidate| candidate.name == name)
-        .nth(occurrence - 1)?
-        .line;
+        .map(|candidate| candidate.line)
+        .collect::<Vec<_>>();
+    let line = if occurrence > 0 {
+        matching_lines.get(occurrence_count - 1).copied()?
+    } else {
+        matching_lines
+            .iter()
+            .rev()
+            .nth(occurrence_count - 1)
+            .copied()?
+    };
     Some(QiCutOpenFilmGridAxisPlacement {
         start: Some(line),
         span: 1,
@@ -902,14 +927,19 @@ fn qicut_page_grid_axis_line(
 fn qicut_page_grid_axis_pair(
     value: &str,
     line_names: &[QiCutOpenFilmGridNamedLine],
+    explicit_track_count: usize,
 ) -> Option<QiCutOpenFilmGridAxisPlacement> {
     let parts = qicut_page_grid_split_top_level(value, '/');
     if !(1..=2).contains(&parts.len()) {
         return None;
     }
-    let start = qicut_page_grid_axis_line(parts[0], line_names)?;
+    let start = qicut_page_grid_axis_line(parts[0], line_names, explicit_track_count)?;
     let end = if let Some(value) = parts.get(1) {
-        Some(qicut_page_grid_axis_line(value, line_names)?)
+        Some(qicut_page_grid_axis_line(
+            value,
+            line_names,
+            explicit_track_count,
+        )?)
     } else {
         None
     };
@@ -958,16 +988,21 @@ fn qicut_page_grid_axis_placement(
     start_property: &str,
     end_property: &str,
     line_names: &[QiCutOpenFilmGridNamedLine],
+    explicit_track_count: usize,
 ) -> Option<QiCutOpenFilmGridAxisPlacement> {
     if let Some(value) = qicut_page_css_value(style, shorthand_property) {
-        return qicut_page_grid_axis_pair(value, line_names);
+        return qicut_page_grid_axis_pair(value, line_names, explicit_track_count);
     }
     let start = qicut_page_css_value(style, start_property).unwrap_or("auto");
     let end = qicut_page_css_value(style, end_property);
     if let Some(end) = end {
-        return qicut_page_grid_axis_pair(&format!("{start} / {end}"), line_names);
+        return qicut_page_grid_axis_pair(
+            &format!("{start} / {end}"),
+            line_names,
+            explicit_track_count,
+        );
     }
-    qicut_page_grid_axis_line(start, line_names)
+    qicut_page_grid_axis_line(start, line_names, explicit_track_count)
 }
 
 fn qicut_page_grid_placement(
@@ -975,6 +1010,8 @@ fn qicut_page_grid_placement(
     template_areas: Option<&QiCutOpenFilmGridTemplateAreas>,
     row_line_names: &[QiCutOpenFilmGridNamedLine],
     column_line_names: &[QiCutOpenFilmGridNamedLine],
+    explicit_row_count: usize,
+    explicit_column_count: usize,
 ) -> Option<(
     QiCutOpenFilmGridAxisPlacement,
     QiCutOpenFilmGridAxisPlacement,
@@ -1028,26 +1065,32 @@ fn qicut_page_grid_placement(
             let row = qicut_page_grid_axis_pair(
                 &format!("{}-start / {}-end", parts[0], parts[0]),
                 row_line_names,
+                explicit_row_count,
             )?;
             let column = qicut_page_grid_axis_pair(
                 &format!("{}-start / {}-end", parts[0], parts[0]),
                 column_line_names,
+                explicit_column_count,
             )?;
             return Some((row, column));
         }
         if parts.len() == 4 {
-            let row =
-                qicut_page_grid_axis_pair(&format!("{} / {}", parts[0], parts[2]), row_line_names)?;
+            let row = qicut_page_grid_axis_pair(
+                &format!("{} / {}", parts[0], parts[2]),
+                row_line_names,
+                explicit_row_count,
+            )?;
             let column = qicut_page_grid_axis_pair(
                 &format!("{} / {}", parts[1], parts[3]),
                 column_line_names,
+                explicit_column_count,
             )?;
             return Some((row, column));
         }
         if parts.len() == 2 {
             return Some((
-                qicut_page_grid_axis_line(parts[0], row_line_names)?,
-                qicut_page_grid_axis_line(parts[1], column_line_names)?,
+                qicut_page_grid_axis_line(parts[0], row_line_names, explicit_row_count)?,
+                qicut_page_grid_axis_line(parts[1], column_line_names, explicit_column_count)?,
             ));
         }
         return None;
@@ -1059,6 +1102,7 @@ fn qicut_page_grid_placement(
             "grid-row-start",
             "grid-row-end",
             row_line_names,
+            explicit_row_count,
         )?,
         qicut_page_grid_axis_placement(
             style,
@@ -1066,6 +1110,7 @@ fn qicut_page_grid_placement(
             "grid-column-start",
             "grid-column-end",
             column_line_names,
+            explicit_column_count,
         )?,
     ))
 }
@@ -1087,23 +1132,24 @@ fn qicut_page_grid_axis_line_is_supported(value: &str) -> bool {
             .parse::<usize>()
             .is_ok_and(|span| (1..=12).contains(&span));
     }
-    if value
-        .parse::<usize>()
-        .is_ok_and(|line| (1..=12).contains(&line))
+    if let Ok(line) = value.parse::<i32>()
+        && ((1..=13).contains(&line) || (-13..=-1).contains(&line))
     {
         return true;
     }
     let (name, occurrence) = match tokens.as_slice() {
         [name] => (*name, 1),
         [name, occurrence] => {
-            let Ok(occurrence) = occurrence.parse::<usize>() else {
+            let Ok(occurrence) = occurrence.parse::<i32>() else {
                 return false;
             };
             (*name, occurrence)
         }
         _ => return false,
     };
-    qicut_page_grid_area_name_is_valid(name) && (1..=12).contains(&occurrence)
+    qicut_page_grid_area_name_is_valid(name)
+        && occurrence != 0
+        && (1..=13).contains(&occurrence.unsigned_abs())
 }
 
 fn qicut_page_grid_axis_pair_is_supported(value: &str) -> bool {
@@ -1180,6 +1226,8 @@ fn qicut_page_grid_assign_placements(
                 options.template_areas,
                 options.row_line_names,
                 options.column_line_names,
+                options.explicit_row_count,
+                options.explicit_column_count,
             )
         })
         .collect::<Option<Vec<_>>>()?;
