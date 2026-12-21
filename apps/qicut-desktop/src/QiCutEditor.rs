@@ -13832,6 +13832,90 @@ pub(super) fn qicut_create_caption_at_playhead() -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn qicut_create_caption_at_track_time(
+    manifest_path: &Path,
+    sequence_id: &str,
+    track_id: &str,
+    start_us: u64,
+    expected_revision: u64,
+) -> Result<(), String> {
+    let (active_manifest_path, project, active_sequence_id, busy) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let project = state
+            .project
+            .clone()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        (
+            state.manifest_path.clone(),
+            project,
+            state.selected_sequence_id.clone(),
+            state.busy,
+        )
+    };
+    if active_manifest_path.as_deref() != Some(manifest_path) {
+        return Err("The active project changed while Caption Browser was open".to_owned());
+    }
+    if busy {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    if active_sequence_id.as_deref() != Some(sequence_id) {
+        return Err("The active sequence changed while Caption Browser was open".to_owned());
+    }
+    if project.revision != expected_revision {
+        return Err(
+            "The project changed while Caption Browser was open; close and reopen it".to_owned(),
+        );
+    }
+    let track = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .and_then(|sequence| sequence.tracks.iter().find(|track| track.id == track_id))
+        .ok_or_else(|| "The selected captions track no longer exists".to_owned())?;
+    if track.kind != QiCutTrackKind::Captions {
+        return Err("The selected track is not a captions track".to_owned());
+    }
+    if track.locked {
+        return Err(format!("Captions track is locked: {track_id}"));
+    }
+    let end_us = start_us
+        .checked_add(3_000_000)
+        .ok_or_else(|| "Caption end time overflows the project time range".to_owned())?;
+    let cue = QiCutCaptionCue {
+        id: format!("caption_{:x}", qicut_timestamp()),
+        webvtt_id: None,
+        start_us,
+        end_us,
+        text: "New caption".to_owned(),
+        settings: String::new(),
+    };
+    let caption_id = cue.id.clone();
+    qicut_apply_command_for_project_at_revision(
+        manifest_path,
+        QiCutEditCommand::SetCaptionCue {
+            sequence_id: sequence_id.to_owned(),
+            track_id: track_id.to_owned(),
+            cue,
+        },
+        "Added caption cue after the selected cue".to_owned(),
+        expected_revision,
+        "desktop_caption_add_after",
+    )?;
+    if let Some(mut state) = qicut_lock_state()
+        && state.manifest_path.as_deref() == Some(manifest_path)
+    {
+        state.selected_sequence_id = Some(sequence_id.to_owned());
+        state.selected_track_id = Some(track_id.to_owned());
+        state.selected_clip_id = None;
+        state.selected_clip_ids.clear();
+        state.selected_caption_batch = None;
+        state.selected_caption_id = Some(caption_id);
+        state.playhead_us = start_us;
+    }
+    Ok(())
+}
+
 pub(super) fn qicut_save_selected_caption(
     text: String,
     settings: String,

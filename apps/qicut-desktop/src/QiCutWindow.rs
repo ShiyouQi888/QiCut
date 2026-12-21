@@ -201,6 +201,7 @@ static QICUT_STATIC_BACKGROUND_BRUSH: OnceLock<isize> = OnceLock::new();
 static QICUT_PREVIEW_FULLSCREEN_RESTORE_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 pub(super) const QICUT_WM_REFRESH: u32 = 0x8000 + 41;
 pub(super) const QICUT_WM_CAPTION_BATCH_SELECTION: u32 = 0x8000 + 48;
+pub(super) const QICUT_WM_CAPTION_EDIT_SELECTION: u32 = 0x8000 + 50;
 const QICUT_WM_CANVAS_GENERATION_FINISHED: u32 = 0x8000 + 42;
 pub(super) const QICUT_WM_OPENFILM_IMPORT_FINISHED: u32 = 0x8000 + 49;
 const QICUT_BUTTON_NEW: u16 = 4101;
@@ -3156,6 +3157,15 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_layout_caption_controls(hwnd);
                 qicut_sync_caption_controls(hwnd);
                 qicut_sync_caption_style_controls(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+                0
+            }
+            QICUT_WM_CAPTION_EDIT_SELECTION => {
+                QICUT_CAPTION_STYLE_EDITOR_OPEN.store(false, Ordering::Relaxed);
+                QICUT_CAPTION_VISUAL_EDITOR_OPEN.store(false, Ordering::Relaxed);
+                qicut_layout_caption_controls(hwnd);
+                qicut_sync_caption_controls(hwnd);
+                qicut_apply_preview_fullscreen_child_visibility(hwnd);
                 InvalidateRect(hwnd, null(), 0);
                 0
             }

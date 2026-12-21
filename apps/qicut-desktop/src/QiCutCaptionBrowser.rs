@@ -9,7 +9,7 @@ use std::{
 };
 
 use qicut_core::QiCutEditCommand;
-use qicut_project::QiCutTrack;
+use qicut_project::{QiCutCaptionCue, QiCutTrack};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::COLOR_BTNFACE,
@@ -30,7 +30,10 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{QICUT_WM_CAPTION_BATCH_SELECTION, QICUT_WM_REFRESH, qicut_editor};
+use super::{
+    QICUT_WM_CAPTION_BATCH_SELECTION, QICUT_WM_CAPTION_EDIT_SELECTION, QICUT_WM_REFRESH,
+    qicut_editor,
+};
 
 const QICUT_CAPTION_BROWSER_CLASS_NAME: &[u16] = &[
     81, 105, 67, 117, 116, 67, 97, 112, 116, 105, 111, 110, 66, 114, 111, 119, 115, 101, 114, 87,
@@ -45,6 +48,8 @@ const QICUT_CAPTION_BROWSER_SEEK: u16 = 4454;
 const QICUT_CAPTION_BROWSER_DELETE: u16 = 4455;
 const QICUT_CAPTION_BROWSER_CLOSE: u16 = 4456;
 const QICUT_CAPTION_BROWSER_STYLE: u16 = 4457;
+const QICUT_CAPTION_BROWSER_EDIT: u16 = 4458;
+const QICUT_CAPTION_BROWSER_ADD_AFTER: u16 = 4459;
 const QICUT_CAPTION_BROWSER_DELETE_LIMIT: usize = 4096;
 const QICUT_CAPTION_BROWSER_STYLE_LIMIT: usize = 256;
 const QICUT_CAPTION_BROWSER_EN_CHANGE: u16 = EN_CHANGE as u16;
@@ -74,6 +79,16 @@ struct QiCutCaptionBrowserState {
 struct QiCutCaptionBrowserDeleteFinished {
     result: Result<(), String>,
     caption_ids: Vec<String>,
+}
+
+struct QiCutCaptionBrowserSelectedCue {
+    cue: QiCutCaptionCue,
+    manifest_path: PathBuf,
+    project_id: String,
+    revision: u64,
+    sequence_id: String,
+    track_id: String,
+    parent: HWND,
 }
 
 pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
@@ -218,6 +233,14 @@ unsafe extern "system" fn qicut_caption_browser_window_proc(
                         qicut_start_visual_style_selection(window);
                         0
                     }
+                    (QICUT_CAPTION_BROWSER_EDIT, 0) => {
+                        qicut_edit_selected(window);
+                        0
+                    }
+                    (QICUT_CAPTION_BROWSER_ADD_AFTER, 0) => {
+                        qicut_add_after_selected(window);
+                        0
+                    }
                     (QICUT_CAPTION_BROWSER_CLOSE, 0) => {
                         if !qicut_is_busy() {
                             qicut_close(window);
@@ -323,6 +346,8 @@ unsafe fn qicut_create_controls(window: HWND) {
         qicut_set_status("Windows could not create the caption cue list".to_owned());
     }
     for (id, label) in [
+        (QICUT_CAPTION_BROWSER_EDIT, "Edit Cue"),
+        (QICUT_CAPTION_BROWSER_ADD_AFTER, "Add After"),
         (QICUT_CAPTION_BROWSER_SEEK, "Seek to Cue"),
         (QICUT_CAPTION_BROWSER_DELETE, "Delete Selected"),
         (QICUT_CAPTION_BROWSER_STYLE, "Style Selected"),
@@ -361,13 +386,17 @@ unsafe fn qicut_layout_controls(window: HWND) {
     let seek = unsafe { GetDlgItem(window, i32::from(QICUT_CAPTION_BROWSER_SEEK)) };
     let delete = unsafe { GetDlgItem(window, i32::from(QICUT_CAPTION_BROWSER_DELETE)) };
     let style = unsafe { GetDlgItem(window, i32::from(QICUT_CAPTION_BROWSER_STYLE)) };
+    let edit = unsafe { GetDlgItem(window, i32::from(QICUT_CAPTION_BROWSER_EDIT)) };
+    let add_after = unsafe { GetDlgItem(window, i32::from(QICUT_CAPTION_BROWSER_ADD_AFTER)) };
     let close = unsafe { GetDlgItem(window, i32::from(QICUT_CAPTION_BROWSER_CLOSE)) };
     let footer_top = (height - 72).max(118);
     unsafe {
         MoveWindow(search_label, 16, 14, 84, 24, 1);
         MoveWindow(search, 100, 10, (width - 116).max(1), 28, 1);
         MoveWindow(list, 16, 48, width - 32, footer_top - 58, 1);
-        MoveWindow(status, 16, footer_top, (width - 478).max(1), 28, 1);
+        MoveWindow(status, 16, footer_top, (width - 680).max(1), 28, 1);
+        MoveWindow(edit, width - 664, footer_top - 2, 90, 30, 1);
+        MoveWindow(add_after, width - 564, footer_top - 2, 92, 30, 1);
         MoveWindow(style, width - 462, footer_top - 2, 110, 30, 1);
         MoveWindow(seek, width - 340, footer_top - 2, 104, 30, 1);
         MoveWindow(delete, width - 228, footer_top - 2, 126, 30, 1);
@@ -435,12 +464,9 @@ fn qicut_render_page(window: HWND) {
     } else if busy {
         prior_status
     } else if locked {
-        format!("{} of {total} cue(s) · Track is locked", visible.len())
+        format!("{} cue(s) · Track locked", visible.len())
     } else {
-        format!(
-            "{} of {total} cue(s) · Select up to {QICUT_CAPTION_BROWSER_DELETE_LIMIT} cues to delete",
-            visible.len()
-        )
+        format!("{} of {total} cue(s)", visible.len())
     };
     if let Ok(mut state) = qicut_caption_browser_context().lock()
         && let Some(context) = state.as_mut()
@@ -484,7 +510,14 @@ fn qicut_update_button_state(window: HWND, selection_count: usize) {
         .unwrap_or((true, true));
     let delete = unsafe { GetDlgItem(window, i32::from(QICUT_CAPTION_BROWSER_DELETE)) };
     let style = unsafe { GetDlgItem(window, i32::from(QICUT_CAPTION_BROWSER_STYLE)) };
+    let edit = unsafe { GetDlgItem(window, i32::from(QICUT_CAPTION_BROWSER_EDIT)) };
+    let add_after = unsafe { GetDlgItem(window, i32::from(QICUT_CAPTION_BROWSER_ADD_AFTER)) };
     unsafe {
+        EnableWindow(edit, i32::from(!busy && selection_count == 1));
+        EnableWindow(
+            add_after,
+            i32::from(!locked && !busy && selection_count == 1),
+        );
         EnableWindow(
             delete,
             i32::from(
@@ -503,6 +536,120 @@ fn qicut_update_button_state(window: HWND, selection_count: usize) {
                     && selection_count <= QICUT_CAPTION_BROWSER_STYLE_LIMIT,
             ),
         );
+    }
+}
+
+fn qicut_selected_caption_target(window: HWND) -> Result<QiCutCaptionBrowserSelectedCue, String> {
+    let caption_ids = qicut_selected_caption_ids(window)?;
+    if caption_ids.len() != 1 {
+        return Err("Select exactly one caption cue".to_owned());
+    }
+    let caption_id = &caption_ids[0];
+    let state = qicut_caption_browser_context()
+        .lock()
+        .map_err(|_| "QiCut caption browser state is unavailable".to_owned())?;
+    let context = state
+        .as_ref()
+        .ok_or_else(|| "QiCut caption browser is closed".to_owned())?;
+    if context.busy {
+        return Err("Wait for the current caption edit to finish".to_owned());
+    }
+    let cue = context
+        .track
+        .captions
+        .iter()
+        .find(|cue| cue.id == *caption_id)
+        .cloned()
+        .ok_or_else(|| "The selected caption cue is no longer available".to_owned())?;
+    Ok(QiCutCaptionBrowserSelectedCue {
+        cue,
+        manifest_path: context.manifest_path.clone(),
+        project_id: context.project_id.clone(),
+        revision: context.revision,
+        sequence_id: context.sequence_id.clone(),
+        track_id: context.track_id.clone(),
+        parent: context.parent as HWND,
+    })
+}
+
+fn qicut_current_selected_caption(
+    window: HWND,
+) -> Result<
+    (
+        QiCutCaptionBrowserSelectedCue,
+        qicut_editor::QiCutCaptionTranscriptSnapshot,
+    ),
+    String,
+> {
+    let target = qicut_selected_caption_target(window)?;
+    qicut_editor::qicut_sync_external_project();
+    let snapshot = qicut_editor::qicut_caption_transcript_snapshot_for_identity(
+        &target.manifest_path,
+        &target.project_id,
+        &target.sequence_id,
+        &target.track_id,
+    )?;
+    if snapshot.revision != target.revision {
+        return Err(
+            "The project changed while Caption Browser was open; close and reopen it".to_owned(),
+        );
+    }
+    let cue = snapshot
+        .track
+        .captions
+        .iter()
+        .find(|cue| cue.id == target.cue.id)
+        .ok_or_else(|| "The selected caption cue was removed from the project".to_owned())?;
+    if cue != &target.cue {
+        return Err(
+            "The selected caption cue changed; close and reopen Caption Browser".to_owned(),
+        );
+    }
+    Ok((target, snapshot))
+}
+
+fn qicut_edit_selected(window: HWND) {
+    let (target, _) = match qicut_current_selected_caption(window) {
+        Ok(target) => target,
+        Err(error) => {
+            qicut_write_status(window, error);
+            return;
+        }
+    };
+    qicut_editor::qicut_select_caption(target.cue.id, target.cue.start_us);
+    unsafe {
+        qicut_close(window);
+        SetForegroundWindow(target.parent);
+        PostMessageW(target.parent, QICUT_WM_CAPTION_EDIT_SELECTION, 0, 0);
+    }
+}
+
+fn qicut_add_after_selected(window: HWND) {
+    let (target, snapshot) = match qicut_current_selected_caption(window) {
+        Ok(target) => target,
+        Err(error) => {
+            qicut_write_status(window, error);
+            return;
+        }
+    };
+    if snapshot.track.locked {
+        qicut_write_status(window, "Unlock the captions track before adding a cue");
+        return;
+    }
+    if let Err(error) = qicut_editor::qicut_create_caption_at_track_time(
+        &target.manifest_path,
+        &target.sequence_id,
+        &target.track_id,
+        target.cue.end_us,
+        target.revision,
+    ) {
+        qicut_write_status(window, error);
+        return;
+    }
+    unsafe {
+        qicut_close(window);
+        SetForegroundWindow(target.parent);
+        PostMessageW(target.parent, QICUT_WM_CAPTION_EDIT_SELECTION, 0, 0);
     }
 }
 
