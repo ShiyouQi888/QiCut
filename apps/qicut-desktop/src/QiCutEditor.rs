@@ -194,6 +194,7 @@ const QICUT_LOCAL_MEDIA_THUMBNAIL_WIDTH: u32 = 256;
 const QICUT_LOCAL_MEDIA_THUMBNAIL_HEIGHT: u32 = 144;
 const QICUT_LOCAL_MEDIA_THUMBNAIL_CACHE_LIMIT: usize = 48;
 const QICUT_DESKTOP_ASSET_SELECTION_LIMIT: usize = 32;
+const QICUT_DESKTOP_TIMELINE_CLIP_SELECTION_LIMIT: usize = 32;
 
 pub(super) const QICUT_INSPECTOR_EFFECTS_TOP: i32 = 444;
 pub(super) const QICUT_INSPECTOR_MODE_TOP: i32 = 414;
@@ -2981,29 +2982,61 @@ pub(super) fn qicut_publish_desktop_context() {
         .sequences
         .iter()
         .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref());
-    let clip_context = sequence.and_then(|sequence| {
-        sequence.tracks.iter().find_map(|track| {
-            track
-                .clips
-                .iter()
-                .find(|clip| Some(&clip.id) == state.selected_clip_id.as_ref())
-                .map(|clip| {
-                    serde_json::json!({
-                        "id": clip.id,
-                        "track_id": track.id,
-                        "asset_id": match &clip.source {
-                            QiCutClipSource::Asset { asset_id } => Some(asset_id),
-                            QiCutClipSource::Composition { .. } => None,
-                        },
-                        "source": clip.source,
-                        "start_us": clip.start_us,
-                        "end_us": clip.start_us.saturating_add(clip.timeline_duration_us().unwrap_or_default()),
-                        "source_in_us": clip.source_in_us,
-                        "source_out_us": clip.source_out_us,
-                    })
+    let mut selection_clip_ids = Vec::with_capacity(QICUT_DESKTOP_TIMELINE_CLIP_SELECTION_LIMIT);
+    if let Some(clip_id) = state.selected_clip_id.as_ref() {
+        selection_clip_ids.push(clip_id.clone());
+    }
+    for clip_id in &state.selected_clip_ids {
+        if selection_clip_ids.len() >= QICUT_DESKTOP_TIMELINE_CLIP_SELECTION_LIMIT {
+            break;
+        }
+        if !selection_clip_ids.contains(clip_id) {
+            selection_clip_ids.push(clip_id.clone());
+        }
+    }
+    let selected_clip_context_entries = sequence.map_or_else(Vec::new, |sequence| {
+        selection_clip_ids
+            .iter()
+            .filter_map(|clip_id| {
+                sequence.tracks.iter().find_map(|track| {
+                    track
+                        .clips
+                        .iter()
+                        .find(|clip| &clip.id == clip_id)
+                        .map(|clip| {
+                            (
+                                clip.id.clone(),
+                                serde_json::json!({
+                                    "id": clip.id,
+                                    "track_id": track.id,
+                                    "asset_id": match &clip.source {
+                                        QiCutClipSource::Asset { asset_id } => Some(asset_id),
+                                        QiCutClipSource::Composition { .. } => None,
+                                    },
+                                    "source": clip.source,
+                                    "start_us": clip.start_us,
+                                    "end_us": clip.start_us.saturating_add(clip.timeline_duration_us().unwrap_or_default()),
+                                    "source_in_us": clip.source_in_us,
+                                    "source_out_us": clip.source_out_us,
+                                }),
+                            )
+                        })
                 })
-        })
+            })
+            .collect::<Vec<_>>()
     });
+    let clip_context = selected_clip_context_entries
+        .iter()
+        .find(|(clip_id, _)| Some(clip_id) == state.selected_clip_id.as_ref())
+        .map(|(_, context)| context.clone());
+    let selected_clip_ids = selected_clip_context_entries
+        .iter()
+        .map(|(clip_id, _)| clip_id.clone())
+        .collect::<Vec<_>>();
+    let selected_clip_contexts = selected_clip_context_entries
+        .into_iter()
+        .map(|(_, context)| context)
+        .collect::<Vec<_>>();
     let caption_context = sequence.and_then(|sequence| {
         sequence.tracks.iter().find_map(|track| {
             track
@@ -3089,6 +3122,8 @@ pub(super) fn qicut_publish_desktop_context() {
         "selection": {
             "track_id": state.selected_track_id,
             "clip": clip_context,
+            "clip_ids": selected_clip_ids,
+            "clips": selected_clip_contexts,
             "caption": caption_context,
             "review_annotation": annotation_context,
             "asset": asset_context,
@@ -22927,11 +22962,11 @@ pub(super) fn qicut_select_color_shot(clip_id: String, additive: bool) -> Result
     .min(maximum_strip_start);
     if additive
         && !state.selected_clip_ids.iter().any(|id| id == &clip_id)
-        && state.selected_clip_ids.len() >= QICUT_DESKTOP_ASSET_SELECTION_LIMIT
+        && state.selected_clip_ids.len() >= QICUT_DESKTOP_TIMELINE_CLIP_SELECTION_LIMIT
     {
         return Err(format!(
             "Select at most {} shots for one color operation",
-            QICUT_DESKTOP_ASSET_SELECTION_LIMIT
+            QICUT_DESKTOP_TIMELINE_CLIP_SELECTION_LIMIT
         ));
     }
     qicut_stop_playback_locked(&mut state);
