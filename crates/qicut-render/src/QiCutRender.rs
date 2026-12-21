@@ -10974,10 +10974,30 @@ fn qicut_waveform_points_from_pcm(
     let samples_per_bin = (sample_rate_hz / bins_per_second) as usize;
     let requested_duration_us = end_us - start_us;
     let expected_points = qicut_waveform_point_count(requested_duration_us, bins_per_second);
-    let available_points = sample_count.div_ceil(samples_per_bin);
-    if available_points < expected_points {
+    let expected_samples = (u128::from(requested_duration_us) * u128::from(sample_rate_hz))
+        .div_ceil(1_000_000) as usize;
+    let missing_samples = expected_samples.saturating_sub(sample_count);
+    let max_trailing_silence_samples = (sample_rate_hz as usize).saturating_mul(2);
+    if missing_samples > max_trailing_silence_samples {
         return Err(QiCutRenderError::WaveformPcmInvalid);
     }
+    // Some containers advertise a slightly longer audio duration than FFmpeg can decode.
+    // Treat a bounded final gap as silence while keeping larger truncations as decode errors.
+    let bin_aligned_sample_count = expected_points
+        .checked_mul(samples_per_bin)
+        .ok_or(QiCutRenderError::WaveformPcmInvalid)?;
+    let mut padded_pcm = Vec::new();
+    let pcm = if sample_count < bin_aligned_sample_count {
+        let byte_count = bin_aligned_sample_count
+            .checked_mul(2)
+            .ok_or(QiCutRenderError::WaveformPcmInvalid)?;
+        padded_pcm.extend_from_slice(pcm);
+        padded_pcm.resize(byte_count, 0);
+        padded_pcm.as_slice()
+    } else {
+        pcm
+    };
+    let sample_count = pcm.len() / 2;
 
     let mut points = Vec::with_capacity(expected_points);
     for index in 0..expected_points {
