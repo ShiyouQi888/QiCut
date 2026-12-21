@@ -5857,112 +5857,18 @@ impl QiCutRenderEngine {
                         width,
                         height,
                     );
-                    let size_animation = layer.animations.iter().find(|track| {
-                        track.property == QiCutAnimatedProperty::BackgroundImageSize
-                            && !track.keyframes.is_empty()
-                    });
-                    if let Some(track) = size_animation {
-                        let size_x =
-                            qicut_animation_expression(track, "t", QiCutAnimationComponent::X);
-                        let size_y =
-                            qicut_animation_expression(track, "t", QiCutAnimationComponent::Y);
-                        let position_track = layer.animations.iter().find(|track| {
-                            track.property == QiCutAnimatedProperty::BackgroundImagePosition
-                                && !track.keyframes.is_empty()
+                    let source_filter =
+                        qicut_image_layer_source_filter_graph(QiCutImageSourceFilterContext {
+                            layer,
+                            input_index,
+                            stream_index: video.index,
+                            duration: &duration,
+                            rate: &rate,
+                            width: width_px,
+                            height: height_px,
+                            layer_index: index,
                         });
-                        let position_x = position_track
-                            .and_then(|track| {
-                                qicut_animation_expression(track, "t", QiCutAnimationComponent::X)
-                            })
-                            .unwrap_or_else(|| {
-                                qicut_decimal(layer.visual.object_position.x_percent)
-                            });
-                        let position_y = position_track
-                            .and_then(|track| {
-                                qicut_animation_expression(track, "t", QiCutAnimationComponent::Y)
-                            })
-                            .unwrap_or_else(|| {
-                                qicut_decimal(layer.visual.object_position.y_percent)
-                            });
-                        if let (Some(size_x), Some(size_y)) = (size_x, size_y) {
-                            (
-                                width_px,
-                                height_px,
-                                qicut_background_image_size_filter_graph(
-                                    QiCutBackgroundImageSizeFilter {
-                                        input_index,
-                                        stream_index: video.index,
-                                        duration: &duration,
-                                        rate: &rate,
-                                        width: width_px,
-                                        height: height_px,
-                                        size_width_percent: &size_x,
-                                        size_height_percent: &size_y,
-                                        position_x_percent: &position_x,
-                                        position_y_percent: &position_y,
-                                        layer_index: index,
-                                    },
-                                ),
-                            )
-                        } else {
-                            let fit = qicut_object_fit_filter(
-                                layer.visual.fit,
-                                layer.visual.object_position,
-                                width_px,
-                                height_px,
-                            );
-                            (
-                                width_px,
-                                height_px,
-                                format!(
-                                    "[{input_index}:{}]trim=duration={duration},setpts=PTS-STARTPTS,fps={rate},{fit},setsar=1,format=rgba[qicut_layer_source_{index}]",
-                                    video.index
-                                ),
-                            )
-                        }
-                    } else {
-                        let fit = layer
-                            .animations
-                            .iter()
-                            .find(|track| {
-                                track.property == QiCutAnimatedProperty::BackgroundImagePosition
-                            })
-                            .and_then(|track| {
-                                let x = qicut_animation_expression(
-                                    track,
-                                    "t",
-                                    QiCutAnimationComponent::X,
-                                )?;
-                                let y = qicut_animation_expression(
-                                    track,
-                                    "t",
-                                    QiCutAnimationComponent::Y,
-                                )?;
-                                Some(qicut_object_fit_filter_animated_position(
-                                    layer.visual.fit,
-                                    width_px,
-                                    height_px,
-                                    &x,
-                                    &y,
-                                ))
-                            })
-                            .unwrap_or_else(|| {
-                                qicut_object_fit_filter(
-                                    layer.visual.fit,
-                                    layer.visual.object_position,
-                                    width_px,
-                                    height_px,
-                                )
-                            });
-                        (
-                            width_px,
-                            height_px,
-                            format!(
-                                "[{input_index}:{}]trim=duration={duration},setpts=PTS-STARTPTS,fps={rate},{fit},setsar=1,format=rgba[qicut_layer_source_{index}]",
-                                video.index
-                            ),
-                        )
-                    }
+                    (width_px, height_px, source_filter)
                 }
                 QiCutLayerContent::Composition { composition_id } => {
                     let path = rendered_compositions.get(composition_id).ok_or_else(|| {
@@ -6214,90 +6120,16 @@ impl QiCutRenderEngine {
                         width,
                         height,
                     );
-                    let image_size_track = layer.animations.iter().find(|track| {
-                        track.property == QiCutAnimatedProperty::BackgroundImageSize
-                            && !track.keyframes.is_empty()
-                    });
-                    let image_position_track = layer.animations.iter().find(|track| {
-                        track.property == QiCutAnimatedProperty::BackgroundImagePosition
-                            && !track.keyframes.is_empty()
-                    });
-                    let source_filter = image_size_track
-                        .and_then(|track| {
-                            let size_x =
-                                qicut_animation_expression(track, "t", QiCutAnimationComponent::X)?;
-                            let size_y =
-                                qicut_animation_expression(track, "t", QiCutAnimationComponent::Y)?;
-                            let position_x = image_position_track
-                                .and_then(|track| {
-                                    qicut_animation_expression(
-                                        track,
-                                        "t",
-                                        QiCutAnimationComponent::X,
-                                    )
-                                })
-                                .unwrap_or_else(|| {
-                                    qicut_decimal(layer.visual.object_position.x_percent)
-                                });
-                            let position_y = image_position_track
-                                .and_then(|track| {
-                                    qicut_animation_expression(
-                                        track,
-                                        "t",
-                                        QiCutAnimationComponent::Y,
-                                    )
-                                })
-                                .unwrap_or_else(|| {
-                                    qicut_decimal(layer.visual.object_position.y_percent)
-                                });
-                            Some(qicut_background_image_size_filter_graph(
-                                QiCutBackgroundImageSizeFilter {
-                                    input_index,
-                                    stream_index: 0,
-                                    duration: &duration,
-                                    rate: &rate,
-                                    width: width_px,
-                                    height: height_px,
-                                    size_width_percent: &size_x,
-                                    size_height_percent: &size_y,
-                                    position_x_percent: &position_x,
-                                    position_y_percent: &position_y,
-                                    layer_index: index,
-                                },
-                            ))
-                        })
-                        .unwrap_or_else(|| {
-                            let fit = image_position_track
-                                .and_then(|track| {
-                                    let x = qicut_animation_expression(
-                                        track,
-                                        "t",
-                                        QiCutAnimationComponent::X,
-                                    )?;
-                                    let y = qicut_animation_expression(
-                                        track,
-                                        "t",
-                                        QiCutAnimationComponent::Y,
-                                    )?;
-                                    Some(qicut_object_fit_filter_animated_position(
-                                        layer.visual.fit,
-                                        width_px,
-                                        height_px,
-                                        &x,
-                                        &y,
-                                    ))
-                                })
-                                .unwrap_or_else(|| {
-                                    qicut_object_fit_filter(
-                                        layer.visual.fit,
-                                        layer.visual.object_position,
-                                        width_px,
-                                        height_px,
-                                    )
-                                });
-                            format!(
-                                "[{input_index}:v:0]trim=duration={duration},setpts=PTS-STARTPTS,fps={rate},{fit},setsar=1,format=rgba[qicut_layer_source_{index}]"
-                            )
+                    let source_filter =
+                        qicut_image_layer_source_filter_graph(QiCutImageSourceFilterContext {
+                            layer,
+                            input_index,
+                            stream_index: 0,
+                            duration: &duration,
+                            rate: &rate,
+                            width: width_px,
+                            height: height_px,
+                            layer_index: index,
                         });
                     (width_px, height_px, source_filter)
                 }
@@ -10211,6 +10043,87 @@ fn qicut_object_fit_filter_animated_position(
         ),
         QiCutObjectFit::Fill => format!("scale={width}:{height}"),
     }
+}
+
+struct QiCutImageSourceFilterContext<'a> {
+    layer: &'a QiCutLayer,
+    input_index: usize,
+    stream_index: u32,
+    duration: &'a str,
+    rate: &'a str,
+    width: u32,
+    height: u32,
+    layer_index: usize,
+}
+
+fn qicut_image_layer_source_filter_graph(context: QiCutImageSourceFilterContext<'_>) -> String {
+    let QiCutImageSourceFilterContext {
+        layer,
+        input_index,
+        stream_index,
+        duration,
+        rate,
+        width,
+        height,
+        layer_index,
+    } = context;
+    let size_track = layer.animations.iter().find(|track| {
+        track.property == QiCutAnimatedProperty::BackgroundImageSize && !track.keyframes.is_empty()
+    });
+    let position_track = layer.animations.iter().find(|track| {
+        track.property == QiCutAnimatedProperty::BackgroundImagePosition
+            && !track.keyframes.is_empty()
+    });
+    if let Some(track) = size_track
+        && let (Some(size_width_percent), Some(size_height_percent)) = (
+            qicut_animation_expression(track, "t", QiCutAnimationComponent::X),
+            qicut_animation_expression(track, "t", QiCutAnimationComponent::Y),
+        )
+    {
+        let position_x_percent = position_track
+            .and_then(|track| qicut_animation_expression(track, "t", QiCutAnimationComponent::X))
+            .unwrap_or_else(|| qicut_decimal(layer.visual.object_position.x_percent));
+        let position_y_percent = position_track
+            .and_then(|track| qicut_animation_expression(track, "t", QiCutAnimationComponent::Y))
+            .unwrap_or_else(|| qicut_decimal(layer.visual.object_position.y_percent));
+        return qicut_background_image_size_filter_graph(QiCutBackgroundImageSizeFilter {
+            input_index,
+            stream_index,
+            duration,
+            rate,
+            width,
+            height,
+            size_width_percent: &size_width_percent,
+            size_height_percent: &size_height_percent,
+            position_x_percent: &position_x_percent,
+            position_y_percent: &position_y_percent,
+            layer_index,
+        });
+    }
+
+    let fit = position_track
+        .and_then(|track| {
+            let x = qicut_animation_expression(track, "t", QiCutAnimationComponent::X)?;
+            let y = qicut_animation_expression(track, "t", QiCutAnimationComponent::Y)?;
+            Some(qicut_object_fit_filter_animated_position(
+                layer.visual.fit,
+                width,
+                height,
+                &x,
+                &y,
+            ))
+        })
+        .unwrap_or_else(|| {
+            qicut_object_fit_filter(
+                layer.visual.fit,
+                layer.visual.object_position,
+                width,
+                height,
+            )
+        });
+    format!(
+        "[{input_index}:{stream_index}]trim=duration={duration},setpts=PTS-STARTPTS,fps={rate},{fit},setsar=1,format=rgba[qicut_layer_source_{layer_index}]"
+    )
 }
 
 struct QiCutBackgroundImageSizeFilter<'a> {
