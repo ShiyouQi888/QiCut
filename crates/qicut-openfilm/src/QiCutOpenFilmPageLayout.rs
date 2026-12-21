@@ -19,9 +19,9 @@ use std::{
 #[path = "QiCutOpenFilmGridLayout.rs"]
 mod qicut_openfilm_grid_layout;
 use qicut_openfilm_grid_layout::{
-    QiCutOpenFilmGridResolveContext, qicut_page_grid_placement_is_supported,
-    qicut_page_grid_template_areas_is_supported, qicut_page_grid_track_list_is_supported,
-    qicut_page_multicell_grid_intrinsic_dimensions,
+    QiCutOpenFilmGridResolveContext, qicut_page_grid_auto_flow,
+    qicut_page_grid_placement_is_supported, qicut_page_grid_template_areas_is_supported,
+    qicut_page_grid_track_list_is_supported, qicut_page_multicell_grid_intrinsic_dimensions,
     qicut_page_resolve_multicell_grid_item_at_depth,
 };
 
@@ -2407,9 +2407,8 @@ fn qicut_page_grid_tracks_are_supported(style: &[(String, String)]) -> bool {
         .any(|property| qicut_page_css_value(style, property).is_some())
         && qicut_page_css_value(style, "grid-template-areas")
             .is_none_or(qicut_page_grid_template_areas_is_supported)
-        && qicut_page_css_value(style, "grid-auto-flow").is_none_or(|value| {
-            matches!(value.trim().to_ascii_lowercase().as_str(), "row" | "column")
-        })
+        && qicut_page_css_value(style, "grid-auto-flow")
+            .is_none_or(|value| qicut_page_grid_auto_flow(value).is_some())
 }
 
 pub(super) fn qicut_page_layout_property_is_supported(property: &str, value: &str) -> bool {
@@ -2473,7 +2472,7 @@ pub(super) fn qicut_page_layout_property_is_supported(property: &str, value: &st
         | "grid-column-start" | "grid-column-end" => {
             qicut_page_grid_placement_is_supported(property, value)
         }
-        "grid-auto-flow" => matches!(value.trim().to_ascii_lowercase().as_str(), "row" | "column"),
+        "grid-auto-flow" => qicut_page_grid_auto_flow(value).is_some(),
         _ => false,
     }
 }

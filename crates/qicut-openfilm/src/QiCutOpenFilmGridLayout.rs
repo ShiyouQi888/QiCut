@@ -748,6 +748,29 @@ pub(super) fn qicut_page_grid_placement_is_supported(property: &str, value: &str
     qicut_page_grid_placement(&style, None).is_some()
 }
 
+pub(super) fn qicut_page_grid_auto_flow(value: &str) -> Option<(bool, bool)> {
+    let mut column_auto_flow = false;
+    let mut direction_seen = false;
+    let mut dense_auto_flow = false;
+    let mut dense_seen = false;
+    let mut token_seen = false;
+    for token in value.split_ascii_whitespace() {
+        token_seen = true;
+        if token.eq_ignore_ascii_case("row") && !direction_seen {
+            direction_seen = true;
+        } else if token.eq_ignore_ascii_case("column") && !direction_seen {
+            direction_seen = true;
+            column_auto_flow = true;
+        } else if token.eq_ignore_ascii_case("dense") && !dense_seen {
+            dense_seen = true;
+            dense_auto_flow = true;
+        } else {
+            return None;
+        }
+    }
+    token_seen.then_some((column_auto_flow, dense_auto_flow))
+}
+
 fn qicut_page_grid_assign_placements(
     children: &[usize],
     styles: &[Vec<(String, String)>],
@@ -755,6 +778,7 @@ fn qicut_page_grid_assign_placements(
     rows: &mut Vec<QiCutOpenFilmGridTrack>,
     template_areas: Option<&QiCutOpenFilmGridTemplateAreas>,
     column_auto_flow: bool,
+    dense_auto_flow: bool,
 ) -> Option<Vec<QiCutOpenFilmGridPlacement>> {
     const MAX_TRACKS: usize = 12;
     if children.is_empty() || children.len() > MAX_TRACKS * MAX_TRACKS {
@@ -827,7 +851,7 @@ fn qicut_page_grid_assign_placements(
             let row_candidates = row.start.map_or_else(
                 || {
                     let start = if column.start.is_none() {
-                        cursor_row
+                        if dense_auto_flow { 0 } else { cursor_row }
                     } else {
                         0
                     };
@@ -838,7 +862,7 @@ fn qicut_page_grid_assign_placements(
             let column_candidates = column.start.map_or_else(
                 || {
                     let start = if row.start.is_none() && column_auto_flow {
-                        cursor_column
+                        if dense_auto_flow { 0 } else { cursor_column }
                     } else {
                         0
                     };
@@ -854,7 +878,9 @@ fn qicut_page_grid_assign_placements(
                         (0..MAX_TRACKS).collect()
                     } else {
                         let row_limit = rows.len().max(row.span).min(MAX_TRACKS);
-                        let start = if candidate_column == cursor_column {
+                        let start = if dense_auto_flow {
+                            0
+                        } else if candidate_column == cursor_column {
                             cursor_row
                         } else {
                             0
@@ -889,7 +915,9 @@ fn qicut_page_grid_assign_placements(
                         vec![column.start?]
                     } else {
                         let column_limit = columns.len().max(column.span).min(MAX_TRACKS);
-                        let start = if row.start.is_none() && candidate_row == cursor_row {
+                        let start = if dense_auto_flow {
+                            0
+                        } else if row.start.is_none() && candidate_row == cursor_row {
                             cursor_column
                         } else {
                             0
@@ -1244,14 +1272,17 @@ pub(super) fn qicut_page_multicell_grid_intrinsic_dimensions(
     if let Some(template_areas) = &template_areas {
         qicut_page_grid_apply_template_areas(style, template_areas, &mut columns, &mut rows)?;
     }
+    let (column_auto_flow, dense_auto_flow) = qicut_page_css_value(style, "grid-auto-flow")
+        .and_then(qicut_page_grid_auto_flow)
+        .unwrap_or_default();
     let placements = qicut_page_grid_assign_placements(
         children,
         styles,
         &mut columns,
         &mut rows,
         template_areas.as_ref(),
-        qicut_page_css_value(style, "grid-auto-flow")
-            .is_some_and(|value| value.trim().eq_ignore_ascii_case("column")),
+        column_auto_flow,
+        dense_auto_flow,
     )?;
     let measure_context = QiCutOpenFilmGridMeasureContext {
         nodes,
@@ -1364,14 +1395,17 @@ pub(super) fn qicut_page_resolve_multicell_grid_item_at_depth(
             &mut rows,
         )?;
     }
+    let (column_auto_flow, dense_auto_flow) = qicut_page_css_value(parent_style, "grid-auto-flow")
+        .and_then(qicut_page_grid_auto_flow)
+        .unwrap_or_default();
     let placements = qicut_page_grid_assign_placements(
         children,
         context.styles,
         &mut columns,
         &mut rows,
         template_areas.as_ref(),
-        qicut_page_css_value(parent_style, "grid-auto-flow")
-            .is_some_and(|value| value.trim().eq_ignore_ascii_case("column")),
+        column_auto_flow,
+        dense_auto_flow,
     )?;
     let measure_context = QiCutOpenFilmGridMeasureContext {
         nodes: context.nodes,
