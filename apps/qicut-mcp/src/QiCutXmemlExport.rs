@@ -395,6 +395,12 @@ fn qicut_xmeml_write_track(
     indent: usize,
 ) -> Result<(), String> {
     let pad = " ".repeat(indent);
+    if track.kind == QiCutXmemlMediaKind::Audio && track.track.audio_pan.abs() > 1e-6 {
+        diagnostics.insert(format!(
+            "Audio track '{}' has pan {}; xmeml handoff does not preserve track-level audio pan.",
+            track.track.name, track.track.audio_pan
+        ));
+    }
     for clips in &track.clips {
         if track.kind == QiCutXmemlMediaKind::Audio {
             output.push(format!("{pad}<track premiereTrackType=\"Stereo\">"));
@@ -535,10 +541,7 @@ fn qicut_xmeml_write_clip(
             qicut_xmeml_write_audio_levels(output, clip.audio_gain, &fade_keys, indent + 2);
         }
         if clip.audio_pan.abs() > 1e-6 {
-            diagnostics.insert(format!(
-                "Audio clip '{}' has pan {}; xmeml handoff does not preserve QiCut audio pan.",
-                clip.id, clip.audio_pan
-            ));
+            qicut_xmeml_write_audio_pan(output, clip.audio_pan, indent + 2);
         }
     } else {
         qicut_xmeml_write_motion(output, clip, file, sequence, diagnostics, indent + 2)?;
@@ -1228,6 +1231,31 @@ fn qicut_xmeml_write_audio_levels(
         ]);
     }
     output.extend([
+        format!("{pad4}</parameter>"),
+        format!("{pad2}</effect>"),
+        format!("{pad}</filter>"),
+    ]);
+}
+
+fn qicut_xmeml_write_audio_pan(output: &mut Vec<String>, pan: f64, indent: usize) {
+    let pad = " ".repeat(indent);
+    let pad2 = " ".repeat(indent + 2);
+    let pad4 = " ".repeat(indent + 4);
+    let pad6 = " ".repeat(indent + 6);
+    output.extend([
+        format!("{pad}<filter>"),
+        format!("{pad2}<effect>"),
+        format!("{pad4}<name>Audio Pan</name>"),
+        format!("{pad4}<effectid>audiopan</effectid>"),
+        format!("{pad4}<effectcategory>audiopan</effectcategory>"),
+        format!("{pad4}<effecttype>audiopan</effecttype>"),
+        format!("{pad4}<mediatype>audio</mediatype>"),
+        format!("{pad4}<parameter>"),
+        format!("{pad6}<name>Pan</name>"),
+        format!("{pad6}<parameterid>pan</parameterid>"),
+        format!("{pad6}<valuemin>-1</valuemin>"),
+        format!("{pad6}<valuemax>1</valuemax>"),
+        format!("{pad6}<value>{}</value>", qicut_xmeml_number(pan)),
         format!("{pad4}</parameter>"),
         format!("{pad2}</effect>"),
         format!("{pad}</filter>"),

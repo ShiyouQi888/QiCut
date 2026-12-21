@@ -375,6 +375,7 @@ fn qicut_xmeml_import_clip(
     let mut visual = QiCutClipVisual::default();
     let mut animations = Vec::new();
     let mut audio_gain = 1.0;
+    let mut audio_pan = 0.0;
     let mut audio_fade_in_us = 0;
     let mut audio_fade_out_us = 0;
     if media_name == "video" {
@@ -415,6 +416,7 @@ fn qicut_xmeml_import_clip(
             track_key,
             diagnostics,
         )?;
+        audio_pan = qicut_xmeml_read_audio_pan(clip_item, track_key, diagnostics)?;
     }
     qicut_xmeml_note_unsupported_effects(clip_item, media_name, track_key, diagnostics);
     let links = clip_item
@@ -437,7 +439,7 @@ fn qicut_xmeml_import_clip(
             playback_rate,
             enabled,
             audio_gain,
-            audio_pan: 0.0,
+            audio_pan,
             audio_fade_in_us,
             audio_fade_out_us,
             audio_fade_origin_duration_us: 0,
@@ -453,6 +455,49 @@ fn qicut_xmeml_import_clip(
         },
         links,
     }))
+}
+
+fn qicut_xmeml_read_audio_pan(
+    clip_item: Node<'_, '_>,
+    track_key: &str,
+    diagnostics: &mut BTreeSet<String>,
+) -> Result<f64, String> {
+    let effects = qicut_xmeml_effects(clip_item);
+    let pan_effects = effects
+        .into_iter()
+        .filter(|effect| qicut_xmeml_text_child(*effect, "effectid").as_deref() == Some("audiopan"))
+        .collect::<Vec<_>>();
+    if pan_effects.len() > 1 {
+        diagnostics.insert(format!(
+            "xmeml audio clip on '{track_key}' has multiple Audio Pan effects; only the first was imported."
+        ));
+    }
+    let Some(effect) = pan_effects.first().copied() else {
+        return Ok(0.0);
+    };
+    let parameters = qicut_xmeml_parameters(effect);
+    let Some(parameter) = qicut_xmeml_parameter(&parameters, "pan") else {
+        diagnostics.insert(format!(
+            "xmeml Audio Pan effect on '{track_key}' has no pan parameter; center pan was used."
+        ));
+        return Ok(0.0);
+    };
+    let pan = qicut_xmeml_parameter_value(parameter, "value")
+        .map(|value| qicut_xmeml_number(&value, "Audio Pan value"))
+        .transpose()?
+        .unwrap_or(0.0);
+    if !(-1.0..=1.0).contains(&pan) {
+        return Err("xmeml audio pan must be between -1 and 1".to_owned());
+    }
+    if parameter
+        .children()
+        .any(|node| node.is_element() && node.tag_name().name() == "keyframe")
+    {
+        diagnostics.insert(format!(
+            "xmeml audio pan on '{track_key}' is animated; only its static value was imported."
+        ));
+    }
+    Ok(pan)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -901,7 +946,7 @@ fn qicut_xmeml_note_unsupported_effects(
     let supported = if media_name == "video" {
         ["basic", "opacity", "timeremap"].as_slice()
     } else {
-        ["audiolevels", "timeremap"].as_slice()
+        ["audiolevels", "audiopan", "timeremap"].as_slice()
     };
     let effects = qicut_xmeml_effects(clip_item);
     if effects.iter().any(|effect| {
