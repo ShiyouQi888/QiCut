@@ -2464,15 +2464,25 @@ impl QiCutOpenFilmImporter {
                     .and_then(|sources| sources.first().map(|(index, _)| *index)),
                 background_geometry_only: false,
             };
+            let resolved_animation_declarations = qicut_page_resolve_animation_delay_inheritance(
+                page.nodes.get(node_index).and_then(|node| node.parent),
+                &page.nodes,
+                &css_node_styles,
+                declarations,
+                page_duration_us,
+            );
+            let animation_declarations = resolved_animation_declarations
+                .as_deref()
+                .unwrap_or(declarations);
             let layer_animation_result = qicut_parse_css_visual_animations(
                 element,
-                declarations,
+                animation_declarations,
                 animation_context,
                 &mut page.diagnostics,
             );
             let background_gradient_animations = qicut_page_parse_background_gradient_animations(
                 element,
-                declarations,
+                animation_declarations,
                 animation_context,
                 &background_animation_paints,
                 &mut page.diagnostics,
@@ -2713,7 +2723,7 @@ impl QiCutOpenFilmImporter {
                         let mut layer_diagnostics = Vec::new();
                         let layer_tracks = qicut_parse_css_visual_animations(
                             element,
-                            declarations,
+                            animation_declarations,
                             QiCutCssAnimationContext {
                                 keyframes: node_css_keyframes,
                                 clip_duration_us: page_duration_us,
@@ -4175,6 +4185,106 @@ fn qicut_page_inherited_css_source(
         parent = node.parent;
     }
     None
+}
+
+fn qicut_page_inherited_animation_delay(
+    mut parent_node_index: Option<usize>,
+    nodes: &[QiCutOpenFilmNode],
+    css_node_styles: &[Vec<(String, String)>],
+    clip_duration_us: u64,
+) -> String {
+    let mut depth = 0_usize;
+    while let Some(node_index) = parent_node_index {
+        depth += 1;
+        if depth > 64 {
+            break;
+        }
+        let Some(node) = nodes.get(node_index) else {
+            break;
+        };
+        let Some(styles) = css_node_styles.get(node_index) else {
+            break;
+        };
+        let Some((property, value)) = styles
+            .iter()
+            .rev()
+            .find(|(property, _)| matches!(property.as_str(), "animation" | "animation-delay"))
+        else {
+            return "0s".to_owned();
+        };
+        if property == "animation" {
+            return qicut_css_animation_delay_list_from_shorthand(value, clip_duration_us)
+                .unwrap_or_else(|| "0s".to_owned());
+        }
+        match value.trim().to_ascii_lowercase().as_str() {
+            "inherit" => parent_node_index = node.parent,
+            "initial" | "unset" | "revert" | "revert-layer" => return "0s".to_owned(),
+            _ => return value.to_owned(),
+        }
+    }
+    "0s".to_owned()
+}
+
+fn qicut_css_animation_delay_list_from_shorthand(
+    value: &str,
+    clip_duration_us: u64,
+) -> Option<String> {
+    let delays = qicut_css_split_top_level(value, ',')
+        .into_iter()
+        .map(|shorthand| {
+            qicut_parse_css_animation_shorthand(shorthand, clip_duration_us)
+                .ok()
+                .map(|spec| qicut_css_animation_delay_us_to_css(spec.delay_us))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!delays.is_empty()).then(|| delays.join(", "))
+}
+
+fn qicut_css_animation_delay_us_to_css(delay_us: i64) -> String {
+    let sign = if delay_us < 0 { "-" } else { "" };
+    let magnitude = delay_us.unsigned_abs();
+    let whole_seconds = magnitude / 1_000_000;
+    let fractional_micros = magnitude % 1_000_000;
+    if fractional_micros == 0 {
+        return format!("{sign}{whole_seconds}s");
+    }
+    let fractional_seconds = format!("{fractional_micros:06}");
+    format!(
+        "{sign}{whole_seconds}.{}s",
+        fractional_seconds.trim_end_matches('0')
+    )
+}
+
+fn qicut_page_resolve_animation_delay_inheritance(
+    parent_node_index: Option<usize>,
+    nodes: &[QiCutOpenFilmNode],
+    css_node_styles: &[Vec<(String, String)>],
+    declarations: &[(String, String)],
+    clip_duration_us: u64,
+) -> Option<Vec<(String, String)>> {
+    if !declarations.iter().any(|(property, value)| {
+        property == "animation-delay" && value.trim().eq_ignore_ascii_case("inherit")
+    }) {
+        return None;
+    }
+    let inherited_delay = qicut_page_inherited_animation_delay(
+        parent_node_index,
+        nodes,
+        css_node_styles,
+        clip_duration_us,
+    );
+    Some(
+        declarations
+            .iter()
+            .map(|(property, value)| {
+                if property == "animation-delay" && value.trim().eq_ignore_ascii_case("inherit") {
+                    (property.clone(), inherited_delay.clone())
+                } else {
+                    (property.clone(), value.clone())
+                }
+            })
+            .collect(),
+    )
 }
 
 fn qicut_page_css_owner_font_size_px(
@@ -17498,15 +17608,25 @@ async fn qicut_append_static_page_pseudo_layers(
                     .and_then(|sources| sources.first().map(|(index, _)| *index)),
                 background_geometry_only: false,
             };
+            let resolved_animation_declarations = qicut_page_resolve_animation_delay_inheritance(
+                Some(node_index),
+                nodes,
+                node_styles,
+                &declarations,
+                duration_us,
+            );
+            let animation_declarations = resolved_animation_declarations
+                .as_deref()
+                .unwrap_or(&declarations);
             let animation_result = qicut_parse_css_visual_animations(
                 &node.element,
-                &declarations,
+                animation_declarations,
                 animation_context,
                 diagnostics,
             );
             let background_gradient_animations = qicut_page_parse_background_gradient_animations(
                 &node.element,
-                &declarations,
+                animation_declarations,
                 animation_context,
                 &background_paints,
                 diagnostics,
@@ -17597,7 +17717,7 @@ async fn qicut_append_static_page_pseudo_layers(
                         let mut layer_diagnostics = Vec::new();
                         let layer_tracks = qicut_parse_css_visual_animations(
                             &node.element,
-                            &declarations,
+                            animation_declarations,
                             QiCutCssAnimationContext {
                                 keyframes,
                                 clip_duration_us: duration_us,
