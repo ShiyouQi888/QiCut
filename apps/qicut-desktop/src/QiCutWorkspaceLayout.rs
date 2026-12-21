@@ -114,6 +114,13 @@ pub(super) fn qicut_library_tab_bounds(right: i32, index: usize) -> RECT {
     }
 }
 
+pub(super) fn qicut_library_tab_at(right: i32, x: i32, y: i32) -> Option<usize> {
+    (0..QICUT_LIBRARY_TABS.len()).find(|index| {
+        let bounds = qicut_library_tab_bounds(right, *index);
+        (bounds.left..bounds.right).contains(&x) && (bounds.top..bounds.bottom).contains(&y)
+    })
+}
+
 pub(super) fn qicut_library_card_bounds(right: i32, slot: usize) -> RECT {
     qicut_library_card_bounds_at(right, slot, QICUT_LIBRARY_CARD_TOP)
 }

@@ -1014,6 +1014,7 @@ pub(super) struct QiCutDesktopState {
     /// Folder card highlighted as the destination of a dragged project asset.
     pub(super) media_folder_drop_target_id: Option<String>,
     pub(super) library_tab: usize,
+    pub(super) library_tab_hover: Option<usize>,
     pub(super) library_catalog_search: String,
     pub(super) library_effect_scroll_rows: usize,
     pub(super) library_transition_scroll_rows: usize,

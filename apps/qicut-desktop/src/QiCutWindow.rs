@@ -128,8 +128,8 @@ use windows_sys::Win32::{
         Input::KeyboardAndMouse::{
             EnableWindow, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE,
             TRACKMOUSEEVENT, TrackMouseEvent, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
-            VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_RIGHT,
-            VK_SHIFT, VK_SPACE, VK_UP,
+            VK_ESCAPE, VK_HOME, VK_LBUTTON, VK_LEFT, VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN,
+            VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
         },
         Shell::{
             BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, DragAcceptFiles, HDROP,
@@ -142,7 +142,7 @@ use windows_sys::Win32::{
             DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, EN_CHANGE, EN_KILLFOCUS,
             EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN,
             EnumChildWindows, GetClientRect, GetCursorPos, GetDlgCtrlID, GetDlgItem, GetMessageW,
-            GetWindowTextLengthW, GetWindowTextW, HMENU, HTCAPTION, HTCLIENT, IDC_ARROW,
+            GetWindowTextLengthW, GetWindowTextW, HMENU, HTCAPTION, HTCLIENT, IDC_ARROW, IDC_HAND,
             IDC_SIZEWE, IDYES, IsZoomed, KillTimer, LoadCursorW, MB_ICONWARNING, MB_YESNO,
             MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, MoveWindow,
             PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
@@ -861,6 +861,18 @@ unsafe extern "system" fn qicut_window_proc(
                         || qicut_workspace_panel_splitter_at(hwnd, point.x, point.y).is_some()
                     {
                         SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
+                        return 1;
+                    }
+                    let hovered_tab = if GetKeyState(VK_LBUTTON as i32) >= 0 {
+                        qicut_library_tab_hover_at(point.x, point.y)
+                    } else {
+                        None
+                    };
+                    if qicut_set_library_tab_hover(hovered_tab) {
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    if hovered_tab.is_some() {
+                        SetCursor(LoadCursorW(null_mut(), IDC_HAND));
                         return 1;
                     }
                 }
@@ -1674,6 +1686,17 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_track_mouse_leave(hwnd);
                 let mut client = RECT::default();
                 GetClientRect(hwnd, &mut client);
+                let library_tab_hover = if GetKeyState(VK_LBUTTON as i32) >= 0 {
+                    qicut_library_tab_hover_at(
+                        (lparam as i16) as i32,
+                        ((lparam >> 16) as i16) as i32,
+                    )
+                } else {
+                    None
+                };
+                if qicut_set_library_tab_hover(library_tab_hover) {
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 if qicut_workspace_splitters::qicut_workspace_splitter_update(
                     (lparam as i16) as i32,
                     client.right,
@@ -1986,6 +2009,9 @@ unsafe extern "system" fn qicut_window_proc(
             }
             WM_MOUSELEAVE => {
                 QICUT_MOUSE_LEAVE_TRACKED.store(false, Ordering::Release);
+                if qicut_set_library_tab_hover(None) {
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 qicut_editor::qicut_set_local_media_grid_hovered_path(hwnd, None);
                 if qicut_editor::qicut_clear_timeline_hover_pointer() {
                     InvalidateRect(hwnd, null(), 0);
@@ -12628,11 +12654,7 @@ unsafe fn qicut_handle_library_tabs(hwnd: HWND, lparam: LPARAM) -> bool {
     }
     let x = (lparam as i16) as i32;
     let y = ((lparam >> 16) as i16) as i32;
-    let index = (0..qicut_workspace_layout::QICUT_LIBRARY_TABS.len()).find(|index| {
-        let rect =
-            qicut_workspace_layout::qicut_library_tab_bounds(qicut_media_panel_width(), *index);
-        (rect.left..rect.right).contains(&x) && (rect.top..rect.bottom).contains(&y)
-    });
+    let index = qicut_workspace_layout::qicut_library_tab_at(qicut_media_panel_width(), x, y);
     if let Some(index) = index {
         if qicut_editor::qicut_lock_state().is_some_and(|state| state.library_tab == index) {
             return true;
@@ -12855,6 +12877,27 @@ unsafe fn qicut_handle_transition_library_card(hwnd: HWND, x: i32, y: i32) -> bo
         }
     }
     false
+}
+
+fn qicut_set_library_tab_hover(index: Option<usize>) -> bool {
+    let Some(mut state) = qicut_editor::qicut_lock_state() else {
+        return false;
+    };
+    if state.library_tab_hover == index {
+        return false;
+    }
+    state.library_tab_hover = index;
+    true
+}
+
+fn qicut_library_tab_hover_at(x: i32, y: i32) -> Option<usize> {
+    qicut_editor::qicut_lock_state().and_then(|state| {
+        if state.project.is_some() && !state.canvas_panel_open {
+            qicut_workspace_layout::qicut_library_tab_at(qicut_media_panel_width(), x, y)
+        } else {
+            None
+        }
+    })
 }
 
 unsafe fn qicut_handle_effect_library_card(hwnd: HWND, x: i32, y: i32) -> bool {

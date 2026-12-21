@@ -1700,12 +1700,25 @@ unsafe fn qicut_draw_media_panel(
             } else {
                 label
             };
+            if state.library_tab_hover == Some(index) && state.library_tab != index {
+                qicut_fill_round_rect(
+                    hdc,
+                    RECT {
+                        left: rect.left + 4,
+                        top: rect.top + 2,
+                        right: rect.right - 4,
+                        bottom: rect.bottom - 4,
+                    },
+                    QICUT_BORDER,
+                    10,
+                );
+            }
             qicut_draw_text(
                 hdc,
                 rect.left + 2,
                 rect.top + 5,
                 label,
-                if index == state.library_tab {
+                if index == state.library_tab || state.library_tab_hover == Some(index) {
                     QICUT_TEXT
                 } else {
                     QICUT_TEXT_MUTED
