@@ -314,6 +314,15 @@ struct QiCutOpenFilmNode {
     svg_point_motion: Option<qicut_project::QiCutAnimationTrack>,
 }
 
+#[derive(Clone, Copy)]
+struct QiCutPageFlattenedSvgGroup {
+    node_index: usize,
+    position: (f64, f64),
+    dimensions: (u32, u32),
+    transform_origin: (f64, f64),
+    opacity: f64,
+}
+
 struct QiCutStaticPageSource {
     relative_path: String,
     path: PathBuf,
@@ -2352,24 +2361,47 @@ impl QiCutOpenFilmImporter {
                 );
                 continue;
             }
-            let ancestor_group_effects_approximated = qicut_page_has_unsupported_ancestor_effects(
+            let flattened_svg_group = qicut_page_flattenable_svg_animation_group(
                 node_index,
                 &page.nodes,
                 &css_node_styles,
-                true,
-                false,
-            )
-                && !qicut_page_has_unsupported_ancestor_effects(
+                (page_width, page_height),
+                &layout_font_database,
+                &layer_visual,
+            );
+            if let Some(group) = flattened_svg_group {
+                layer_visual.x_px = group.position.0;
+                layer_visual.y_px = group.position.1;
+                layer_visual.width_px = Some(group.dimensions.0);
+                layer_visual.height_px = Some(group.dimensions.1);
+                layer_visual.opacity *= group.opacity;
+                layer_visual.anchor.x_offset_px =
+                    group.transform_origin.0 - f64::from(group.dimensions.0) / 2.0;
+                layer_visual.anchor.y_offset_px =
+                    group.transform_origin.1 - f64::from(group.dimensions.1) / 2.0;
+            }
+            let exempt_group_node = flattened_svg_group.map(|group| group.node_index);
+            let ancestor_group_effects_approximated =
+                qicut_page_has_unsupported_ancestor_effects_except(
                     node_index,
                     &page.nodes,
                     &css_node_styles,
+                    exempt_group_node,
+                    true,
+                    false,
+                ) && !qicut_page_has_unsupported_ancestor_effects_except(
+                    node_index,
+                    &page.nodes,
+                    &css_node_styles,
+                    exempt_group_node,
                     true,
                     true,
                 );
-            if qicut_page_has_unsupported_ancestor_effects(
+            if qicut_page_has_unsupported_ancestor_effects_except(
                 node_index,
                 &page.nodes,
                 &css_node_styles,
+                exempt_group_node,
                 true,
                 true,
             ) {
@@ -2410,6 +2442,7 @@ impl QiCutOpenFilmImporter {
             clip_visual.width_px = layer_visual.width_px;
             clip_visual.height_px = layer_visual.height_px;
             clip_visual.rotation_deg = layer_visual.rotation_deg;
+            clip_visual.anchor = layer_visual.anchor;
             clip_visual.transform_3d = layer_visual.transform_3d;
             clip_visual.opacity = layer_visual.opacity;
             clip_visual.mask = layer_visual.mask;
@@ -2591,6 +2624,80 @@ impl QiCutOpenFilmImporter {
                 if !ambiguous && let Some(track) = trim {
                     script_tracks.push(track);
                 }
+            }
+            if let Some(group) = flattened_svg_group {
+                let group_node = &page.nodes[group.node_index];
+                let group_declarations = &css_node_styles[group.node_index];
+                let resolved_group_declarations = qicut_page_resolve_animation_delay_inheritance(
+                    group_node.parent,
+                    &page.nodes,
+                    &css_node_styles,
+                    group_declarations,
+                    page_duration_us,
+                );
+                let group_animation_declarations = resolved_group_declarations
+                    .as_deref()
+                    .unwrap_or(group_declarations);
+                let diagnostics_before_group_animation = page.diagnostics.len();
+                let group_animation_result = qicut_parse_css_visual_animations(
+                    &group_node.element,
+                    group_animation_declarations,
+                    QiCutCssAnimationContext {
+                        keyframes: node_css_keyframes,
+                        clip_duration_us: page_duration_us,
+                        frame_rate,
+                        timeline_start_us,
+                        stage_dimensions: (page_width, page_height),
+                        base_dimensions: group.dimensions,
+                        transform_reference_dimensions: group.dimensions,
+                        base_visual: &clip_visual,
+                        clip_path_base_geometry: None,
+                        static_transform: None,
+                        allow_text_color: false,
+                        allow_background_color: false,
+                        text_color_baseline: None,
+                        background_layer_index: None,
+                        background_geometry_only: false,
+                        allow_text_letter_spacing: false,
+                        text_font_size_px: 16.0,
+                        base_letter_spacing_px: 0.0,
+                    },
+                    &mut page.diagnostics,
+                );
+                let group_animation_rejected = page.diagnostics
+                    [diagnostics_before_group_animation..]
+                    .iter()
+                    .any(|diagnostic| diagnostic.code == "css_animation_not_imported");
+                let group_tracks_are_supported = !group_animation_result.tracks.is_empty()
+                    && !group_animation_result.orthographic_rotation
+                    && group_animation_result.tracks.iter().all(|track| {
+                        matches!(
+                            track.property,
+                            QiCutAnimatedProperty::Position
+                                | QiCutAnimatedProperty::Scale
+                                | QiCutAnimatedProperty::RotationDeg
+                                | QiCutAnimatedProperty::Opacity
+                        )
+                    });
+                let group_track_conflicts = group_animation_result.tracks.iter().any(|track| {
+                    layer_animations
+                        .iter()
+                        .any(|existing| existing.property == track.property)
+                        || script_tracks
+                            .iter()
+                            .any(|existing| existing.property == track.property)
+                });
+                if group_animation_rejected || !group_tracks_are_supported || group_track_conflicts
+                {
+                    qicut_push_diagnostic(
+                        &mut page.diagnostics,
+                        "nested_page_effects_not_imported",
+                        element.line,
+                        "A positioned single-SVG ancestor group has an unsupported, ambiguous, or conflicting animation and was not flattened.",
+                    );
+                    continue;
+                }
+                layer_animations.extend(group_animation_result.tracks);
             }
             for track in script_tracks {
                 if !layer_animations
@@ -4926,11 +5033,33 @@ fn qicut_page_has_unsupported_ancestor_effects(
     static_transforms_applied: bool,
     approximate_group_effects: bool,
 ) -> bool {
+    qicut_page_has_unsupported_ancestor_effects_except(
+        node_index,
+        nodes,
+        css_node_styles,
+        None,
+        static_transforms_applied,
+        approximate_group_effects,
+    )
+}
+
+fn qicut_page_has_unsupported_ancestor_effects_except(
+    node_index: usize,
+    nodes: &[QiCutOpenFilmNode],
+    css_node_styles: &[Vec<(String, String)>],
+    exempt_ancestor: Option<usize>,
+    static_transforms_applied: bool,
+    approximate_group_effects: bool,
+) -> bool {
     let mut parent = nodes.get(node_index).and_then(|node| node.parent);
     while let Some(index) = parent {
         let Some(node) = nodes.get(index) else {
             return true;
         };
+        if exempt_ancestor == Some(index) {
+            parent = node.parent;
+            continue;
+        }
         let Some(declarations) = css_node_styles.get(index) else {
             return true;
         };
@@ -5006,6 +5135,164 @@ fn qicut_page_has_unsupported_ancestor_effects(
         parent = node.parent;
     }
     false
+}
+
+fn qicut_page_flattenable_svg_animation_group(
+    node_index: usize,
+    nodes: &[QiCutOpenFilmNode],
+    css_node_styles: &[Vec<(String, String)>],
+    viewport: (u32, u32),
+    font_database: &QiCutOpenFilmPageFontDatabase,
+    visual: &QiCutLayerVisual,
+) -> Option<QiCutPageFlattenedSvgGroup> {
+    let child = nodes.get(node_index)?;
+    if child.element.tag != "svg"
+        || !child.text.trim().is_empty()
+        || child.replacement_text.is_some()
+    {
+        return None;
+    }
+    let group_index = child.parent?;
+    let group = nodes.get(group_index)?;
+    let declarations = css_node_styles.get(group_index)?;
+    if !group.text.trim().is_empty()
+        || group.replacement_text.is_some()
+        || !group.script_animations.is_empty()
+        || group.scale != 1.0
+        || group.rotation_deg != 0.0
+        || group.translate_x_px != 0.0
+        || group.translate_y_px != 0.0
+        || nodes
+            .iter()
+            .filter(|candidate| candidate.parent == Some(group_index))
+            .count()
+            != 1
+    {
+        return None;
+    }
+    let position = qicut_page_css_value(declarations, "position")?
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(position.as_str(), "absolute" | "fixed") {
+        return None;
+    }
+    let has_css_animation = ["animation", "animation-name"].into_iter().any(|property| {
+        qicut_page_css_value(declarations, property)
+            .is_some_and(|value| !matches!(value.trim().to_ascii_lowercase().as_str(), "none" | ""))
+    });
+    if !has_css_animation
+        || declarations.iter().any(|(property, _)| {
+            property.starts_with("animation-")
+                && !matches!(
+                    property.as_str(),
+                    "animation-delay"
+                        | "animation-direction"
+                        | "animation-duration"
+                        | "animation-fill-mode"
+                        | "animation-iteration-count"
+                        | "animation-name"
+                        | "animation-play-state"
+                        | "animation-timing-function"
+                )
+        })
+        || !["transform", "translate", "scale", "rotate"]
+            .into_iter()
+            .all(|property| {
+                qicut_page_css_value(declarations, property)
+                    .is_none_or(|value| value.trim().eq_ignore_ascii_case("none"))
+            })
+        || ![
+            "filter",
+            "clip-path",
+            "mask",
+            "mask-image",
+            "-webkit-mask",
+            "-webkit-mask-image",
+        ]
+        .into_iter()
+        .all(|property| {
+            qicut_page_css_value(declarations, property)
+                .is_none_or(|value| value.trim().eq_ignore_ascii_case("none"))
+        })
+        || !qicut_page_css_value(declarations, "mix-blend-mode")
+            .is_none_or(|value| value.trim().eq_ignore_ascii_case("normal"))
+        || !qicut_page_css_value(declarations, "isolation")
+            .is_none_or(|value| value.trim().eq_ignore_ascii_case("auto"))
+        || !qicut_page_css_value(declarations, "overflow")
+            .is_none_or(|value| value.trim().eq_ignore_ascii_case("visible"))
+        || !qicut_page_css_value(declarations, "transform-box")
+            .is_none_or(|value| value.trim().eq_ignore_ascii_case("border-box"))
+        || qicut_page_css_value(declarations, "z-index")
+            .is_some_and(|value| qicut_parse_page_z_index(value).is_some())
+        || qicut_page_has_background(declarations, false)
+        || declarations
+            .iter()
+            .any(|(property, _)| qicut_page_has_border_declaration(property))
+        || qicut_page_css_value(declarations, "box-shadow")
+            .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"))
+    {
+        return None;
+    }
+    let child_declarations = css_node_styles.get(node_index)?;
+    if qicut_css_custom_property_scope(child_declarations)
+        != qicut_css_custom_property_scope(declarations)
+        || !qicut_page_css_value(child_declarations, "width")
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("100%"))
+        || !qicut_page_css_value(child_declarations, "height")
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("100%"))
+        || [
+            "transform",
+            "translate",
+            "scale",
+            "rotate",
+            "transform-origin",
+            "--fx-ax",
+            "--fx-ay",
+        ]
+        .into_iter()
+        .any(|property| {
+            qicut_page_css_value(child_declarations, property).is_some_and(|value| {
+                !matches!(
+                    (property, value.trim().to_ascii_lowercase().as_str()),
+                    ("transform", "none")
+                        | ("translate", "none")
+                        | ("scale", "none")
+                        | ("rotate", "none")
+                )
+            })
+        })
+    {
+        return None;
+    }
+    let group_box = qicut_page_resolve_layout_box(
+        group_index,
+        nodes,
+        css_node_styles,
+        viewport,
+        None,
+        Some(font_database),
+    )?;
+    if (group_box.0 - visual.x_px).abs() > 1.0 || (group_box.1 - visual.y_px).abs() > 1.0 {
+        return None;
+    }
+    let dimensions = (group_box.2, group_box.3);
+    let transform_origin = match qicut_page_css_value(declarations, "transform-origin") {
+        Some(value) => qicut_parse_css_transform_origin(value, dimensions, viewport).ok()?,
+        None => (f64::from(dimensions.0) / 2.0, f64::from(dimensions.1) / 2.0),
+    };
+    let opacity = qicut_page_css_value(declarations, "opacity")
+        .unwrap_or("1")
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|opacity| opacity.is_finite() && (0.0..=1.0).contains(opacity))?;
+    Some(QiCutPageFlattenedSvgGroup {
+        node_index: group_index,
+        position: (group_box.0, group_box.1),
+        dimensions,
+        transform_origin,
+        opacity,
+    })
 }
 
 fn qicut_page_apply_ancestor_static_transforms(
