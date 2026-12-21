@@ -1,3 +1,5 @@
+2026-12-22 OpenFilm 时间线完整波形覆盖：MCP `media.waveform` 与原生桌面共用的分析器现在容忍最多 2 秒的解码尾部缺口，并按静音补齐；缺口更大时仍返回媒体解码错误。204 秒 AAC 审阅素材在 MCP 和原生时间线分别得到 4,080 个采样点，三条音轨均显示非零波形。离线 desktop/MCP build、strict Clippy、workspace formatting 和项目校验通过；未运行自动化测试，也未把合成审阅音频当成语音/音乐自然动态形状验收。
+
 2026-12-22 OpenFilm 内嵌 SVG 背景图几何动画：静态 SVG data URL 图层现可导入 `background-position` 与百分比 `background-size` 关键帧，进入原生可编辑 `BackgroundImagePosition` / `BackgroundImageSize` 轨道并在预览/导出中逐帧采样；可编辑 OpenFilm 导出将带几何动画的 SVG 图层序列化回安全内嵌 SVG 背景 URL 和 CSS keyframes。尺寸动画仍要求 100% 100% 静态基底；为保证最多 1 MiB SVG 经 base64 编辑页导出后仍可重导，URI 上限统一为 1,400,000 bytes；MCP 能力和动画属性目录、项目校验、共享渲染器、README、API 与架构说明已同步。 Locked offline workspace cargo check and strict Clippy for qicut-project/render/openfilm/MCP/desktop, workspace formatting, QiCut source naming, and diff checks pass; no tests or rendered-frame comparison were run.
 
 2026-12-22 OpenFilm 静态页面内嵌 SVG 背景图：普通页面元素及受支持伪元素的 `background-image` 安全 `data:image/svg+xml` 图层现在会通过有界解码和 SVG 子集验证，导入为原生可编辑 SVG 图层，并按 CSS 顺序与渐变/本地图片交错；无需注册图片素材。当时 URI 限制 8192 bytes、解码 SVG 限制 1 MiB；远程 URL、非 SVG 或不安全 data URL 继续报告诊断。背景几何关键帧和为保证 base64 导出回环而放宽 URI 上限由后续条目补充。MCP 能力发现、API、README 与架构说明已同步。
