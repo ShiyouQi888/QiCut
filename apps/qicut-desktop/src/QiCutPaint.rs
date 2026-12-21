@@ -10101,7 +10101,6 @@ unsafe fn qicut_draw_track_row(
             } else {
                 qicut_fill_clip_gradient(hdc, clip_rect, color);
             }
-            let mut thumbnail_count = 0;
             if track.enabled
                 && clip.enabled
                 && matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
@@ -10121,8 +10120,8 @@ unsafe fn qicut_draw_track_row(
                     visible_clip_end,
                     (clip_right - clip_left).max(0),
                 );
-                thumbnail_count = sample_times.len();
-                let cell_count = thumbnail_count as i32;
+                let has_thumbnails = !sample_times.is_empty();
+                let cell_count = sample_times.len() as i32;
                 let clip_width = (clip_right - clip_left).max(0);
                 for (index, time_us) in sample_times.into_iter().enumerate() {
                     let cell_left = clip_left
@@ -10144,14 +10143,14 @@ unsafe fn qicut_draw_track_row(
                         );
                     }
                 }
-                if thumbnail_count > 0 && clip_right - clip_left > 42 {
+                if has_thumbnails && clip_right - clip_left > 42 {
                     qicut_fill_rect(
                         hdc,
                         RECT {
                             left: clip_left + 2,
-                            top: layout.y + base_height_px - 19,
+                            top: layout.y + 4,
                             right: clip_right - 2,
-                            bottom: layout.y + base_height_px - 4,
+                            bottom: layout.y + 19,
                         },
                         0x00110F0E,
                     );
@@ -10360,11 +10359,7 @@ unsafe fn qicut_draw_track_row(
                 let label = qicut_timeline_clip_label(clip, state);
                 let visible_chars = ((clip_right - clip_left - 12).max(0) / 8) as usize;
                 let label = qicut_timeline_elide_label(&label, visible_chars);
-                let label_y = if thumbnail_count > 0 {
-                    layout.y + base_height_px - 17
-                } else {
-                    track_center_y
-                };
+                let label_y = layout.y + 5;
                 qicut_draw_text(hdc, clip_x + 7, label_y, &label, QICUT_TEXT);
             }
             qicut_draw_timeline_card_border(
@@ -11293,7 +11288,7 @@ unsafe fn qicut_draw_audio_waveform(
     if width < 4 || layout.row_height_px < 9 || source_duration_us == 0 {
         return;
     }
-    let columns = super::qicut_timeline_waveform::qicut_rms_columns(
+    let columns = super::qicut_timeline_waveform::qicut_peak_columns(
         points,
         layout.source_in_us..layout.source_out_us,
         width,
@@ -11320,11 +11315,11 @@ unsafe fn qicut_draw_audio_waveform(
         let center_y = layout.row_y + layout.row_height_px / 2;
         let top_limit = layout.row_y + 4;
         let bottom_limit = layout.row_y + layout.row_height_px - 4;
-        for (index, rms_amplitude) in columns.into_iter().enumerate() {
-            let Some(amplitude) = rms_amplitude else {
+        for (index, bounds) in columns.into_iter().enumerate() {
+            let Some((minimum, maximum)) = bounds else {
                 continue;
             };
-            let amplitude = amplitude.clamp(0.0, 1.0);
+            let amplitude = minimum.abs().max(maximum.abs()).clamp(0.0, 1.0);
             if amplitude == 0.0 || layout.peak_reference <= 0.0 || volume <= 0.0 {
                 continue;
             }

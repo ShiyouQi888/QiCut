@@ -108,8 +108,10 @@ pub(super) fn visible_source(source: Range<u64>, duration: u64, visible: Range<u
     )
 }
 
-#[cfg(test)]
-pub(super) fn peak_columns(
+/// Project analyzed peak bounds into timeline columns without erasing transients.
+/// A peak column follows the timeline's display envelope; RMS stays useful for loudness
+/// analysis, but its average is too quiet for an at-a-glance editing waveform.
+pub(super) fn qicut_peak_columns(
     points: &[QiCutWaveformPoint],
     source: Range<u64>,
     width: usize,
@@ -139,36 +141,6 @@ pub(super) fn peak_columns(
     columns
 }
 
-/// Project window RMS energy into display columns for a readable audio envelope.
-/// Source peaks remain the normalization reference; per-window peaks are too dense to draw
-/// directly at timeline zoom levels because even quiet music bins contain short transients.
-pub(super) fn qicut_rms_columns(
-    points: &[QiCutWaveformPoint],
-    source: Range<u64>,
-    width: usize,
-) -> Vec<Option<f32>> {
-    let mut columns = vec![None; width];
-    let span = u128::from(source.end.saturating_sub(source.start));
-    if span == 0 || width == 0 {
-        return columns;
-    }
-    let project = |time: u64| u128::from(time - source.start) * width as u128;
-    for point in points {
-        let start = point.start_us.max(source.start);
-        let end = point.end_us.min(source.end);
-        if start >= end || !point.rms_amplitude.is_finite() {
-            continue;
-        }
-        let left = (project(start) / span) as usize;
-        let right = project(end).div_ceil(span) as usize;
-        let rms = point.rms_amplitude.clamp(0.0, 1.0);
-        for column in &mut columns[left..right] {
-            *column = Some(column.unwrap_or(0.0_f32).max(rms));
-        }
-    }
-    columns
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,7 +165,7 @@ mod tests {
         let points = [peak(0, 10, 1.0), peak(5, 20, 0.5), peak(25, 40, 0.75)];
         let a = Some((-0.5, 0.5));
         let b = Some((-0.75, 0.75));
-        assert_eq!(peak_columns(&points, 10..30, 4), [a, a, None, b]);
-        assert_eq!(peak_columns(&points, 10..30, 1), [b]);
+        assert_eq!(qicut_peak_columns(&points, 10..30, 4), [a, a, None, b]);
+        assert_eq!(qicut_peak_columns(&points, 10..30, 1), [b]);
     }
 }
