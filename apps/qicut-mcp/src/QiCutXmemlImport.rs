@@ -416,7 +416,17 @@ fn qicut_xmeml_import_clip(
             track_key,
             diagnostics,
         )?;
-        audio_pan = qicut_xmeml_read_audio_pan(clip_item, track_key, diagnostics)?;
+        audio_pan = qicut_xmeml_read_audio_pan(
+            clip_item,
+            source_rate,
+            source_in_us,
+            source_out_us,
+            playback_rate,
+            timeline_duration_us,
+            &mut animations,
+            track_key,
+            diagnostics,
+        )?;
     }
     qicut_xmeml_note_unsupported_effects(clip_item, media_name, track_key, diagnostics);
     let links = clip_item
@@ -457,8 +467,15 @@ fn qicut_xmeml_import_clip(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn qicut_xmeml_read_audio_pan(
     clip_item: Node<'_, '_>,
+    source_rate: QiCutRational,
+    source_in_us: u64,
+    source_out_us: u64,
+    playback_rate: QiCutRational,
+    duration_us: u64,
+    animations: &mut Vec<qicut_project::QiCutAnimationTrack>,
     track_key: &str,
     diagnostics: &mut BTreeSet<String>,
 ) -> Result<f64, String> {
@@ -489,13 +506,53 @@ fn qicut_xmeml_read_audio_pan(
     if !(-1.0..=1.0).contains(&pan) {
         return Err("xmeml audio pan must be between -1 and 1".to_owned());
     }
-    if parameter
+    let mut keyframes = BTreeMap::new();
+    for keyframe in parameter
         .children()
-        .any(|node| node.is_element() && node.tag_name().name() == "keyframe")
+        .filter(|node| node.is_element() && node.tag_name().name() == "keyframe")
     {
-        diagnostics.insert(format!(
-            "xmeml audio pan on '{track_key}' is animated; only its static value was imported."
-        ));
+        let at_frame = qicut_xmeml_required_u64(keyframe, "when")?;
+        let value = qicut_xmeml_required_number(keyframe, "value", "Audio Pan keyframe")?;
+        if !(-1.0..=1.0).contains(&value) {
+            return Err("xmeml Audio Pan keyframe must be between -1 and 1".to_owned());
+        }
+        let source_time = qicut_xmeml_frames_to_us(at_frame, source_rate)?;
+        if source_time < source_in_us || source_time > source_out_us {
+            diagnostics.insert(format!(
+                "An xmeml Audio Pan keyframe on '{track_key}' lies outside its source range and was omitted."
+            ));
+            continue;
+        }
+        let local_time = qicut_xmeml_divide_by_rate(source_time - source_in_us, playback_rate)?;
+        if local_time <= duration_us {
+            keyframes.insert(local_time, value);
+        }
+        if qicut_xmeml_child(keyframe, "interpolation").is_some()
+            || qicut_xmeml_child(keyframe, "bezierinhandle").is_some()
+            || qicut_xmeml_child(keyframe, "bezierouthandle").is_some()
+        {
+            diagnostics
+                .insert("xmeml audio pan keyframe interpolation was mapped to linear.".to_owned());
+        }
+        if keyframes.len() > 2_048 {
+            return Err(
+                "xmeml Audio Pan automation exceeds QiCut's 2048-keyframe limit".to_owned(),
+            );
+        }
+    }
+    if !keyframes.is_empty() {
+        animations.push(qicut_project::QiCutAnimationTrack {
+            property: QiCutAnimatedProperty::AudioPan,
+            keyframes: keyframes
+                .into_iter()
+                .map(|(at_us, value)| QiCutKeyframe {
+                    at_us,
+                    value: QiCutValue::Scalar { value },
+                    easing: QiCutEasing::Linear,
+                    bezier: None,
+                })
+                .collect(),
+        });
     }
     Ok(pan)
 }

@@ -512,6 +512,7 @@ fn qicut_motion_graph_property_bounds(
         }
         QiCutAnimatedProperty::Opacity => Some((0.0, 1.0)),
         QiCutAnimatedProperty::AudioGain => Some((0.0, 100.0)),
+        QiCutAnimatedProperty::AudioPan => Some((-1.0, 1.0)),
         QiCutAnimatedProperty::MaskPosition => Some((-500.0, 600.0)),
         QiCutAnimatedProperty::MaskSize => Some((0.5, 1_000.0)),
         QiCutAnimatedProperty::TextGradientPosition => Some((-10_000.0, 10_000.0)),

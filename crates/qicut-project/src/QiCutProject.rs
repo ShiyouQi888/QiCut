@@ -3472,6 +3472,8 @@ pub enum QiCutAnimatedProperty {
     Opacity,
     /// Linear clip gain multiplier; zero is silence and one is unity gain.
     AudioGain,
+    /// Stereo balance from full left (-1) through center (0) to full right (1).
+    AudioPan,
     MaskPosition,
     MaskSize,
     MaskRotationDeg,
@@ -7372,9 +7374,12 @@ fn validate_clip_animations(
             track_kind,
             QiCutTrackKind::Video | QiCutTrackKind::Overlay | QiCutTrackKind::Audio
         );
-        let supports_audio_gain =
-            is_audio_capable_track && animation.property == QiCutAnimatedProperty::AudioGain;
-        if !(supports_audio_gain
+        let supports_audio_mix_animation = is_audio_capable_track
+            && matches!(
+                animation.property,
+                QiCutAnimatedProperty::AudioGain | QiCutAnimatedProperty::AudioPan
+            );
+        if !(supports_audio_mix_animation
             || (is_visual_track
                 && (animation.property.is_drop_shadow()
                     || matches!(

@@ -880,14 +880,18 @@ fn qicut_fcpxml_import_media_item(
         qicut_fcpxml_read_opacity_keys(item, &timing, &mut animations, diagnostics)?;
     }
     let audio_pan = if asset.kind == QiCutAssetKind::Image {
-        if qicut_fcpxml_read_audio_pan(item, diagnostics)?.abs() > f64::EPSILON {
+        let mut image_pan_animations = Vec::new();
+        if qicut_fcpxml_read_audio_pan(item, &timing, &mut image_pan_animations, diagnostics)?.abs()
+            > f64::EPSILON
+            || !image_pan_animations.is_empty()
+        {
             diagnostics.insert(
                 "FCPXML pan on an image clip has no audio stream and was omitted.".to_owned(),
             );
         }
         0.0
     } else {
-        qicut_fcpxml_read_audio_pan(item, diagnostics)?
+        qicut_fcpxml_read_audio_pan(item, &timing, &mut animations, diagnostics)?
     };
     let (audio_gain, audio_fade_in_us, audio_fade_out_us) = match asset.kind {
         QiCutAssetKind::Audio => qicut_fcpxml_read_audio_gain(item, &timing, diagnostics)?,
@@ -1794,6 +1798,8 @@ fn qicut_fcpxml_read_audio_gain(
 
 fn qicut_fcpxml_read_audio_pan(
     node: &QiCutXmlNode,
+    timing: &QiCutFcpxmlTiming,
+    animations: &mut Vec<QiCutAnimationTrack>,
     diagnostics: &mut BTreeSet<String>,
 ) -> Result<f64, String> {
     let panners = node
@@ -1808,26 +1814,89 @@ fn qicut_fcpxml_read_audio_pan(
     let Some(panner) = panners.first() else {
         return Ok(0.0);
     };
-    if panner.attribute("mode") != Some("1") || panner.children().next().is_some() {
+    if panner.attribute("mode") != Some("1") {
         diagnostics.insert(
-            "FCPXML audio panner is not a static Stereo Left/Right adjustment; it was omitted."
-                .to_owned(),
+            "FCPXML audio panner is not a Stereo Left/Right adjustment; it was omitted.".to_owned(),
         );
         return Ok(0.0);
     }
+    let amount_parameter = panner.children().find(|child| {
+        child.is_element()
+            && child.tag_name().name() == "param"
+            && child.attribute("name") == Some("amount")
+    });
     let amount = panner
         .attribute("amount")
+        .or_else(|| amount_parameter.and_then(|parameter| parameter.attribute("value")))
         .map(|value| qicut_fcpxml_finite_value(value, "audio pan amount"))
         .transpose()?
         .unwrap_or(0.0);
-    if (-100.0..=100.0).contains(&amount) {
-        Ok(amount / 100.0)
-    } else {
+    if !(-100.0..=100.0).contains(&amount) {
         diagnostics.insert(
             "FCPXML stereo audio pan is outside the -100..=100 range and was omitted.".to_owned(),
         );
-        Ok(0.0)
+        return Ok(0.0);
     }
+    let Some(animation) = amount_parameter.and_then(|parameter| {
+        parameter
+            .descendants()
+            .find(|child| child.is_element() && child.tag_name().name() == "keyframeAnimation")
+    }) else {
+        return Ok(amount / 100.0);
+    };
+    let source_end = timing
+        .source_in_us
+        .checked_add(qicut_fcpxml_multiply_by_rate(
+            timing.duration_us,
+            timing.playback_rate,
+        )?)
+        .ok_or_else(|| "FCPXML audio pan source range overflows".to_owned())?;
+    let mut keys = BTreeMap::new();
+    for key in animation
+        .children()
+        .filter(|child| child.is_element() && child.tag_name().name() == "keyframe")
+    {
+        let time = qicut_fcpxml_time_attribute(key, "time")?;
+        let value = qicut_fcpxml_finite_value(
+            qicut_xml_required_attribute(key, "value")?,
+            "audio pan keyframe",
+        )?;
+        if !(-100.0..=100.0).contains(&value) {
+            return Err("FCPXML audio pan keyframes must be between -100 and 100".to_owned());
+        }
+        if time < timing.source_in_us || time > source_end {
+            diagnostics.insert(
+                "FCPXML audio pan keyframes outside the clip source range were omitted.".to_owned(),
+            );
+            continue;
+        }
+        if key
+            .attribute("interp")
+            .is_some_and(|interpolation| interpolation != "linear")
+        {
+            diagnostics.insert("FCPXML audio pan interpolation was mapped to linear.".to_owned());
+        }
+        let at_us = qicut_fcpxml_divide_by_rate(time - timing.source_in_us, timing.playback_rate)?;
+        keys.insert(at_us, value / 100.0);
+        if keys.len() > 2048 {
+            return Err("FCPXML audio pan exceeds 2048 keyframes".to_owned());
+        }
+    }
+    if !keys.is_empty() {
+        animations.push(QiCutAnimationTrack {
+            property: QiCutAnimatedProperty::AudioPan,
+            keyframes: keys
+                .into_iter()
+                .map(|(at_us, value)| QiCutKeyframe {
+                    at_us,
+                    value: QiCutValue::Scalar { value },
+                    easing: QiCutEasing::Linear,
+                    bezier: None,
+                })
+                .collect(),
+        });
+    }
+    Ok(amount / 100.0)
 }
 
 fn qicut_fcpxml_db_gain(amount: &str) -> Result<f64, String> {

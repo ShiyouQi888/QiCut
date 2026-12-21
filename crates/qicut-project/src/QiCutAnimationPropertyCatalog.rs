@@ -288,6 +288,20 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
             "Linear, Hold, and Bezier interpolate using the same clip-local timebase as other animation tracks."
         ),
         descriptor!(
+            Property::AudioPan,
+            "audio_pan",
+            QICUT_CLIP_TARGET_ONLY,
+            "scalar",
+            "stereo_balance_minus1_to_1",
+            Rule::Scalar {
+                minimum: Some(-1.0),
+                maximum: Some(1.0)
+            },
+            r#"{"kind":"scalar","value":0}"#,
+            "Audio, video, or overlay clip with a rendered audio stream; -1 is full left, 0 is center, and 1 is full right.",
+            "Linear, Hold, and Bezier interpolate using the same clip-local timebase as other animation tracks."
+        ),
+        descriptor!(
             Property::MaskPosition,
             "mask_position",
             QICUT_BOTH_VISUAL_TARGETS,

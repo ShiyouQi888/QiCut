@@ -4361,7 +4361,7 @@ unsafe fn qicut_draw_inspector_content(
             );
         }
         if supports_visual
-            || qicut_editor::qicut_selected_clip_supports_audio_gain_animation_in_state(state)
+            || qicut_editor::qicut_selected_clip_supports_audio_animation_in_state(state)
         {
             qicut_draw_inspector_mode_tabs(hdc, state, left, right);
             match state.inspector_mode {
@@ -10613,6 +10613,7 @@ fn qicut_timeline_keyframe_color(property: QiCutAnimatedProperty) -> COLORREF {
         | QiCutAnimatedProperty::RotationYDeg => QICUT_ACCENT,
         QiCutAnimatedProperty::Opacity
         | QiCutAnimatedProperty::AudioGain
+        | QiCutAnimatedProperty::AudioPan
         | QiCutAnimatedProperty::Text => QICUT_WAVEFORM,
         QiCutAnimatedProperty::FaceRetouch { .. }
         | QiCutAnimatedProperty::FaceRetouchColor { .. } => QICUT_VIDEO_TRACK,
@@ -10663,6 +10664,7 @@ fn qicut_timeline_motion_property_label(property: QiCutAnimatedProperty) -> &'st
         QiCutAnimatedProperty::RotationYDeg => "Rotate Y",
         QiCutAnimatedProperty::Opacity => "Opacity",
         QiCutAnimatedProperty::AudioGain => "Audio gain",
+        QiCutAnimatedProperty::AudioPan => "Audio pan",
         QiCutAnimatedProperty::MaskPosition => "Mask pos",
         QiCutAnimatedProperty::MaskSize => "Mask size",
         QiCutAnimatedProperty::TextGradientPosition => "Gradient position",

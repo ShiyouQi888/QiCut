@@ -1429,6 +1429,7 @@ fn qicut_openfilm_animation_property_name(property: QiCutAnimatedProperty) -> Op
         QiCutAnimatedProperty::FaceRetouch { parameter } => return Some(parameter.catalog_id()),
         QiCutAnimatedProperty::FaceRetouchColor { pigment } => return Some(pigment.catalog_id()),
         QiCutAnimatedProperty::AudioGain
+        | QiCutAnimatedProperty::AudioPan
         | QiCutAnimatedProperty::MaskPosition
         | QiCutAnimatedProperty::MaskSize
         | QiCutAnimatedProperty::MaskRotationDeg
@@ -1808,6 +1809,7 @@ fn qicut_openfilm_animation_declaration(
             )
         }
         QiCutAnimatedProperty::AudioGain
+        | QiCutAnimatedProperty::AudioPan
         | QiCutAnimatedProperty::MaskPosition
         | QiCutAnimatedProperty::MaskSize
         | QiCutAnimatedProperty::MaskRotationDeg

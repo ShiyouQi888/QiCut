@@ -1072,8 +1072,11 @@ unsafe extern "system" fn qicut_window_proc(
                     && notification == CBN_SELCHANGE as u16
                 {
                     if qicut_editor::qicut_selected_clip_is_composition()
-                        && qicut_selected_keyframe_property(hwnd)
-                            == qicut_project::QiCutAnimatedProperty::AudioGain
+                        && matches!(
+                            qicut_selected_keyframe_property(hwnd),
+                            qicut_project::QiCutAnimatedProperty::AudioGain
+                                | qicut_project::QiCutAnimatedProperty::AudioPan
+                        )
                     {
                         qicut_set_keyframe_property(
                             hwnd,
@@ -4093,6 +4096,8 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
     }
     let audio_gain_label = qicut_wide("Audio gain (0–100×)");
     unsafe { SendMessageW(combo, CB_ADDSTRING, 0, audio_gain_label.as_ptr() as LPARAM) };
+    let audio_pan_label = qicut_wide("Audio pan (L −1 / C 0 / R +1)");
+    unsafe { SendMessageW(combo, CB_ADDSTRING, 0, audio_pan_label.as_ptr() as LPARAM) };
     unsafe { SendMessageW(combo, CB_SETCURSEL, 0, 0) };
 
     let easing_combo = unsafe {
@@ -5925,7 +5930,7 @@ unsafe fn qicut_layout_keyframe_controls(hwnd: HWND) {
             state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Animation
         })
         && (qicut_editor::qicut_selected_clip_supports_visual_properties()
-            || qicut_editor::qicut_selected_clip_supports_audio_gain_animation());
+            || qicut_editor::qicut_selected_clip_supports_audio_animation());
     let combo = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_KEYFRAME_PROPERTY)) };
     let layer_control = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_TEXT_ANIMATION_LAYER)) };
     let easing_combo = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_KEYFRAME_EASING)) };
@@ -6828,6 +6833,7 @@ unsafe fn qicut_selected_keyframe_property(hwnd: HWND) -> qicut_project::QiCutAn
             index: (index - 93) as u8,
         },
         109 => qicut_project::QiCutAnimatedProperty::AudioGain,
+        110 => qicut_project::QiCutAnimatedProperty::AudioPan,
         _ => qicut_project::QiCutAnimatedProperty::Position,
     }
 }
@@ -6846,6 +6852,7 @@ unsafe fn qicut_set_keyframe_property(hwnd: HWND, property: qicut_project::QiCut
         qicut_project::QiCutAnimatedProperty::RotationYDeg => 6,
         qicut_project::QiCutAnimatedProperty::Opacity => 7,
         qicut_project::QiCutAnimatedProperty::AudioGain => 109,
+        qicut_project::QiCutAnimatedProperty::AudioPan => 110,
         qicut_project::QiCutAnimatedProperty::FilterBrightness => 8,
         qicut_project::QiCutAnimatedProperty::FilterContrast => 9,
         qicut_project::QiCutAnimatedProperty::FilterSaturation => 10,
@@ -16248,7 +16255,7 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
         }
         return true;
     }
-    if visual_properties || qicut_editor::qicut_selected_clip_supports_audio_gain_animation() {
+    if visual_properties || qicut_editor::qicut_selected_clip_supports_audio_animation() {
         let in_transform_header = visual_properties
             && qicut_editor::qicut_lock_state().is_some_and(|state| {
                 state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Transform

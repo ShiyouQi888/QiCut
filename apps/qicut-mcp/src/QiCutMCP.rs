@@ -8261,6 +8261,7 @@ impl QiCutMcpServer {
                 "supported_audio_clip_controls": {
                     "gain": "clip.add.audio_gain and clip.set_state.audio_gain; linear multiplier",
                     "pan": "clip.add.audio_pan and clip.set_state.audio_pan; -1 is left, 0 is center, 1 is right",
+                    "pan_animation": "animation.property.catalog exposes clip-only audio_pan scalar keyframes from -1 (left) through 0 (center) to 1 (right); the shared audio render graph applies them before track pan",
                     "track_gain": "track.set_audio_mix.gain; linear multiplier 0..100 applied after clip gain and animation",
                     "track_pan": "track.set_audio_mix.pan; -1 is left, 0 is center, 1 is right, applied after clip pan"
                 },

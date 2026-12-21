@@ -11307,17 +11307,48 @@ fn qicut_audio_filter(
     } else {
         filter.push_str(&format!(",volume={audio_gain}"));
     }
-    for pan in [clip.audio_pan, schedule.track_pan] {
-        if pan.abs() > f64::EPSILON {
-            filter.push_str(&format!(
-                ",aformat=channel_layouts=stereo,stereotools=balance_out={pan:.6}"
-            ));
+    let audio_pan_track = clip
+        .animations
+        .iter()
+        .find(|track| track.property == QiCutAnimatedProperty::AudioPan);
+    let animated_pan = audio_pan_track.and_then(|track| {
+        let animation_time = format!("(t+{})", qicut_seconds(clip.animation_offset_us));
+        qicut_animation_expression(track, &animation_time, QiCutAnimationComponent::Scalar)
+    });
+    let mut pan_output_chain = false;
+    if let Some(expression) = animated_pan {
+        let left = format!("qicut_pan_left_{audio_index}");
+        let right = format!("qicut_pan_right_{audio_index}");
+        let input_label = format!("qicut_pan_input_{audio_index}");
+        let merged = format!("qicut_pan_merged_{audio_index}");
+        let pan = qicut_escape_filter_expression(&expression);
+        filter.push_str(&format!(
+            ",aformat=channel_layouts=stereo[{input_label}];[{input_label}]channelsplit=channel_layout=stereo[{left}][{right}];[{left}]volume='max(0,min(1,1-({pan})))':eval=frame[qicut_pan_left_balanced_{audio_index}];[{right}]volume='max(0,min(1,1+({pan})))':eval=frame[qicut_pan_right_balanced_{audio_index}];[qicut_pan_left_balanced_{audio_index}][qicut_pan_right_balanced_{audio_index}]amerge=inputs=2[{merged}];[{merged}]"
+        ));
+        pan_output_chain = true;
+    } else if clip.audio_pan.abs() > f64::EPSILON {
+        filter.push_str(&format!(
+            ",aformat=channel_layouts=stereo,stereotools=balance_out={:.6}",
+            clip.audio_pan
+        ));
+    }
+    if schedule.track_pan.abs() > f64::EPSILON {
+        if !pan_output_chain {
+            filter.push(',');
         }
+        filter.push_str(&format!(
+            "aformat=channel_layouts=stereo,stereotools=balance_out={:.6}",
+            schedule.track_pan
+        ));
+        pan_output_chain = false;
     }
     let delay_samples =
         u128::from(schedule.timeline_start_us) * u128::from(schedule.sample_rate_hz) / 1_000_000;
+    if !pan_output_chain {
+        filter.push(',');
+    }
     filter.push_str(&format!(
-        ",adelay=delays={delay_samples}S:all=1[a{audio_index}]"
+        "adelay=delays={delay_samples}S:all=1[a{audio_index}]"
     ));
     filter
 }
@@ -14018,6 +14049,9 @@ fn qicut_animation_expression(
         }
         (QiCutAnimatedProperty::AudioGain, QiCutAnimationComponent::Scalar) => {
             format!("max(0,min(100,({expression})))")
+        }
+        (QiCutAnimatedProperty::AudioPan, QiCutAnimationComponent::Scalar) => {
+            format!("max(-1,min(1,({expression})))")
         }
         _ => expression,
     })

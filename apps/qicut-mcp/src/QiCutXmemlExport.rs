@@ -540,9 +540,7 @@ fn qicut_xmeml_write_clip(
         if (clip.audio_gain - 1.0).abs() > 1e-6 || !fade_keys.is_empty() {
             qicut_xmeml_write_audio_levels(output, clip.audio_gain, &fade_keys, indent + 2);
         }
-        if clip.audio_pan.abs() > 1e-6 {
-            qicut_xmeml_write_audio_pan(output, clip.audio_pan, indent + 2);
-        }
+        qicut_xmeml_write_audio_pan(output, clip, file.source_rate, indent + 2, diagnostics)?;
     } else {
         qicut_xmeml_write_motion(output, clip, file, sequence, diagnostics, indent + 2)?;
         qicut_xmeml_write_opacity(output, clip, file.source_rate, indent + 2)?;
@@ -1237,7 +1235,21 @@ fn qicut_xmeml_write_audio_levels(
     ]);
 }
 
-fn qicut_xmeml_write_audio_pan(output: &mut Vec<String>, pan: f64, indent: usize) {
+fn qicut_xmeml_write_audio_pan(
+    output: &mut Vec<String>,
+    clip: &QiCutClip,
+    source_rate: QiCutRational,
+    indent: usize,
+    diagnostics: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    let track = clip
+        .animations
+        .iter()
+        .find(|track| track.property == qicut_project::QiCutAnimatedProperty::AudioPan)
+        .filter(|track| !track.keyframes.is_empty());
+    if track.is_none() && clip.audio_pan.abs() <= 1e-6 {
+        return Ok(());
+    }
     let pad = " ".repeat(indent);
     let pad2 = " ".repeat(indent + 2);
     let pad4 = " ".repeat(indent + 4);
@@ -1255,11 +1267,81 @@ fn qicut_xmeml_write_audio_pan(output: &mut Vec<String>, pan: f64, indent: usize
         format!("{pad6}<parameterid>pan</parameterid>"),
         format!("{pad6}<valuemin>-1</valuemin>"),
         format!("{pad6}<valuemax>1</valuemax>"),
-        format!("{pad6}<value>{}</value>", qicut_xmeml_number(pan)),
+        format!(
+            "{pad6}<value>{}</value>",
+            qicut_xmeml_number(clip.audio_pan)
+        ),
+    ]);
+    if let Some(track) = track {
+        let duration = clip
+            .timeline_duration_us()
+            .ok_or_else(|| format!("Clip '{}' has an invalid audio pan duration", clip.id))?;
+        let offset = clip.animation_offset_us;
+        let end = offset.saturating_add(duration);
+        let mut times = BTreeSet::from([offset, end]);
+        for key in &track.keyframes {
+            if (offset..=end).contains(&key.at_us) {
+                times.insert(key.at_us);
+            }
+        }
+        for pair in track.keyframes.windows(2) {
+            if pair[1].at_us <= offset || pair[0].at_us >= end {
+                continue;
+            }
+            if pair[0].easing == qicut_project::QiCutEasing::Bezier {
+                for step in 1..32u64 {
+                    let time = pair[0].at_us.saturating_add(
+                        ((u128::from(pair[1].at_us - pair[0].at_us) * u128::from(step)) / 32)
+                            as u64,
+                    );
+                    if (offset..=end).contains(&time) {
+                        times.insert(time);
+                    }
+                }
+                diagnostics.insert(format!(
+                    "Clip '{}' audio pan Bezier curves are sampled into xmeml linear keys.",
+                    clip.id
+                ));
+            } else if pair[0].easing == qicut_project::QiCutEasing::Hold {
+                let frame_us = (1_000_000u64 * u64::from(source_rate.denominator)
+                    / u64::from(source_rate.numerator))
+                .max(1);
+                let time = pair[1].at_us.saturating_sub(frame_us);
+                if (offset..=end).contains(&time) {
+                    times.insert(time);
+                }
+                diagnostics.insert(format!(
+                    "Clip '{}' audio pan hold keys are approximated at source frame boundaries.",
+                    clip.id
+                ));
+            }
+        }
+        let mut frames = BTreeMap::new();
+        for time in times {
+            let Some(qicut_project::QiCutValue::Scalar { value }) = track.sample(time) else {
+                continue;
+            };
+            let source_time = qicut_xmeml_source_time_at(clip, time.saturating_sub(offset))?;
+            frames.insert(
+                qicut_xmeml_frame(source_time, source_rate)?,
+                value.clamp(-1.0, 1.0),
+            );
+        }
+        for (frame, value) in frames {
+            output.extend([
+                format!("{pad6}<keyframe>"),
+                format!("{pad6}  <when>{frame}</when>"),
+                format!("{pad6}  <value>{}</value>", qicut_xmeml_number(value)),
+                format!("{pad6}</keyframe>"),
+            ]);
+        }
+    }
+    output.extend([
         format!("{pad4}</parameter>"),
         format!("{pad2}</effect>"),
         format!("{pad}</filter>"),
     ]);
+    Ok(())
 }
 
 fn qicut_xmeml_write_speed(

@@ -863,6 +863,7 @@ fn qicut_fcpxml_clip_lines(
                 source_in_us,
                 timeline_duration_us,
                 local_clip_offset_us,
+                diagnostics,
             )?);
             lines.push("                  </audio>".to_owned());
         }
@@ -904,6 +905,7 @@ fn qicut_fcpxml_clip_lines(
             source_in_us,
             timeline_duration_us,
             local_clip_offset_us,
+            diagnostics,
         )?);
         lines.push("              </audio>".to_owned());
     }
@@ -1071,14 +1073,24 @@ fn qicut_fcpxml_visual_adjustments(
             qicut_fcpxml_comment(&clip.id)
         ));
     }
-    if clip.animations.iter().any(|track| {
-        !matches!(
-            track.property,
-            qicut_project::QiCutAnimatedProperty::Position
-                | qicut_project::QiCutAnimatedProperty::Scale
-                | qicut_project::QiCutAnimatedProperty::RotationDeg
-                | qicut_project::QiCutAnimatedProperty::Opacity
-        )
+    let has_audio_pan = clip.audio_pan.abs() > f64::EPSILON
+        || clip
+            .animations
+            .iter()
+            .any(|track| track.property == qicut_project::QiCutAnimatedProperty::AudioPan);
+    if has_audio_pan && resource.media.audio_channels.is_none() {
+        diagnostics.insert(format!(
+            "Clip '{}' uses audio pan but has no audio stream in the FCPXML media resource.",
+            qicut_fcpxml_comment(&clip.id)
+        ));
+    }
+    if clip.animations.iter().any(|track| !match track.property {
+        qicut_project::QiCutAnimatedProperty::Position
+        | qicut_project::QiCutAnimatedProperty::Scale
+        | qicut_project::QiCutAnimatedProperty::RotationDeg
+        | qicut_project::QiCutAnimatedProperty::Opacity => true,
+        qicut_project::QiCutAnimatedProperty::AudioPan => resource.media.audio_channels.is_some(),
+        _ => false,
     }) {
         diagnostics.insert(format!(
             "Clip '{}' has animation tracks that FCPXML export does not preserve.",
@@ -1252,9 +1264,52 @@ fn qicut_fcpxml_audio_adjustments(
     source_in_us: u64,
     timeline_duration_us: u64,
     local_clip_offset_us: u64,
+    diagnostics: &mut BTreeSet<String>,
 ) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
-    if clip.audio_pan.abs() > f64::EPSILON {
+    let pan_track = clip
+        .animations
+        .iter()
+        .find(|track| track.property == qicut_project::QiCutAnimatedProperty::AudioPan)
+        .filter(|track| !track.keyframes.is_empty());
+    if let Some(track) = pan_track {
+        let times = qicut_fcpxml_animation_times(
+            track,
+            clip.animation_offset_us
+                .saturating_add(local_clip_offset_us),
+            timeline_duration_us,
+            diagnostics,
+            &clip.id,
+        );
+        let mut keys = Vec::new();
+        for local in times {
+            let Some(qicut_project::QiCutValue::Scalar { value }) = track.sample(
+                clip.animation_offset_us
+                    .saturating_add(local_clip_offset_us)
+                    .saturating_add(local),
+            ) else {
+                continue;
+            };
+            let source_time = source_in_us
+                .checked_add(qicut_fcpxml_multiply_by_rate(
+                    local_clip_offset_us.saturating_add(local),
+                    clip.playback_rate,
+                )?)
+                .ok_or_else(|| format!("Clip '{}' audio pan source time overflows", clip.id))?;
+            keys.push(format!(
+                "                    <keyframe time=\"{}\" value=\"{}\" interp=\"linear\"/>",
+                qicut_fcpxml_time(source_time),
+                qicut_fcpxml_decimal(value.clamp(-1.0, 1.0) * 100.0),
+            ));
+        }
+        if !keys.is_empty() {
+            lines.push(format!(
+                "                <adjust-panner mode=\"1\" amount=\"{}\"><param name=\"amount\"><keyframeAnimation>\n{}\n                </keyframeAnimation></param></adjust-panner>",
+                qicut_fcpxml_decimal(clip.audio_pan * 100.0),
+                keys.join("\n")
+            ));
+        }
+    } else if clip.audio_pan.abs() > f64::EPSILON {
         lines.push(format!(
             "                <adjust-panner mode=\"1\" amount=\"{}\"/>",
             qicut_fcpxml_decimal(clip.audio_pan * 100.0)
