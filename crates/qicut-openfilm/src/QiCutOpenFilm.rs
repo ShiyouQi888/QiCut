@@ -12,6 +12,8 @@ mod qicut_openfilm_animation_export;
 mod qicut_openfilm_clip_path;
 #[path = "QiCutOpenFilmCompositionExport.rs"]
 mod qicut_openfilm_composition_export;
+#[path = "QiCutOpenFilmCounters.rs"]
+mod qicut_openfilm_counters;
 #[path = "QiCutOpenFilmCssLayout.rs"]
 mod qicut_openfilm_css_layout;
 #[path = "QiCutOpenFilmEffectLibrary.rs"]
@@ -101,6 +103,10 @@ pub use qicut_openfilm_animation_export::{
 use qicut_openfilm_clip_path::{
     QiCutOpenFilmClipPath, QiCutOpenFilmClipPathRectGeometry, qicut_parse_openfilm_clip_path,
     qicut_parse_openfilm_rect_clip_path_animation_value,
+};
+use qicut_openfilm_counters::{
+    QiCutStaticPageCounterSnapshots, QiCutStaticPageGeneratedContent,
+    qicut_parse_static_page_generated_content, qicut_static_page_counter_snapshots,
 };
 use qicut_openfilm_css_layout::{
     qicut_expand_page_font_shorthand, qicut_page_computed_font_size_px, qicut_page_parse_font_size,
@@ -3448,10 +3454,17 @@ impl QiCutOpenFilmImporter {
                 ),
             );
         }
+        let counter_snapshots = qicut_static_page_counter_snapshots(
+            &page.nodes,
+            &css_node_styles,
+            &css_rules,
+            &mut page.diagnostics,
+        );
         qicut_append_static_page_pseudo_layers(
             QiCutStaticPagePseudoLayerContext {
                 nodes: &page.nodes,
                 node_styles: &css_node_styles,
+                counter_snapshots: &counter_snapshots,
                 rules: &css_rules,
                 keyframes: &css_keyframes,
                 duration_us: page_duration_us,
@@ -16852,6 +16865,7 @@ fn qicut_css_page_node_styles(
 struct QiCutStaticPagePseudoLayerContext<'a> {
     nodes: &'a [QiCutOpenFilmNode],
     node_styles: &'a [Vec<(String, String)>],
+    counter_snapshots: &'a QiCutStaticPageCounterSnapshots,
     rules: &'a [QiCutCssRule],
     keyframes: &'a [QiCutCssKeyframes],
     duration_us: u64,
@@ -16871,11 +16885,6 @@ struct QiCutStaticPageImageAssetContext<'a> {
     media_infos: &'a mut HashMap<String, QiCutMediaInfo>,
 }
 
-enum QiCutStaticPageGeneratedContent {
-    Text(String),
-    Image(String),
-}
-
 async fn qicut_append_static_page_pseudo_layers(
     context: QiCutStaticPagePseudoLayerContext<'_>,
     asset_context: QiCutStaticPageImageAssetContext<'_>,
@@ -16887,6 +16896,7 @@ async fn qicut_append_static_page_pseudo_layers(
     let QiCutStaticPagePseudoLayerContext {
         nodes,
         node_styles,
+        counter_snapshots,
         rules,
         keyframes,
         duration_us,
@@ -16932,9 +16942,16 @@ async fn qicut_append_static_page_pseudo_layers(
                 // value is normal). The inherited host declarations alone are not a pseudo-element.
                 continue;
             };
-            let generated_content = match qicut_parse_static_css_generated_content(
+            let counters = match pseudo_element {
+                QiCutCssPseudoElement::Before => counter_snapshots.before.get(node_index),
+                QiCutCssPseudoElement::After => counter_snapshots.after.get(node_index),
+            }
+            .cloned()
+            .unwrap_or_default();
+            let generated_content = match qicut_parse_static_page_generated_content(
                 content_value,
                 &node.element.attrs,
+                &counters,
             ) {
                 Ok(Some(content)) => content,
                 Ok(None) => continue,
@@ -17799,78 +17816,6 @@ fn qicut_css_page_pseudo_declarations(
     );
     qicut_resolve_css_custom_properties(&mut declarations);
     declarations
-}
-
-fn qicut_parse_static_css_generated_content(
-    value: &str,
-    attributes: &HashMap<String, String>,
-) -> Result<Option<QiCutStaticPageGeneratedContent>, String> {
-    let value = value.trim();
-    if value.eq_ignore_ascii_case("none") || value.eq_ignore_ascii_case("normal") {
-        return Ok(None);
-    }
-    let bytes = value.as_bytes();
-    if bytes.len() >= 2 && matches!(bytes[0], b'\'' | b'"') && bytes.last() == Some(&bytes[0]) {
-        let mut chars = value[1..value.len() - 1].chars().peekable();
-        let mut content = String::new();
-        while let Some(character) = chars.next() {
-            if character != '\\' {
-                if character == '\n' || character == '\r' {
-                    return Err(
-                        "CSS generated strings cannot contain an unescaped newline".to_owned()
-                    );
-                }
-                content.push(character);
-                continue;
-            }
-            let Some(escaped) = chars.next() else {
-                continue;
-            };
-            if escaped == '\n' || escaped == '\r' {
-                continue;
-            }
-            if escaped.is_ascii_hexdigit() {
-                let mut digits = String::from(escaped);
-                while digits.len() < 6 && chars.peek().is_some_and(|next| next.is_ascii_hexdigit())
-                {
-                    if let Some(next) = chars.next() {
-                        digits.push(next);
-                    }
-                }
-                if chars.peek().is_some_and(|next| next.is_ascii_whitespace()) {
-                    let _ = chars.next();
-                }
-                let codepoint = u32::from_str_radix(&digits, 16).unwrap_or(0xfffd);
-                content.push(char::from_u32(codepoint).unwrap_or('\u{fffd}'));
-            } else {
-                content.push(escaped);
-            }
-        }
-        return Ok(Some(QiCutStaticPageGeneratedContent::Text(content)));
-    }
-    if let Some(attribute_name) = value
-        .strip_prefix("attr(")
-        .and_then(|value| value.strip_suffix(')'))
-    {
-        let attribute_name = attribute_name.trim();
-        if !attribute_name.is_empty()
-            && attribute_name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b':'))
-        {
-            return Ok(attributes
-                .get(attribute_name)
-                .cloned()
-                .map(QiCutStaticPageGeneratedContent::Text));
-        }
-    }
-    if let Some(source) = qicut_parse_static_css_url(value)? {
-        return Ok(Some(QiCutStaticPageGeneratedContent::Image(source)));
-    }
-    Err(
-        "only quoted CSS strings, attr(name), and one local url() image are supported as static pseudo-element content"
-            .to_owned(),
-    )
 }
 
 fn qicut_parse_static_css_url(value: &str) -> Result<Option<String>, String> {
