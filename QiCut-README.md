@@ -8,6 +8,8 @@ The current code is an early foundation, not a completed OpenFilm replacement. T
 
 ## Current implementation
 
+- The native Win32 Edit workspace keeps project media, the Program monitor, clip inspector, and multitrack timeline in the supplied three-panel layout. Project-bin image/video thumbnails now clip to consistent rounded corners and place source-duration badges inside the image bounds; search, folder navigation, selection, sorting, and content remain driven by the open project.
+
 - Static OpenFilm title-page CSS Grid supports row and column auto-flow, one bounded `repeat(auto-fill, …)` or `repeat(auto-fit, …)` per axis alongside explicit tracks, and rectangular named areas. Named grid lines, named repeat lines, malformed/nonrectangular areas, and dense auto-flow remain migration diagnostics. The repeat pattern accepts one or more fixed-size tracks, including fixed lengths and `minmax(fixed, fixed/fr)` tracks. Count calculation includes the explicit tracks, pattern width, and CSS gap, with at most 12 resolved tracks per axis. `auto-fill` keeps unused tracks and gutters; `auto-fit` collapses empty tracks and their gutters before distributing free space. Quoted `grid-template-areas` rows map to `grid-area: name`, up to 12×12 cells.
 
 - The OpenFilm static-page importer decodes bounded CSS escapes in declaration property names, custom-property names, `var()` names, and unquoted declaration values, including punctuation and whitespace. Escapes inside `url()` paths stay intact for the local URL parser; quoted values remain for property-specific parsers. Hex escapes support one to six digits and optional terminating whitespace. MCP exposes the boundary in `engine.capabilities.openfilm_static_pages.css_declaration_escapes`.

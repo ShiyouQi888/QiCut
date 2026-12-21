@@ -2112,17 +2112,23 @@ unsafe fn qicut_draw_media_panel(
                         right: x + cell_width - 8,
                         bottom: y + 2 + super::qicut_media_image_height(panel_width),
                     };
-                    qicut_fill_rect(
+                    qicut_fill_round_rect(
                         hdc,
                         image,
                         if selected { QICUT_ACCENT } else { QICUT_PANEL },
+                        super::qicut_workspace_layout::QICUT_MEDIA_CARD_RADIUS_PX * 2,
                     );
                     if let Some(frame) = state.media_thumbnail_cache.get(&(
                         asset.id.clone(),
                         asset.relative_path.clone(),
                         0,
                     )) {
-                        qicut_draw_frame_cover(hdc, frame, &image);
+                        qicut_draw_frame_cover_rounded(
+                            hdc,
+                            frame,
+                            &image,
+                            super::qicut_workspace_layout::QICUT_MEDIA_CARD_RADIUS_PX,
+                        );
                     } else {
                         qicut_draw_text(
                             hdc,
@@ -2139,15 +2145,20 @@ unsafe fn qicut_draw_media_panel(
                     if let Some(duration) = asset.duration_us {
                         let seconds = duration / 1_000_000;
                         let badge = RECT {
-                            left: (image.right - 42).max(image.left),
-                            top: image.bottom - 19,
-                            right: image.right,
-                            bottom: image.bottom,
+                            left: (image.right - 50).max(image.left + 4),
+                            top: (image.bottom - 24).max(image.top + 4),
+                            right: image.right - 6,
+                            bottom: image.bottom - 5,
                         };
-                        qicut_fill_rect(hdc, badge, QICUT_CANVAS);
+                        qicut_fill_round_rect(
+                            hdc,
+                            badge,
+                            QICUT_CANVAS,
+                            super::qicut_workspace_layout::QICUT_MEDIA_DURATION_BADGE_RADIUS_PX * 2,
+                        );
                         qicut_draw_text(
                             hdc,
-                            badge.left + 3,
+                            badge.left + 5,
                             badge.top + 2,
                             &format!("{}:{:02}", seconds / 60, seconds % 60),
                             QICUT_TEXT,
@@ -11354,6 +11365,47 @@ unsafe fn qicut_draw_frame_cover(
             DIB_RGB_COLORS,
             SRCCOPY,
         );
+    }
+}
+
+unsafe fn qicut_draw_frame_cover_rounded(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    preview: &QiCutPreviewFrame,
+    target: &RECT,
+    radius: i32,
+) {
+    if target.right <= target.left || target.bottom <= target.top {
+        return;
+    }
+    let radius = radius
+        .max(0)
+        .min(((target.right - target.left).min(target.bottom - target.top) / 2).max(0));
+    if radius == 0 {
+        unsafe { qicut_draw_frame_cover(hdc, preview, target) };
+        return;
+    }
+    let saved_dc = unsafe { SaveDC(hdc) };
+    let clip_region = unsafe {
+        CreateRoundRectRgn(
+            target.left,
+            target.top,
+            target.right,
+            target.bottom,
+            radius * 2,
+            radius * 2,
+        )
+    };
+    let clipped =
+        saved_dc != 0 && !clip_region.is_null() && unsafe { SelectClipRgn(hdc, clip_region) } != 0;
+    if !clipped && saved_dc != 0 {
+        unsafe { RestoreDC(hdc, saved_dc) };
+    }
+    if !clip_region.is_null() {
+        unsafe { DeleteObject(clip_region.cast()) };
+    }
+    unsafe { qicut_draw_frame_cover(hdc, preview, target) };
+    if clipped {
+        unsafe { RestoreDC(hdc, saved_dc) };
     }
 }
 
