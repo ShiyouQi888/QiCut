@@ -73,6 +73,7 @@ pub(super) const QICUT_AUDIO_LIBRARY_CARD_RECORDING_TOP: i32 = 214;
 pub(super) const QICUT_MEDIA_BOTTOM_RESERVE: i32 = 36;
 pub(super) const QICUT_MEDIA_CARD_RADIUS_PX: i32 = 10;
 pub(super) const QICUT_MEDIA_DURATION_BADGE_RADIUS_PX: i32 = 5;
+pub(super) const QICUT_WORKSPACE_TAB_BOTTOM: i32 = 92;
 pub(super) const QICUT_TRANSFORM_COLOR_SLIDER_TOP: i32 = 326;
 pub(super) const QICUT_TRANSFORM_COLOR_SLIDER_ROW_HEIGHT: i32 = 31;
 pub(super) const QICUT_LAYER_PROJECTION_TOP: i32 = 552;
@@ -92,7 +93,7 @@ pub(super) fn qicut_library_tab_bounds(right: i32, index: usize) -> RECT {
         left: 8 + width * boundaries[index] / 344,
         right: 8 + width * boundaries[index + 1] / 344,
         top: 54,
-        bottom: 82,
+        bottom: QICUT_WORKSPACE_TAB_BOTTOM,
     }
 }
 
@@ -157,7 +158,7 @@ pub(super) fn qicut_inspector_tab_bounds(left: i32, right: i32, index: usize) ->
         left: left + 12 + width * index as i32 / count,
         right: left + 12 + width * (index as i32 + 1) / count,
         top: 54,
-        bottom: 82,
+        bottom: QICUT_WORKSPACE_TAB_BOTTOM,
     }
 }
 
