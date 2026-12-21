@@ -434,6 +434,7 @@ const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS: u16 = 4452;
 const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS_LABEL: u16 = 4453;
 const QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS: u16 = 4454;
 const QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS_LABEL: u16 = 4455;
+const QICUT_CONTROL_CAPTION_VISUAL_TOGGLE: u16 = 4456;
 const QICUT_EM_SETLIMITTEXT: u32 = 0x00c5;
 const QICUT_CAPTION_STYLES_TEXT_LIMIT: usize = 65_536;
 const QICUT_CAPTION_SHADOW_LAYERS_TEXT_LIMIT: usize = 8_192;
@@ -611,6 +612,7 @@ static QICUT_KEYFRAME_CURVE_MODE: AtomicBool = AtomicBool::new(false);
 static QICUT_KEYFRAME_AUTO: AtomicBool = AtomicBool::new(false);
 static QICUT_LIBRARY_PREVIEW_SEEKING: AtomicBool = AtomicBool::new(false);
 static QICUT_CAPTION_STYLE_EDITOR_OPEN: AtomicBool = AtomicBool::new(false);
+static QICUT_CAPTION_VISUAL_EDITOR_OPEN: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn qicut_run(manifest_path: Option<PathBuf>) -> Result<(), String> {
     let state = qicut_editor::qicut_initial_state();
@@ -926,7 +928,9 @@ unsafe extern "system" fn qicut_window_proc(
                     qicut_layout_review_controls(hwnd);
                     qicut_layout_canvas_controls(hwnd);
                     qicut_sync_caption_controls(hwnd);
-                    if QICUT_CAPTION_STYLE_EDITOR_OPEN.load(Ordering::Relaxed) {
+                    if QICUT_CAPTION_STYLE_EDITOR_OPEN.load(Ordering::Relaxed)
+                        || QICUT_CAPTION_VISUAL_EDITOR_OPEN.load(Ordering::Relaxed)
+                    {
                         qicut_sync_caption_style_controls(hwnd);
                     }
                     qicut_sync_review_controls(hwnd);
@@ -1589,7 +1593,9 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_layout_track_state_controls(hwnd);
                 qicut_layout_caption_controls(hwnd);
                 qicut_sync_caption_controls(hwnd);
-                if QICUT_CAPTION_STYLE_EDITOR_OPEN.load(Ordering::Relaxed) {
+                if QICUT_CAPTION_STYLE_EDITOR_OPEN.load(Ordering::Relaxed)
+                    || QICUT_CAPTION_VISUAL_EDITOR_OPEN.load(Ordering::Relaxed)
+                {
                     let caption_style_track_after = qicut_editor::qicut_selected_caption_styles()
                         .map(|(track_id, _, _)| track_id);
                     let sequence_before = caption_preview_context_before
@@ -3048,7 +3054,9 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_sync_playback_button(hwnd);
                 qicut_layout_caption_controls(hwnd);
                 qicut_sync_caption_controls(hwnd);
-                if QICUT_CAPTION_STYLE_EDITOR_OPEN.load(Ordering::Relaxed) {
+                if QICUT_CAPTION_STYLE_EDITOR_OPEN.load(Ordering::Relaxed)
+                    || QICUT_CAPTION_VISUAL_EDITOR_OPEN.load(Ordering::Relaxed)
+                {
                     qicut_sync_caption_style_controls(hwnd);
                 }
                 qicut_layout_review_controls(hwnd);
@@ -3119,6 +3127,7 @@ unsafe extern "system" fn qicut_window_proc(
             }
             QICUT_WM_CAPTION_BATCH_SELECTION => {
                 QICUT_CAPTION_STYLE_EDITOR_OPEN.store(true, Ordering::Relaxed);
+                QICUT_CAPTION_VISUAL_EDITOR_OPEN.store(false, Ordering::Relaxed);
                 qicut_layout_caption_controls(hwnd);
                 qicut_sync_caption_controls(hwnd);
                 qicut_sync_caption_style_controls(hwnd);
@@ -3747,6 +3756,7 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
         (QICUT_CONTROL_CAPTION_BROWSER, "Browse Cues…"),
         (QICUT_CONTROL_CAPTION_NEW, "New Cue"),
         (QICUT_CONTROL_CAPTION_STYLES_TOGGLE, "Edit CSS"),
+        (QICUT_CONTROL_CAPTION_VISUAL_TOGGLE, "Visual"),
         (QICUT_CONTROL_CAPTION_STYLES_APPLY, "Apply CSS"),
         (QICUT_CONTROL_CAPTION_ANIMATION, "Look / FX"),
         (QICUT_CONTROL_CAPTION_PLACEMENT, "Align / Place"),
@@ -5060,7 +5070,12 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let style_editor_requested = QICUT_CAPTION_STYLE_EDITOR_OPEN.load(Ordering::Relaxed);
-    let panel_width = if style_editor_requested { 420 } else { 280 };
+    let visual_editor_requested = QICUT_CAPTION_VISUAL_EDITOR_OPEN.load(Ordering::Relaxed);
+    let panel_width = if style_editor_requested || visual_editor_requested {
+        420
+    } else {
+        280
+    };
     let left = (client.right - panel_width).max(390);
     let available_width = (client.right - left - 32).max(1);
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
@@ -5090,23 +5105,27 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         && !review_panel_open
         && !canvas_open;
     let has_caption_track = qicut_editor::qicut_selected_caption_styles().is_some();
-    let style_editor_open =
-        QICUT_CAPTION_STYLE_EDITOR_OPEN.load(Ordering::Relaxed) && has_caption_track;
+    let style_editor_open = style_editor_requested && has_caption_track;
+    let visual_editor_open = visual_editor_requested && has_caption_track;
     if !has_caption_track {
         QICUT_CAPTION_STYLE_EDITOR_OPEN.store(false, Ordering::Relaxed);
+        QICUT_CAPTION_VISUAL_EDITOR_OPEN.store(false, Ordering::Relaxed);
     }
-    let show_caption = panel_visible && has_caption && !style_editor_open;
+    let show_caption = panel_visible && has_caption && !style_editor_open && !visual_editor_open;
     let show_caption_animation = show_caption && available_width >= 220;
-    let show_new = panel_visible && !has_clip && !has_caption && !style_editor_open;
+    let show_new =
+        panel_visible && !has_clip && !has_caption && !style_editor_open && !visual_editor_open;
     let show_styles_toggle = panel_visible && has_caption_track;
+    let show_visual_toggle = show_styles_toggle
+        && timeline_top >= 500
+        && available_width >= 220
+        && (has_caption || visual_editor_requested);
     let show_styles_editor = show_styles_toggle && style_editor_open;
+    let show_visual_editor = show_visual_toggle && visual_editor_open;
     let caption_style_apply_all = qicut_editor::qicut_caption_style_apply_all();
     let show_caption_style_scope =
-        show_styles_editor && timeline_top >= 350 && available_width >= 330;
-    let show_visual_style_controls = show_styles_editor
-        && timeline_top >= 610
-        && available_width >= 330
-        && (caption_style_apply_all || has_caption);
+        (show_styles_editor || show_visual_editor) && timeline_top >= 350 && available_width >= 330;
+    let show_visual_style_controls = show_visual_editor && (caption_style_apply_all || has_caption);
     let text = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_TEXT)) };
     let settings = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_SETTINGS)) };
     let settings_label =
@@ -5120,6 +5139,7 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
     let new_cue = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_NEW)) };
     let styles_toggle = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_STYLES_TOGGLE)) };
     let styles_apply = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_STYLES_APPLY)) };
+    let visual_toggle = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_VISUAL_TOGGLE)) };
     let animation = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_ANIMATION)) };
     let style_scope = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_STYLE_SCOPE)) };
     let visual_fields = [
@@ -5180,13 +5200,13 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         )
     };
     let field_width = ((available_width - 38) / 2).max(1);
-    let styles_text_top = if show_visual_style_controls { 472 } else { 136 };
-    let styles_height = if show_visual_style_controls {
-        (timeline_top - 564).max(80)
-    } else {
+    let styles_text_top = 136;
+    let styles_height = if show_styles_editor {
         (timeline_top - 250).max(100)
+    } else {
+        0
     };
-    let styles_button_y = if style_editor_open {
+    let styles_button_y = if style_editor_open || visual_editor_open {
         timeline_top - 74
     } else if has_caption {
         304
@@ -5196,10 +5216,18 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
     let styles_toggle_label = qicut_wide(if style_editor_open {
         "Close CSS"
     } else {
-        "Edit CSS"
+        "CSS"
     });
-    let show_caption_placement =
-        panel_visible && has_caption_track && !style_editor_open && available_width >= 300;
+    let visual_toggle_label = qicut_wide(if visual_editor_open {
+        "Close Visual"
+    } else {
+        "Visual"
+    });
+    let show_caption_placement = panel_visible
+        && has_caption_track
+        && !style_editor_open
+        && !visual_editor_open
+        && available_width >= 300;
     let settings_width = if show_caption_placement {
         available_width - 182
     } else {
@@ -5220,24 +5248,78 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         MoveWindow(placement, left + 16 + available_width - 88, 236, 88, 24, 1);
         MoveWindow(start, left + 16, 264, field_width, 24, 1);
         MoveWindow(end, left + 22 + field_width, 264, field_width, 24, 1);
-        if show_caption_animation {
-            let save_width = available_width * 36 / 100;
-            let animation_width = available_width * 25 / 100;
-            let styles_width = (available_width - save_width - animation_width - 12).max(1);
-            MoveWindow(save, left + 16, 304, save_width, 28, 1);
+        if show_caption {
+            let gap = 6;
+            if show_caption_animation {
+                let save_width = (available_width * 22 / 100).max(54);
+                let animation_width = (available_width * 22 / 100).max(54);
+                let toggle_width =
+                    (available_width - save_width - animation_width - gap * 3).max(1) / 2;
+                MoveWindow(save, left + 16, 304, save_width, 28, 1);
+                MoveWindow(
+                    animation,
+                    left + 16 + save_width + gap,
+                    304,
+                    animation_width,
+                    28,
+                    1,
+                );
+                MoveWindow(
+                    styles_toggle,
+                    left + 16 + save_width + animation_width + gap * 2,
+                    304,
+                    toggle_width,
+                    28,
+                    1,
+                );
+                MoveWindow(
+                    visual_toggle,
+                    left + 16 + save_width + animation_width + gap * 3 + toggle_width,
+                    304,
+                    toggle_width,
+                    28,
+                    1,
+                );
+            } else {
+                let button_width = ((available_width - gap * 2) / 3).max(1);
+                MoveWindow(save, left + 16, 304, button_width, 28, 1);
+                MoveWindow(
+                    styles_toggle,
+                    left + 16 + button_width + gap,
+                    304,
+                    button_width,
+                    28,
+                    1,
+                );
+                MoveWindow(
+                    visual_toggle,
+                    left + 16 + (button_width + gap) * 2,
+                    304,
+                    button_width,
+                    28,
+                    1,
+                );
+            }
+        } else if show_styles_editor || show_visual_editor {
+            let gap = 6;
+            let button_width = ((available_width - gap * 2) / 3).max(1);
+            let action_x = left + 16;
+            let action_y = styles_button_y;
+            MoveWindow(styles_apply, action_x, action_y, button_width, 28, 1);
+            MoveWindow(visual_apply, action_x, action_y, button_width, 28, 1);
             MoveWindow(
-                animation,
-                left + 16 + save_width + 6,
-                304,
-                animation_width,
+                styles_toggle,
+                action_x + button_width + gap,
+                action_y,
+                button_width,
                 28,
                 1,
             );
             MoveWindow(
-                styles_toggle,
-                left + 16 + save_width + animation_width + 12,
-                styles_button_y,
-                styles_width,
+                visual_toggle,
+                action_x + (button_width + gap) * 2,
+                action_y,
+                button_width,
                 28,
                 1,
             );
@@ -5246,12 +5328,10 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
             MoveWindow(styles_toggle, left + 132, styles_button_y, 108, 28, 1);
         }
         MoveWindow(new_cue, left + 16, 136, 120, 28, 1);
-        MoveWindow(styles_apply, left + 16, timeline_top - 74, 108, 28, 1);
-        MoveWindow(visual_apply, left + 16, 454, 108, 28, 1);
         MoveWindow(
             style_scope,
             left + 132,
-            if show_visual_style_controls { 454 } else { 104 },
+            104,
             (available_width - 116).max(1),
             28,
             1,
@@ -5308,6 +5388,25 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
             );
         }
         SetWindowTextW(styles_toggle, styles_toggle_label.as_ptr());
+        SetWindowTextW(visual_toggle, visual_toggle_label.as_ptr());
+        SetWindowTextW(
+            save,
+            qicut_wide(if available_width < 300 {
+                "Save"
+            } else {
+                "Save Cue"
+            })
+            .as_ptr(),
+        );
+        SetWindowTextW(
+            animation,
+            qicut_wide(if available_width < 300 {
+                "FX"
+            } else {
+                "Look / FX"
+            })
+            .as_ptr(),
+        );
         let style_scope_text = if caption_style_apply_all {
             "Visual: All Cues".to_owned()
         } else if caption_style_selection_count > 1 {
@@ -5357,6 +5456,10 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         ShowWindow(
             styles_toggle,
             if show_styles_toggle { SW_SHOW } else { SW_HIDE },
+        );
+        ShowWindow(
+            visual_toggle,
+            if show_visual_toggle { SW_SHOW } else { SW_HIDE },
         );
         ShowWindow(
             styles_apply,
@@ -7995,9 +8098,29 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
         QICUT_CONTROL_CAPTION_SAVE => unsafe { qicut_save_caption_from_controls(hwnd) },
         QICUT_CONTROL_CAPTION_BROWSER => qicut_caption_browser::qicut_open(hwnd),
         QICUT_CONTROL_CAPTION_STYLES_TOGGLE => {
+            let was_visual_open = QICUT_CAPTION_VISUAL_EDITOR_OPEN.load(Ordering::Relaxed);
             let open = !QICUT_CAPTION_STYLE_EDITOR_OPEN.load(Ordering::Relaxed);
             QICUT_CAPTION_STYLE_EDITOR_OPEN.store(open, Ordering::Relaxed);
+            QICUT_CAPTION_VISUAL_EDITOR_OPEN.store(false, Ordering::Relaxed);
+            if !open || was_visual_open {
+                qicut_editor::qicut_cancel_font_preview(hwnd);
+            }
             if !open {
+                unsafe { qicut_sync_caption_style_controls(hwnd) };
+            }
+            Ok(())
+        }
+        QICUT_CONTROL_CAPTION_VISUAL_TOGGLE => {
+            let was_style_editor_open = QICUT_CAPTION_STYLE_EDITOR_OPEN.load(Ordering::Relaxed);
+            let open = !QICUT_CAPTION_VISUAL_EDITOR_OPEN.load(Ordering::Relaxed);
+            QICUT_CAPTION_VISUAL_EDITOR_OPEN.store(open, Ordering::Relaxed);
+            QICUT_CAPTION_STYLE_EDITOR_OPEN.store(false, Ordering::Relaxed);
+            if open {
+                if was_style_editor_open {
+                    qicut_editor::qicut_cancel_font_preview(hwnd);
+                }
+                unsafe { qicut_sync_caption_visual_controls(hwnd) };
+            } else {
                 qicut_editor::qicut_cancel_font_preview(hwnd);
                 unsafe { qicut_sync_caption_style_controls(hwnd) };
             }
@@ -8199,8 +8322,11 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
             ) {
                 unsafe { qicut_sync_caption_controls(hwnd) };
             }
-            if command == QICUT_CONTROL_CAPTION_STYLES_TOGGLE
-                && QICUT_CAPTION_STYLE_EDITOR_OPEN.load(Ordering::Relaxed)
+            if matches!(
+                command,
+                QICUT_CONTROL_CAPTION_STYLES_TOGGLE | QICUT_CONTROL_CAPTION_VISUAL_TOGGLE
+            ) && (QICUT_CAPTION_STYLE_EDITOR_OPEN.load(Ordering::Relaxed)
+                || QICUT_CAPTION_VISUAL_EDITOR_OPEN.load(Ordering::Relaxed))
             {
                 unsafe { qicut_sync_caption_style_controls(hwnd) };
             }
