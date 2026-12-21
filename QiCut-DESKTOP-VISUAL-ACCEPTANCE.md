@@ -108,6 +108,12 @@
 - 当前捕获使用 QiCut 工程里的实际内容；素材和工程标题不是写死的旅行演示数据。该截图用于确认布局外观，不能证明分享/协作或所有剪辑交互均已验收。
 - Transform、Color correction、Stabilization 标题旁现显示复位箭头；`target\QiCut-Workspace-Inspector-Reset-Controls.png` 是以五轨审阅工程新编译捕获的 1440 × 900 Win32 窗口。绘制位置已核对，复位点击及撤销结果还没有手工操作验收。
 
+## 2026-12-23 用户参考图复核
+
+- 使用当前桌面程序和 `target\qicut-five-track-review\QiCut.project.json` 重新捕获 `target\QiCut-Workspace-Reference-2026-12-23.png`。1440 × 900 下顶栏约 50 px，上方三栏结束于 y=550，时间线从 y=550 延伸至窗口底部；素材、Program 监视器、Video 检查器和五条轨道的主结构与用户参考图对应。
+- 截图中的工程标题、4 个素材、序列时长和轨道内容均来自审阅工程。参考图的 12 个素材、4K/24 fps 和更长时间线只用于视觉参照，不作为固定演示数据写入 UI。
+- 本次截图只确认当前构建的布局外观；字幕 Visual 模式及其余剪辑操作仍需要单独的原生交互验收。
+
 ## 检查器验收条件
 
 - 2026-12-20 按用户再次提供的参考图重新捕获原生工作区：`target\QiCut-Workspace-User-Reference-2026-12-20-Latest.png`。1440 × 900 的 Media、Program、Video Inspector 和五轨时间线保持目标三栏比例与分界；审阅工程实际含两项视频/图片媒体和一个音频素材，因此只在 V1、A1 显示片段，不用静态旅行样例填充其余轨道。
