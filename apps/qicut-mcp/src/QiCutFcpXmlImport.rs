@@ -879,6 +879,16 @@ fn qicut_fcpxml_import_media_item(
     if asset.kind != QiCutAssetKind::Audio {
         qicut_fcpxml_read_opacity_keys(item, &timing, &mut animations, diagnostics)?;
     }
+    let audio_pan = if asset.kind == QiCutAssetKind::Image {
+        if qicut_fcpxml_read_audio_pan(item, diagnostics)?.abs() > f64::EPSILON {
+            diagnostics.insert(
+                "FCPXML pan on an image clip has no audio stream and was omitted.".to_owned(),
+            );
+        }
+        0.0
+    } else {
+        qicut_fcpxml_read_audio_pan(item, diagnostics)?
+    };
     let (audio_gain, audio_fade_in_us, audio_fade_out_us) = match asset.kind {
         QiCutAssetKind::Audio => qicut_fcpxml_read_audio_gain(item, &timing, diagnostics)?,
         QiCutAssetKind::Video => item
@@ -905,7 +915,7 @@ fn qicut_fcpxml_import_media_item(
         playback_rate: timing.playback_rate,
         enabled: timing.enabled,
         audio_gain,
-        audio_pan: 0.0,
+        audio_pan,
         audio_fade_in_us,
         audio_fade_out_us,
         audio_fade_origin_duration_us: 0,
@@ -1593,7 +1603,7 @@ fn qicut_fcpxml_global_diagnostics(root: &QiCutXmlNode) -> BTreeSet<String> {
         match node.tag_name().name() {
             "filter-video" | "filter-audio" | "adjust-transform" | "adjust-conform"
             | "adjust-crop" | "adjust-pan" | "adjust-balance" | "adjust-volume"
-            | "adjust-blend" => {
+            | "adjust-panner" | "adjust-blend" => {
                 if node.tag_name().name() == "adjust-transform"
                     && node.children().all(|child| {
                         child.tag_name().name() == "param"
@@ -1620,6 +1630,12 @@ fn qicut_fcpxml_global_diagnostics(root: &QiCutXmlNode) -> BTreeSet<String> {
                         child.tag_name().name() == "param"
                             && child.attribute("name") == Some("amount")
                     })
+                {
+                    continue;
+                }
+                if node.tag_name().name() == "adjust-panner"
+                    && node.attribute("mode") == Some("1")
+                    && node.children().next().is_none()
                 {
                     continue;
                 }
@@ -1774,6 +1790,44 @@ fn qicut_fcpxml_read_audio_gain(
         }
     }
     Ok((gain.clamp(0.0, 16.0), fade_in, fade_out))
+}
+
+fn qicut_fcpxml_read_audio_pan(
+    node: &QiCutXmlNode,
+    diagnostics: &mut BTreeSet<String>,
+) -> Result<f64, String> {
+    let panners = node
+        .descendants()
+        .filter(|child| child.is_element() && child.tag_name().name() == "adjust-panner")
+        .collect::<Vec<_>>();
+    if panners.len() > 1 {
+        diagnostics
+            .insert("FCPXML has multiple audio panner adjustments; all were omitted.".to_owned());
+        return Ok(0.0);
+    }
+    let Some(panner) = panners.first() else {
+        return Ok(0.0);
+    };
+    if panner.attribute("mode") != Some("1") || panner.children().next().is_some() {
+        diagnostics.insert(
+            "FCPXML audio panner is not a static Stereo Left/Right adjustment; it was omitted."
+                .to_owned(),
+        );
+        return Ok(0.0);
+    }
+    let amount = panner
+        .attribute("amount")
+        .map(|value| qicut_fcpxml_finite_value(value, "audio pan amount"))
+        .transpose()?
+        .unwrap_or(0.0);
+    if (-100.0..=100.0).contains(&amount) {
+        Ok(amount / 100.0)
+    } else {
+        diagnostics.insert(
+            "FCPXML stereo audio pan is outside the -100..=100 range and was omitted.".to_owned(),
+        );
+        Ok(0.0)
+    }
 }
 
 fn qicut_fcpxml_db_gain(amount: &str) -> Result<f64, String> {

@@ -240,6 +240,21 @@ pub fn qicut_render_fcpxml(
             }
             continue;
         }
+        let track_has_audio = (track.kind == QiCutTrackKind::Audio && !track.clips.is_empty())
+            || track.clips.iter().any(|clip| {
+                let QiCutClipSource::Asset { asset_id } = &clip.source else {
+                    return false;
+                };
+                resolved_media
+                    .get(asset_id)
+                    .is_some_and(|media| media.audio_channels.is_some())
+            });
+        if track_has_audio && track.audio_pan.abs() > f64::EPSILON {
+            diagnostics.insert(format!(
+                "Track '{}' uses track-level audio pan that FCPXML export does not preserve.",
+                qicut_fcpxml_comment(&track.name)
+            ));
+        }
         let allocated_lanes = qicut_fcpxml_allocate_clip_lanes(track)?;
         for (lane_index, clips) in allocated_lanes.into_iter().enumerate() {
             if clips.is_empty() {
@@ -848,7 +863,6 @@ fn qicut_fcpxml_clip_lines(
                 source_in_us,
                 timeline_duration_us,
                 local_clip_offset_us,
-                diagnostics,
             )?);
             lines.push("                  </audio>".to_owned());
         }
@@ -890,7 +904,6 @@ fn qicut_fcpxml_clip_lines(
             source_in_us,
             timeline_duration_us,
             local_clip_offset_us,
-            diagnostics,
         )?);
         lines.push("              </audio>".to_owned());
     }
@@ -1239,22 +1252,22 @@ fn qicut_fcpxml_audio_adjustments(
     source_in_us: u64,
     timeline_duration_us: u64,
     local_clip_offset_us: u64,
-    diagnostics: &mut BTreeSet<String>,
 ) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
     if clip.audio_pan.abs() > f64::EPSILON {
-        diagnostics.insert(format!(
-            "Clip '{}' uses audio pan that FCPXML export does not preserve.",
-            qicut_fcpxml_comment(&clip.id)
+        lines.push(format!(
+            "                <adjust-panner mode=\"1\" amount=\"{}\"/>",
+            qicut_fcpxml_decimal(clip.audio_pan * 100.0)
         ));
     }
     if clip.audio_fade_in_us == 0 && clip.audio_fade_out_us == 0 {
-        if (clip.audio_gain - 1.0).abs() <= f64::EPSILON {
-            return Ok(Vec::new());
+        if (clip.audio_gain - 1.0).abs() > f64::EPSILON {
+            lines.push(format!(
+                "                <adjust-volume amount=\"{}\"/>",
+                qicut_fcpxml_db(clip.audio_gain)
+            ));
         }
-        return Ok(vec![format!(
-            "                <adjust-volume amount=\"{}\"/>",
-            qicut_fcpxml_db(clip.audio_gain)
-        )]);
+        return Ok(lines);
     }
 
     let origin_duration_us = if clip.audio_fade_origin_duration_us == 0 {
@@ -1277,11 +1290,11 @@ fn qicut_fcpxml_audio_adjustments(
             sample_times.insert(boundary);
         }
     }
-    let mut lines = vec![
+    lines.extend([
         "                <adjust-volume>".to_owned(),
         "                  <param name=\"amount\">".to_owned(),
         "                    <keyframeAnimation>".to_owned(),
-    ];
+    ]);
     for global_time in sample_times {
         let local_time = global_time.saturating_sub(segment_fade_start);
         let mut gain = clip.audio_gain;
