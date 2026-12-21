@@ -38,6 +38,17 @@ pub(super) fn qicut_timecode(time_us: u64, rate: (u32, u32)) -> String {
     )
 }
 
+/// Use compact sequence-rate labels while keeping fractional rates readable.
+pub(super) fn qicut_frame_rate_label(numerator: u32, denominator: u32) -> String {
+    let numerator = numerator.max(1);
+    let denominator = denominator.max(1);
+    if numerator.is_multiple_of(denominator) {
+        (numerator / denominator).to_string()
+    } else {
+        format!("{:.2}", f64::from(numerator) / f64::from(denominator))
+    }
+}
+
 pub(super) const QICUT_INSPECTOR_MODES: &[(QiCutDesktopInspectorMode, &str)] = &[
     (QiCutDesktopInspectorMode::Transform, "Transform"),
     (QiCutDesktopInspectorMode::Animation, "Animation"),

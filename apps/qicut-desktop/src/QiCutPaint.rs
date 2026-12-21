@@ -3212,11 +3212,13 @@ unsafe fn qicut_draw_preview_panel(
                 right - 155,
                 top + 14,
                 &format!(
-                    "{}×{} · {:.2} fps",
+                    "{}×{} · {} fps",
                     sequence.width,
                     sequence.height,
-                    f64::from(sequence.frame_rate.numerator)
-                        / f64::from(sequence.frame_rate.denominator.max(1))
+                    super::qicut_workspace_layout::qicut_frame_rate_label(
+                        sequence.frame_rate.numerator,
+                        sequence.frame_rate.denominator,
+                    )
                 ),
                 QICUT_TEXT_MUTED,
             );
@@ -9646,7 +9648,7 @@ unsafe fn qicut_draw_time_ruler(
     ];
     let interval_us = INTERVALS_US
         .into_iter()
-        .find(|interval| *interval as f64 / duration_us as f64 * width >= 90.0)
+        .find(|interval| *interval as f64 / duration_us as f64 * width >= 76.0)
         .unwrap_or(14_400_000_000);
     let mut tick_us = (start_us / interval_us) * interval_us;
     if tick_us < start_us {
