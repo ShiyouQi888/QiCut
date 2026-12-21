@@ -6982,7 +6982,7 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let has_project = qicut_editor::qicut_lock_state().is_some_and(|state| state.project.is_some());
-    let mut left = 176;
+    let mut left = qicut_workspace_layout::QICUT_WORKSPACE_MENU_START_PX;
     unsafe {
         for (id, x) in [
             (QICUT_BUTTON_WINDOW_CLOSE, 14),

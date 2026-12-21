@@ -12,6 +12,11 @@ pub(super) const QICUT_CANVAS: COLORREF = 0x000B_0909;
 pub(super) const QICUT_BORDER: COLORREF = 0x0032_2C29;
 pub(super) const QICUT_TEXT: COLORREF = 0x00EB_E8E6;
 pub(super) const QICUT_TEXT_MUTED: COLORREF = 0x009C_908B;
+pub(super) const QICUT_BRAND_MARK_LEFT_PX: i32 = 84;
+pub(super) const QICUT_BRAND_MARK_TOP_PX: i32 = 11;
+pub(super) const QICUT_BRAND_MARK_SIZE_PX: i32 = 22;
+pub(super) const QICUT_BRAND_WORDMARK_LEFT_PX: i32 = 113;
+pub(super) const QICUT_WORKSPACE_MENU_START_PX: i32 = 166;
 pub(super) const QICUT_PREVIEW_CONTROLS_MIN_PREVIEW_WIDTH: i32 = 480;
 pub(super) const QICUT_WORKSPACE_FONT_HEIGHT: i32 = -16;
 

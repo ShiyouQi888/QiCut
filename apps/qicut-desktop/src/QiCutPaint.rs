@@ -24,8 +24,9 @@ use super::qicut_editor;
 use super::qicut_editor::{QiCutDesktopState, QiCutPreviewFrame};
 
 use super::qicut_workspace_layout::{
-    QICUT_ACCENT, QICUT_ACCENT_PRESSED, QICUT_BORDER, QICUT_CANVAS, QICUT_PANEL, QICUT_PANEL_ALT,
-    QICUT_TEXT, QICUT_TEXT_MUTED, QICUT_WORKSPACE_FONT_HEIGHT,
+    QICUT_ACCENT, QICUT_ACCENT_PRESSED, QICUT_BORDER, QICUT_BRAND_MARK_LEFT_PX,
+    QICUT_BRAND_MARK_SIZE_PX, QICUT_BRAND_MARK_TOP_PX, QICUT_BRAND_WORDMARK_LEFT_PX, QICUT_CANVAS,
+    QICUT_PANEL, QICUT_PANEL_ALT, QICUT_TEXT, QICUT_TEXT_MUTED, QICUT_WORKSPACE_FONT_HEIGHT,
     QICUT_WORKSPACE_PANEL_CORNER_DIAMETER_PX,
 };
 const QICUT_CLIP_SELECTED: COLORREF = QICUT_ACCENT;
@@ -305,7 +306,17 @@ unsafe fn qicut_draw_workspace_contents(
         if !logo_brush.is_null() && !logo_pen.is_null() {
             let old_brush = SelectObject(hdc, logo_brush.cast());
             let old_pen = SelectObject(hdc, logo_pen.cast());
-            RoundRect(hdc, 84, 8, 114, 38, 12, 12);
+            let mark_right = QICUT_BRAND_MARK_LEFT_PX + QICUT_BRAND_MARK_SIZE_PX;
+            let mark_bottom = QICUT_BRAND_MARK_TOP_PX + QICUT_BRAND_MARK_SIZE_PX;
+            RoundRect(
+                hdc,
+                QICUT_BRAND_MARK_LEFT_PX,
+                QICUT_BRAND_MARK_TOP_PX,
+                mark_right,
+                mark_bottom,
+                10,
+                10,
+            );
             SelectObject(hdc, old_pen);
             SelectObject(hdc, old_brush);
         }
@@ -315,8 +326,8 @@ unsafe fn qicut_draw_workspace_contents(
         if !logo_pen.is_null() {
             DeleteObject(logo_pen.cast());
         }
-        qicut_draw_text(hdc, 93, 14, "▶", QICUT_TEXT);
-        qicut_draw_text(hdc, 121, 15, "QiCut", QICUT_TEXT);
+        qicut_draw_text(hdc, QICUT_BRAND_MARK_LEFT_PX + 4, 13, "▶", QICUT_TEXT);
+        qicut_draw_text(hdc, QICUT_BRAND_WORDMARK_LEFT_PX, 15, "QiCut", QICUT_TEXT);
         if let Some(project) = state.project.as_ref()
             && width >= 1150
         {
@@ -515,16 +526,16 @@ unsafe fn qicut_draw_project_hub(
         qicut_fill_round_rect(
             hdc,
             RECT {
-                left: 84,
-                top: 8,
-                right: 114,
-                bottom: 38,
+                left: QICUT_BRAND_MARK_LEFT_PX,
+                top: QICUT_BRAND_MARK_TOP_PX,
+                right: QICUT_BRAND_MARK_LEFT_PX + QICUT_BRAND_MARK_SIZE_PX,
+                bottom: QICUT_BRAND_MARK_TOP_PX + QICUT_BRAND_MARK_SIZE_PX,
             },
             QICUT_ACCENT,
-            12,
+            10,
         );
-        qicut_draw_text(hdc, 93, 14, "▶", QICUT_TEXT);
-        qicut_draw_text(hdc, 121, 15, "QiCut", QICUT_TEXT);
+        qicut_draw_text(hdc, QICUT_BRAND_MARK_LEFT_PX + 4, 13, "▶", QICUT_TEXT);
+        qicut_draw_text(hdc, QICUT_BRAND_WORDMARK_LEFT_PX, 15, "QiCut", QICUT_TEXT);
 
         qicut_fill_round_rect(hdc, hero, QICUT_PANEL, 16);
         qicut_draw_panel_border(hdc, hero);

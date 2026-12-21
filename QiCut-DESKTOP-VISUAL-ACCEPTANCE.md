@@ -34,6 +34,7 @@
 - 当前桌面构建使用 `target\QiCut-Workspace-User-Reference-Current-Build.png` 复核了 1440 × 900 原生窗口：三栏宽度、Program 监视器、Video 检查器、项目顶栏及五轨时间线与用户参考布局一致。审阅工程实际提供 3 项素材和 4 秒序列；截图验证工作区布局，不代表目标图中的演示素材、完整剪辑交互或协作能力。
 
 - 2026-12-21 用户再次给出的 2880 × 1800 参考图确认同一桌面布局目标。原生工作区截图 `target\QiCut-Workspace-User-Reference-Responsive-2026-12-21.png` 在 1440 × 900 下已对齐其 Media / Program / Inspector 三栏、居中工程状态、传输控制与底部多轨时间线；保留蓝紫强调色、圆角面板和动态工程内容，不固定参考图中的旅行项目与协作头像。
+- 2026-12-21 顶栏细节复核：`target\QiCut-Workspace-User-Reference-Toolbar-Review-2026-12-21.png` 使用 1440 × 900 原生截图复核了 22 px 品牌图标、QiCut 字标、菜单起点、居中工程状态及 Share / Export；三栏工作区与五轨时间线保持原有比例，显示内容取自审阅工程。
 
 - 2026-12-21 紧凑窗口复核：1024 × 720 原生截图 `target\QiCut-Workspace-Reference-1024-720-Responsive-2026-12-21.png` 确认素材标签在窄面板中使用 `Trans.`，Transform 的旋转、透明度和调色行不再与 3D projection 控件重叠；`target\QiCut-Workspace-Reference-1024-720-Inspector-Bottom-Responsive-2026-12-21.png` 确认滚轮可到达稳定、锚点参数且不会滚入空白。锚点标题会在窄检查器中缩短以避开 Reset 按钮。3D projection 选项保留在 Transform 标题菜单。标准尺寸回归截图为 `target\QiCut-Workspace-User-Reference-Responsive-2026-12-21.png`。所有截图都使用审阅工程真实的 3 项素材与 4 秒序列，验证布局和滚动，不验证菜单选择的鼠标操作或完整剪辑交互。
 
@@ -43,6 +44,7 @@
 - 640 px 高度下，最近工程列表按可见行数分页；滚轮滚动后点击卡片可打开对应工程。`target\QiCut-Project-Hub-Scroll-Open-1440x640.png` 核对了紧凑窗口中的滚动和打开路径。
 - File → Close project 在停止播放/素材预听后返回 Hub；命令入口使用与菜单相同的窗口处理路径。Hub 中的 File 菜单保留项目/工程包导入，同时隐藏依赖活动工程的媒体导入、生成和导出项。`target\QiCut-Project-Close-Returns-Hub-1440.png` 确认编辑器回到主页并保留最近工程顺序。
 - 顶部 Media、Program、Inspector 三块面板使用内嵌的圆角填充和边框，外侧留出窗口底色；底部时间线增加圆角面板边框。Share 与 Export 复用原生 owner-draw 按钮绘制上传图标，Export 入口为 104 px 并去除省略号。
+- 顶栏按用户参考图收紧品牌标记：22 px 圆角播放图标、紧邻的 QiCut 字标和菜单起点共同对齐，保留居中工程状态及右侧 Share / Export 操作区。
 - Canvas History 次级窗口沿用 QiCut 深色面板、输入区、正文/次级文字和蓝紫选中状态；筛选器、状态栏、缩略图卡片及 Add/Close 操作共用同一桌面字级与颜色 token。
 - 工程名现在从窗口中轴开始排布，贴近参考图将工程信息放在菜单与右侧动作区之间的样式；普通操作状态不再长期占用时间线底边，错误和不可用状态以带底色的提示条显示。
 - 新建工程的首条视频轨默认高度从 68 px 调整为 52 px，与其余轨道一致；主视频轨的最小高度同步设为 52 px，保留用户工程里已有的显式高度。该设置让默认时间线更接近参考图的五轨密度，并保留手动放大轨道的能力。
