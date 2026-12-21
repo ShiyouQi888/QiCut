@@ -19,6 +19,10 @@ use super::qicut_openfilm_export::{
     qicut_openfilm_append_custom_mask_css, qicut_openfilm_custom_mask_image_url,
     qicut_openfilm_number,
 };
+use super::qicut_openfilm_mask_export::{
+    QiCutOpenFilmMaskCss, qicut_openfilm_mask_css, qicut_openfilm_mask_fade_css,
+    qicut_openfilm_mask_stroke_css,
+};
 use super::qicut_openfilm_svg::{
     qicut_openfilm_svg_page_geometry_supported, qicut_openfilm_svg_prepare_page_markup,
 };
@@ -312,6 +316,90 @@ fn qicut_openfilm_composition_corner_radii_are_supported(
         && radii.top_right.y_percent + radii.bottom_right.y_percent <= 100.0 + 1e-9
 }
 
+fn qicut_openfilm_composition_layer_mask_css(
+    layer: &QiCutLayer,
+    box_dimensions: (f64, f64),
+) -> Option<Option<QiCutOpenFilmMaskCss>> {
+    let visual = &layer.visual;
+    if visual.custom_mask_css.is_some() {
+        return Some(None);
+    }
+    if visual.mask.is_none() && visual.mask_fade.is_none() && visual.mask_stroke.is_none() {
+        return Some(None);
+    }
+    if matches!(
+        &layer.content,
+        QiCutLayerContent::Shape {
+            shape: QiCutShape::Line,
+            ..
+        }
+    ) {
+        return None;
+    }
+    let (width, height) = box_dimensions;
+    match visual.mask.as_ref() {
+        Some(mask) => {
+            let css = match visual.mask_stroke.as_ref() {
+                Some(stroke) => qicut_openfilm_mask_stroke_css(
+                    mask,
+                    visual.mask_fade.as_ref(),
+                    stroke,
+                    width,
+                    height,
+                ),
+                None => {
+                    qicut_openfilm_mask_css(mask, visual.mask_fade.as_ref(), Some(box_dimensions))
+                }
+            }?;
+            Some(Some(css))
+        }
+        None => {
+            if visual.mask_stroke.is_some() {
+                return None;
+            }
+            let fade = visual
+                .mask_fade
+                .as_ref()
+                .and_then(qicut_openfilm_mask_fade_css)?;
+            Some(Some(QiCutOpenFilmMaskCss {
+                mask_image: fade.mask_image,
+                mask_composite: fade.mask_composite.map(str::to_owned),
+                filter: None,
+            }))
+        }
+    }
+}
+
+fn qicut_openfilm_composition_layer_box_dimensions(
+    layer: &QiCutLayer,
+    composition: &QiCutComposition,
+) -> Option<(f64, f64)> {
+    let width = layer
+        .visual
+        .width_px
+        .map_or(f64::from(composition.width), f64::from);
+    let mut height = layer
+        .visual
+        .height_px
+        .map_or(f64::from(composition.height), f64::from);
+    if matches!(
+        &layer.content,
+        QiCutLayerContent::Shape {
+            shape: QiCutShape::Line,
+            ..
+        }
+    ) {
+        height = (height * 0.02).max(2.0);
+    }
+    (width.is_finite()
+        && height.is_finite()
+        && width > 0.0
+        && height > 0.0
+        && width <= 16_384.0
+        && height <= 16_384.0)
+        .then_some((width, height))
+}
+
 fn qicut_openfilm_composition_ellipse_radius_is_redundant(
     radii: qicut_project::QiCutCornerRadii,
 ) -> bool {
@@ -410,10 +498,9 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
             || !visual.transform_3d.rotate_y_deg.is_finite()
             || visual.transform_3d.rotate_y_deg.abs() > 36_000.0
             || !qicut_openfilm_composition_crop_is_supported(visual.crop)
-            || (visual.custom_mask_css.is_none()
-                && (visual.mask.is_some()
-                    || visual.mask_fade.is_some()
-                    || visual.mask_stroke.is_some()))
+            || qicut_openfilm_composition_layer_box_dimensions(layer, composition)
+                .and_then(|dimensions| qicut_openfilm_composition_layer_mask_css(layer, dimensions))
+                .is_none()
             || visual.border_radius_percent.is_some_and(|radii| {
                 !qicut_openfilm_composition_corner_radii_are_supported(radii)
                     || (matches!(
@@ -716,10 +803,22 @@ pub(super) fn qicut_openfilm_static_composition_page_estimated_bytes(
                 + mask.origin.as_ref().map_or(0, String::len)
                 + mask.clip.as_ref().map_or(0, String::len)
         });
+        let geometry_mask_bytes =
+            qicut_openfilm_composition_layer_box_dimensions(layer, composition)
+                .and_then(|dimensions| {
+                    qicut_openfilm_composition_layer_mask_css(layer, dimensions)
+                })?
+                .map_or(0, |mask| {
+                    mask.mask_image.len()
+                        + mask.mask_composite.as_ref().map_or(0, String::len)
+                        + mask.filter.as_ref().map_or(0, String::len)
+                });
         estimated_bytes = estimated_bytes
             .saturating_add(2_048)
             .saturating_add(content_bytes);
-        estimated_bytes = estimated_bytes.saturating_add(mask_bytes);
+        estimated_bytes = estimated_bytes
+            .saturating_add(mask_bytes)
+            .saturating_add(geometry_mask_bytes);
         if estimated_bytes > QICUT_OPENFILM_PAGE_MAX_BYTES {
             return None;
         }
@@ -771,6 +870,8 @@ pub(super) fn qicut_openfilm_static_composition_page(
             y_px += (height_px - line_height) / 2.0;
             height_px = line_height;
         }
+        let layer_mask_css =
+            qicut_openfilm_composition_layer_mask_css(layer, (width_px, height_px))?;
 
         let mut styles = vec![
             "position:absolute".to_owned(),
@@ -869,6 +970,12 @@ pub(super) fn qicut_openfilm_static_composition_page(
             ));
             styles.push("overflow:hidden".to_owned());
         }
+        if let Some(mask_css) = layer_mask_css.as_ref() {
+            styles.push(format!("mask-image:{}", mask_css.mask_image));
+            if let Some(composite) = mask_css.mask_composite.as_ref() {
+                styles.push(format!("mask-composite:{composite}"));
+            }
+        }
         if visual.blend_mode != Default::default() {
             styles.push(format!("mix-blend-mode:{}", visual.blend_mode.as_css_str()));
         }
@@ -888,7 +995,16 @@ pub(super) fn qicut_openfilm_static_composition_page(
             .filter(|effect| !matches!(effect, QiCutEffect::Lut3d { .. }))
             .cloned()
             .collect::<Vec<_>>();
-        let css_filter = qicut_openfilm_page_filter(&css_effects, &layer.animations)?;
+        let mut css_filter = qicut_openfilm_page_filter(&css_effects, &layer.animations)?;
+        if let Some(mask_filter) = layer_mask_css
+            .as_ref()
+            .and_then(|mask| mask.filter.as_deref())
+        {
+            if !css_filter.is_empty() {
+                css_filter.push(' ');
+            }
+            css_filter.push_str(mask_filter);
+        }
         if !css_filter.is_empty() {
             styles.push(format!("filter:{css_filter}"));
         }
