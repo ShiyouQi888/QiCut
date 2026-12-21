@@ -88,6 +88,17 @@ struct QiCutOpenFilmGridMeasureContext<'a> {
 }
 
 #[derive(Clone, Copy)]
+struct QiCutOpenFilmGridPlacementOptions<'a> {
+    template_areas: Option<&'a QiCutOpenFilmGridTemplateAreas>,
+    explicit_column_count: usize,
+    explicit_row_count: usize,
+    implicit_columns: &'a [QiCutOpenFilmGridTrack],
+    implicit_rows: &'a [QiCutOpenFilmGridTrack],
+    column_auto_flow: bool,
+    dense_auto_flow: bool,
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct QiCutOpenFilmGridResolveContext<'a> {
     pub(super) nodes: &'a [QiCutOpenFilmNode],
     pub(super) styles: &'a [Vec<(String, String)>],
@@ -581,6 +592,82 @@ pub(super) fn qicut_page_grid_track_list_is_supported(
     .is_some()
 }
 
+fn qicut_page_grid_auto_track_list(
+    value: Option<&str>,
+    available: u32,
+    gap: f64,
+    viewport: (u32, u32),
+    font_size: f64,
+) -> Option<Vec<QiCutOpenFilmGridTrack>> {
+    let Some(value) = value else {
+        return Some(vec![QiCutOpenFilmGridTrack::Auto]);
+    };
+    let tokens = qicut_page_css_space_tokens(value);
+    if tokens.is_empty() || tokens.len() > 12 {
+        return None;
+    }
+    tokens
+        .into_iter()
+        .map(|token| {
+            if token.to_ascii_lowercase().starts_with("repeat(") {
+                return None;
+            }
+            let parsed = qicut_page_grid_track_list_with_auto_repeat(
+                Some(token),
+                available,
+                gap,
+                viewport,
+                font_size,
+                false,
+            )?;
+            if parsed.len() == 1 {
+                Some(parsed[0])
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+pub(super) fn qicut_page_grid_auto_track_list_is_supported(value: &str) -> bool {
+    qicut_page_grid_auto_track_list(Some(value), 1_000, 0.0, (1920, 1080), 32.0).is_some()
+}
+
+fn qicut_page_grid_extend_implicit_tracks(
+    tracks: &mut Vec<QiCutOpenFilmGridTrack>,
+    required_count: usize,
+    explicit_count: usize,
+    pattern: &[QiCutOpenFilmGridTrack],
+) -> Option<()> {
+    if required_count > 12 || explicit_count > tracks.len() || pattern.is_empty() {
+        return None;
+    }
+    for index in explicit_count..tracks.len() {
+        tracks[index] = pattern[(index - explicit_count) % pattern.len()];
+    }
+    while tracks.len() < required_count {
+        let implicit_index = tracks.len().checked_sub(explicit_count)?;
+        tracks.push(pattern[implicit_index % pattern.len()]);
+    }
+    Some(())
+}
+
+fn qicut_page_grid_explicit_track_count(
+    style: &[(String, String)],
+    property: &str,
+    parsed_track_count: usize,
+    template_area_track_count: usize,
+) -> usize {
+    let has_declared_tracks = qicut_page_css_value(style, property).is_some_and(|value| {
+        !value.trim().is_empty() && !value.trim().eq_ignore_ascii_case("none")
+    });
+    if has_declared_tracks || template_area_track_count > 0 {
+        parsed_track_count
+    } else {
+        0
+    }
+}
+
 fn qicut_page_grid_axis_line(value: &str) -> Option<QiCutOpenFilmGridAxisPlacement> {
     let value = value.trim();
     if value.eq_ignore_ascii_case("auto") {
@@ -776,9 +863,7 @@ fn qicut_page_grid_assign_placements(
     styles: &[Vec<(String, String)>],
     columns: &mut Vec<QiCutOpenFilmGridTrack>,
     rows: &mut Vec<QiCutOpenFilmGridTrack>,
-    template_areas: Option<&QiCutOpenFilmGridTemplateAreas>,
-    column_auto_flow: bool,
-    dense_auto_flow: bool,
+    options: QiCutOpenFilmGridPlacementOptions<'_>,
 ) -> Option<Vec<QiCutOpenFilmGridPlacement>> {
     const MAX_TRACKS: usize = 12;
     if children.is_empty() || children.len() > MAX_TRACKS * MAX_TRACKS {
@@ -789,25 +874,43 @@ fn qicut_page_grid_assign_placements(
     }
     let requested = children
         .iter()
-        .map(|child| qicut_page_grid_placement(&styles[*child], template_areas))
+        .map(|child| qicut_page_grid_placement(&styles[*child], options.template_areas))
         .collect::<Option<Vec<_>>>()?;
+    qicut_page_grid_extend_implicit_tracks(
+        columns,
+        columns.len(),
+        options.explicit_column_count,
+        options.implicit_columns,
+    )?;
+    qicut_page_grid_extend_implicit_tracks(
+        rows,
+        rows.len(),
+        options.explicit_row_count,
+        options.implicit_rows,
+    )?;
     let mut placements = vec![None; children.len()];
     for (index, (row, column)) in requested.iter().enumerate() {
         if let Some(row_start) = row.start {
             if row_start + row.span > MAX_TRACKS {
                 return None;
             }
-            while rows.len() < row_start + row.span {
-                rows.push(QiCutOpenFilmGridTrack::Auto);
-            }
+            qicut_page_grid_extend_implicit_tracks(
+                rows,
+                row_start + row.span,
+                options.explicit_row_count,
+                options.implicit_rows,
+            )?;
         }
         if let Some(column_start) = column.start {
             if column_start + column.span > MAX_TRACKS {
                 return None;
             }
-            while columns.len() < column_start + column.span {
-                columns.push(QiCutOpenFilmGridTrack::Auto);
-            }
+            qicut_page_grid_extend_implicit_tracks(
+                columns,
+                column_start + column.span,
+                options.explicit_column_count,
+                options.implicit_columns,
+            )?;
         }
         let (Some(row_start), Some(column_start)) = (row.start, column.start) else {
             continue;
@@ -824,12 +927,18 @@ fn qicut_page_grid_assign_placements(
             return None;
         }
         placements[index] = Some(placement);
-        while rows.len() < placement.row + placement.row_span {
-            rows.push(QiCutOpenFilmGridTrack::Auto);
-        }
-        while columns.len() < placement.column + placement.column_span {
-            columns.push(QiCutOpenFilmGridTrack::Auto);
-        }
+        qicut_page_grid_extend_implicit_tracks(
+            rows,
+            placement.row + placement.row_span,
+            options.explicit_row_count,
+            options.implicit_rows,
+        )?;
+        qicut_page_grid_extend_implicit_tracks(
+            columns,
+            placement.column + placement.column_span,
+            options.explicit_column_count,
+            options.implicit_columns,
+        )?;
     }
     let mut cursor_row = 0usize;
     let mut cursor_column = 0usize;
@@ -851,7 +960,11 @@ fn qicut_page_grid_assign_placements(
             let row_candidates = row.start.map_or_else(
                 || {
                     let start = if column.start.is_none() {
-                        if dense_auto_flow { 0 } else { cursor_row }
+                        if options.dense_auto_flow {
+                            0
+                        } else {
+                            cursor_row
+                        }
                     } else {
                         0
                     };
@@ -861,8 +974,12 @@ fn qicut_page_grid_assign_placements(
             );
             let column_candidates = column.start.map_or_else(
                 || {
-                    let start = if row.start.is_none() && column_auto_flow {
-                        if dense_auto_flow { 0 } else { cursor_column }
+                    let start = if row.start.is_none() && options.column_auto_flow {
+                        if options.dense_auto_flow {
+                            0
+                        } else {
+                            cursor_column
+                        }
                     } else {
                         0
                     };
@@ -870,7 +987,7 @@ fn qicut_page_grid_assign_placements(
                 },
                 |column| vec![column],
             );
-            if column_auto_flow {
+            if options.column_auto_flow {
                 'search_column: for candidate_column in column_candidates {
                     let row_candidates = if row.start.is_some() {
                         vec![row.start?]
@@ -878,7 +995,7 @@ fn qicut_page_grid_assign_placements(
                         (0..MAX_TRACKS).collect()
                     } else {
                         let row_limit = rows.len().max(row.span).min(MAX_TRACKS);
-                        let start = if dense_auto_flow {
+                        let start = if options.dense_auto_flow {
                             0
                         } else if candidate_column == cursor_column {
                             cursor_row
@@ -915,7 +1032,7 @@ fn qicut_page_grid_assign_placements(
                         vec![column.start?]
                     } else {
                         let column_limit = columns.len().max(column.span).min(MAX_TRACKS);
-                        let start = if dense_auto_flow {
+                        let start = if options.dense_auto_flow {
                             0
                         } else if row.start.is_none() && candidate_row == cursor_row {
                             cursor_column
@@ -949,14 +1066,20 @@ fn qicut_page_grid_assign_placements(
             }
             let placement = found?;
             placements[index] = Some(placement);
-            while rows.len() < placement.row + placement.row_span {
-                rows.push(QiCutOpenFilmGridTrack::Auto);
-            }
-            while columns.len() < placement.column + placement.column_span {
-                columns.push(QiCutOpenFilmGridTrack::Auto);
-            }
+            qicut_page_grid_extend_implicit_tracks(
+                rows,
+                placement.row + placement.row_span,
+                options.explicit_row_count,
+                options.implicit_rows,
+            )?;
+            qicut_page_grid_extend_implicit_tracks(
+                columns,
+                placement.column + placement.column_span,
+                options.explicit_column_count,
+                options.implicit_columns,
+            )?;
             if row.start.is_none() && column.start.is_none() {
-                if column_auto_flow {
+                if options.column_auto_flow {
                     cursor_column = placement.column;
                     cursor_row = placement.row + placement.row_span;
                     if cursor_row >= rows.len() {
@@ -1272,17 +1395,52 @@ pub(super) fn qicut_page_multicell_grid_intrinsic_dimensions(
     if let Some(template_areas) = &template_areas {
         qicut_page_grid_apply_template_areas(style, template_areas, &mut columns, &mut rows)?;
     }
+    let explicit_column_count = qicut_page_grid_explicit_track_count(
+        style,
+        "grid-template-columns",
+        columns.len(),
+        template_areas
+            .as_ref()
+            .map_or(0, |areas| areas.column_count),
+    );
+    let explicit_row_count = qicut_page_grid_explicit_track_count(
+        style,
+        "grid-template-rows",
+        rows.len(),
+        template_areas.as_ref().map_or(0, |areas| areas.row_count),
+    );
+    let implicit_columns = qicut_page_grid_auto_track_list(
+        qicut_page_css_value(style, "grid-auto-columns"),
+        containing.0,
+        column_gap,
+        viewport,
+        font_size,
+    )?;
+    let implicit_rows = qicut_page_grid_auto_track_list(
+        qicut_page_css_value(style, "grid-auto-rows"),
+        containing.1,
+        row_gap,
+        viewport,
+        font_size,
+    )?;
     let (column_auto_flow, dense_auto_flow) = qicut_page_css_value(style, "grid-auto-flow")
         .and_then(qicut_page_grid_auto_flow)
         .unwrap_or_default();
+    let placement_options = QiCutOpenFilmGridPlacementOptions {
+        template_areas: template_areas.as_ref(),
+        explicit_column_count,
+        explicit_row_count,
+        implicit_columns: &implicit_columns,
+        implicit_rows: &implicit_rows,
+        column_auto_flow,
+        dense_auto_flow,
+    };
     let placements = qicut_page_grid_assign_placements(
         children,
         styles,
         &mut columns,
         &mut rows,
-        template_areas.as_ref(),
-        column_auto_flow,
-        dense_auto_flow,
+        placement_options,
     )?;
     let measure_context = QiCutOpenFilmGridMeasureContext {
         nodes,
@@ -1395,17 +1553,52 @@ pub(super) fn qicut_page_resolve_multicell_grid_item_at_depth(
             &mut rows,
         )?;
     }
+    let explicit_column_count = qicut_page_grid_explicit_track_count(
+        parent_style,
+        "grid-template-columns",
+        columns.len(),
+        template_areas
+            .as_ref()
+            .map_or(0, |areas| areas.column_count),
+    );
+    let explicit_row_count = qicut_page_grid_explicit_track_count(
+        parent_style,
+        "grid-template-rows",
+        rows.len(),
+        template_areas.as_ref().map_or(0, |areas| areas.row_count),
+    );
+    let implicit_columns = qicut_page_grid_auto_track_list(
+        qicut_page_css_value(parent_style, "grid-auto-columns"),
+        content_width.round() as u32,
+        column_gap,
+        context.viewport,
+        parent_font_size,
+    )?;
+    let implicit_rows = qicut_page_grid_auto_track_list(
+        qicut_page_css_value(parent_style, "grid-auto-rows"),
+        content_height.round() as u32,
+        row_gap,
+        context.viewport,
+        parent_font_size,
+    )?;
     let (column_auto_flow, dense_auto_flow) = qicut_page_css_value(parent_style, "grid-auto-flow")
         .and_then(qicut_page_grid_auto_flow)
         .unwrap_or_default();
+    let placement_options = QiCutOpenFilmGridPlacementOptions {
+        template_areas: template_areas.as_ref(),
+        explicit_column_count,
+        explicit_row_count,
+        implicit_columns: &implicit_columns,
+        implicit_rows: &implicit_rows,
+        column_auto_flow,
+        dense_auto_flow,
+    };
     let placements = qicut_page_grid_assign_placements(
         children,
         context.styles,
         &mut columns,
         &mut rows,
-        template_areas.as_ref(),
-        column_auto_flow,
-        dense_auto_flow,
+        placement_options,
     )?;
     let measure_context = QiCutOpenFilmGridMeasureContext {
         nodes: context.nodes,

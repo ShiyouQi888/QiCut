@@ -20,8 +20,9 @@ use std::{
 mod qicut_openfilm_grid_layout;
 use qicut_openfilm_grid_layout::{
     QiCutOpenFilmGridResolveContext, qicut_page_grid_auto_flow,
-    qicut_page_grid_placement_is_supported, qicut_page_grid_template_areas_is_supported,
-    qicut_page_grid_track_list_is_supported, qicut_page_multicell_grid_intrinsic_dimensions,
+    qicut_page_grid_auto_track_list_is_supported, qicut_page_grid_placement_is_supported,
+    qicut_page_grid_template_areas_is_supported, qicut_page_grid_track_list_is_supported,
+    qicut_page_multicell_grid_intrinsic_dimensions,
     qicut_page_resolve_multicell_grid_item_at_depth,
 };
 
@@ -2402,13 +2403,17 @@ fn qicut_page_grid_area_value_is_single_cell(value: &str) -> bool {
 }
 
 fn qicut_page_grid_tracks_are_supported(style: &[(String, String)]) -> bool {
-    !["grid-template", "grid-auto-columns", "grid-auto-rows"]
-        .into_iter()
-        .any(|property| qicut_page_css_value(style, property).is_some())
+    qicut_page_css_value(style, "grid-template").is_none()
         && qicut_page_css_value(style, "grid-template-areas")
             .is_none_or(qicut_page_grid_template_areas_is_supported)
         && qicut_page_css_value(style, "grid-auto-flow")
             .is_none_or(|value| qicut_page_grid_auto_flow(value).is_some())
+        && ["grid-auto-columns", "grid-auto-rows"]
+            .into_iter()
+            .all(|property| {
+                qicut_page_css_value(style, property)
+                    .is_none_or(qicut_page_grid_auto_track_list_is_supported)
+            })
 }
 
 pub(super) fn qicut_page_layout_property_is_supported(property: &str, value: &str) -> bool {
@@ -2466,6 +2471,9 @@ pub(super) fn qicut_page_layout_property_is_supported(property: &str, value: &st
         "row-gap" | "column-gap" => qicut_page_layout_gap_is_supported(value, false),
         "grid-template-columns" | "grid-template-rows" => {
             qicut_page_grid_track_list_is_supported(value, 1_000, (1920, 1080), 32.0)
+        }
+        "grid-auto-columns" | "grid-auto-rows" => {
+            qicut_page_grid_auto_track_list_is_supported(value)
         }
         "grid-template-areas" => qicut_page_grid_template_areas_is_supported(value),
         "grid-area" | "grid-row" | "grid-column" | "grid-row-start" | "grid-row-end"
