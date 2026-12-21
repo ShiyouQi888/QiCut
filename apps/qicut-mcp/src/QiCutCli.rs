@@ -2441,7 +2441,12 @@ async fn qicut_mcp_cli(command: QiCutCliMcpCommand) -> anyhow::Result<ExitCode> 
         } => {
             let arguments = qicut_mcp_cli_arguments(arguments_json, arguments_file)?;
             let (snapshot, mut client, server) = qicut_mcp_local_connect(&project).await?;
-            let result = match tokio::time::timeout(Duration::from_secs(120), async {
+            let timeout_seconds = if tool == "project.export_openfilm" {
+                30 * 60
+            } else {
+                120
+            };
+            let result = match tokio::time::timeout(Duration::from_secs(timeout_seconds), async {
                 let tools = qicut_mcp_local_list_tools(&mut client).await?;
                 let descriptor = tools
                     .iter()

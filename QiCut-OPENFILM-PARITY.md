@@ -2,6 +2,8 @@
 
 2026-12-21 OpenFilm 静态合成裁切导出：可编辑 composition page 现在保留四边矩形 crop，并序列化为 CSS `clip-path: inset()`；负百分比外扩裁切和边界值沿用 QiCut crop 范围。无效或非有限 crop 仍拒绝可编辑页面。MCP `project.export_openfilm` 能力和 API 已同步，不再将静态矩形裁切合成列为必须渲染的丢失导出。Workspace formatting、locked offline OpenFilm/MCP/desktop compilation、strict Clippy、QiCut source naming and diff checks pass; no tests or rendered-frame comparison were run.
 
+2026-12-21 原生 OpenFilm 工程包导出入口：桌面 Export 菜单接入本地 `qicut mcp call`，将当前序列交给与 AI MCP 客户端共用的 `project.export_openfilm`。先执行严格预检；存在不能无损保留的内容时，原生确认框列出有界诊断，用户确认后才授权渲染转换。输出用唯一目录名写入工程 `exports/`，不覆盖旧包；CLI 对此工具使用 30 分钟操作时限以容纳长序列渲染。桌面与 CLI 均通过 locked offline 编译和 strict Clippy，workspace 格式检查通过；未运行自动化测试或渲染帧对照。
+
 2026-12-21 OpenFilm 静态合成混合模式导出：可编辑 composition page 现在为静态图层保留全部 17 种 CSS `mix-blend-mode`，与原生图层字段及 OpenFilm 页面导入器支持的同一枚举对应。静态裁切、透明度和 blend mode 共存于同一元素的 style 声明。MCP 导出能力、README、API 与架构说明已同步；混合组、隔离组等超出单图层 blend mode 的嵌套合成仍不在静态页面子集中。Locked offline compilation, strict Clippy, formatting, QiCut source naming, and diff checks pass; no tests or rendered-frame comparison were run.
 
 2026-12-21 OpenFilm 静态合成圆角导出：可编辑 composition page 现在序列化 4 角独立 X/Y 百分比半径为 CSS `border-radius: x-list / y-list`，配合溢出裁切保留图层内容的圆角边界。半径遵守项目 0–100% 和相邻边和不超过 100% 的约束；椭圆形状只接受与其原有圆形边界完全等价的冗余半径，避免覆盖椭圆几何。MCP 导出能力与 API、README 和架构说明同步。Locked offline compilation, strict Clippy, formatting, QiCut source naming, and diff checks pass; no tests or rendered-frame comparison were run.

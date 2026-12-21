@@ -275,6 +275,7 @@ const QICUT_MENU_EXPORT_STILLS_PPTX: u32 = 14_308;
 const QICUT_MENU_SELECT_STILL_MOMENTS: u32 = 14_309;
 const QICUT_MENU_EXPORT_EDL: u32 = 14_310;
 const QICUT_MENU_EXPORT_EDL_BUNDLE: u32 = 14_313;
+const QICUT_MENU_EXPORT_OPENFILM_PACKAGE: u32 = 14_314;
 const QICUT_MENU_CONFIGURE_VIDEO_EXPORT: u32 = 14_311;
 const QICUT_MENU_PROJECT_PACKAGE_EXPORT: u32 = 14_500;
 const QICUT_MENU_PROJECT_PACKAGE_IMPORT: u32 = 14_501;
@@ -10057,6 +10058,7 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
         qicut_wide("Configure video export..."),
         qicut_wide("Per-track audio stems — float WAV"),
         qicut_wide("Export complete sequence as multitrack EDL ZIP..."),
+        qicut_wide("Editable OpenFilm project package..."),
     ];
     let result = (|| {
         if unsafe {
@@ -10226,6 +10228,14 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
                 AppendMenuW(
                     menu,
                     MF_STRING,
+                    QICUT_MENU_EXPORT_OPENFILM_PACKAGE as usize,
+                    labels[21].as_ptr(),
+                )
+            } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
                     QICUT_MENU_CONFIGURE_VIDEO_EXPORT as usize,
                     labels[18].as_ptr(),
                 )
@@ -10292,6 +10302,9 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
             unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::ExportEdlBundle) }
                 .map(|path| qicut_editor::qicut_spawn_edl_bundle_export(hwnd, path))
                 .unwrap_or(Ok(()))
+        }
+        QICUT_MENU_EXPORT_OPENFILM_PACKAGE => {
+            qicut_editor::qicut_spawn_openfilm_project_export(hwnd)
         }
         QICUT_MENU_CONFIGURE_VIDEO_EXPORT => qicut_video_export_dialog::qicut_open(hwnd),
         _ => Ok(()),

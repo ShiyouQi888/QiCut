@@ -1,3 +1,5 @@
+#[path = "QiCutOpenFilmProjectExport.rs"]
+mod qicut_openfilm_project_export;
 #[path = "QiCutTimelineSpeed.rs"]
 mod qicut_timeline_speed;
 
@@ -34468,6 +34470,10 @@ pub(super) fn qicut_spawn_project_package_export(
         ));
     }
     Ok(())
+}
+
+pub(super) fn qicut_spawn_openfilm_project_export(hwnd: HWND) -> Result<(), String> {
+    qicut_openfilm_project_export::qicut_spawn(hwnd)
 }
 
 pub(super) fn qicut_spawn_project_package_import(
