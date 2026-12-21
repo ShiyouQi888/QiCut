@@ -2529,6 +2529,18 @@ pub struct QiCutPluginWorkbenchApplyInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutPluginWorkbenchApplyBatchInput {
+    pub project_id: String,
+    pub plugin_id: String,
+    pub action_id: String,
+    /// Distinct selected clip IDs; the whole action commits as one undoable revision.
+    #[schemars(length(min = 1, max = 999))]
+    pub clip_ids: Vec<String>,
+    pub operation_id: String,
+    pub expected_revision: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutProjectPluginSkillPackageInput {
     /// Lowercase slug matching a name in the plugin manifest's skills array.
     #[schemars(length(min = 1, max = 64))]
@@ -7547,6 +7559,7 @@ impl QiCutMcpServer {
                 "declarative_workbench": {
                     "inspect": "plugin.workbench_inspect",
                     "apply": "plugin.workbench_apply",
+                    "apply_batch": "plugin.workbench_apply_batch",
                     "versions": [1, 2, 3, 4],
                     "version_3_native_effects": true,
                     "version_3_face_retouch_and_indexed_shadow_animation": true,
@@ -7875,6 +7888,7 @@ impl QiCutMcpServer {
                 "plugin.manifest_validate",
                 "plugin.workbench_inspect",
                 "plugin.workbench_apply",
+                "plugin.workbench_apply_batch",
                 "plugin.resolve_skills",
                 "plugin.inspect",
                 "plugin.set_enabled",
@@ -8141,9 +8155,9 @@ impl QiCutMcpServer {
                 "loss_diagnostics": ["shape-incompatible geometric parameters", "custom CSS animation combined with geometric mask animation", "custom CSS animation combined with fades or strokes", "unsupported CSS syntax or layer-layout changes"]
             }, {
                 "feature": "plugin.native_declarative_workbench",
-                "available_tools": ["plugin.manifest_schema", "plugin.manifest_validate", "plugin.list", "plugin.workbench_inspect", "plugin.workbench_apply", "plugin.install", "plugin.update", "plugin.uninstall", "plugin.set_enabled"],
-                "implemented": ["bounded OpenFilm-shaped project-local manifests and declared skills", "read-only versioned native workbench JSON Schema and manifest validation", "native workbench versions 1–4 for validated effects, animation tracks, and clip transform patches", "Win32 workbench routing and revision-checked undoable MCP actions", "configured QiCut HTTP service and explicitly trusted local MCP server references"],
-                "limits": ["actions apply to one clip per revision-checked command", "project package metadata cannot provide process commands, arguments, environment values, arbitrary headers, HTML, JavaScript, or package scripts"],
+                "available_tools": ["plugin.manifest_schema", "plugin.manifest_validate", "plugin.list", "plugin.workbench_inspect", "plugin.workbench_apply", "plugin.workbench_apply_batch", "plugin.install", "plugin.update", "plugin.uninstall", "plugin.set_enabled"],
+                "implemented": ["bounded OpenFilm-shaped project-local manifests and declared skills", "read-only versioned native workbench JSON Schema and manifest validation", "native workbench versions 1–4 for validated effects, animation tracks, and clip transform patches", "Win32 and MCP workbench actions apply atomically to one or up to 999 clips with per-target transform preservation", "configured QiCut HTTP service and explicitly trusted local MCP server references"],
+                "limits": ["batch actions share one effects and animation payload across targets; target-specific visual patches are derived from each clip's current state", "project package metadata cannot provide process commands, arguments, environment values, arbitrary headers, HTML, JavaScript, or package scripts"],
                 "arbitrary_plugin_code_execution": false
             }],
             "not_yet_available": [
@@ -17892,6 +17906,36 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "plugin.workbench_apply_batch",
+        description = "Apply one declared native workbench action to 1–999 distinct selected clips in one revision-checked undoable transaction. Effects append and named animation tracks replace on every clip; a static transform patch is computed from each target's own current visual state. Every target is validated before the project revision commits, so a missing, locked, or incompatible clip rejects the whole batch. Requires an enabled plugin and approval."
+    )]
+    async fn plugin_workbench_apply_batch(
+        &self,
+        Parameters(input): Parameters<QiCutPluginWorkbenchApplyBatchInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            qicut_project_plugins::qicut_declarative_workbench::qicut_apply_workbench_action_batch(
+                &store,
+                &input.plugin_id,
+                &input.action_id,
+                &input.clip_ids,
+                &input.operation_id,
+                input.expected_revision,
+            )
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(message)) => Self::response_error("PLUGIN_WORKBENCH_ERROR", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
         name = "plugin.builtin_catalog",
         description = "List QiCut's bundled native workbenches and their stable installation IDs.",
         annotations(read_only_hint = true)
@@ -17927,7 +17971,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "plugin.list",
-        description = "Discover bounded OpenFilm-shaped plugin metadata, declared skills, and MCP service bindings. HTTP URLs must exactly match a configured QiCut service; stdio IDs must match a user-trusted local server. Project commands, arguments, environment values, and headers are never used. Plugin HTML, JavaScript, package scripts, and arbitrary workbench code are not executed. For a native declarative workbench, inspect its actions with plugin.workbench_inspect, then apply one action to one clip with plugin.workbench_apply; that operation is revision-checked and undoable."
+        description = "Discover bounded OpenFilm-shaped plugin metadata, declared skills, and MCP service bindings. HTTP URLs must exactly match a configured QiCut service; stdio IDs must match a user-trusted local server. Project commands, arguments, environment values, and headers are never used. Plugin HTML, JavaScript, package scripts, and arbitrary workbench code are not executed. For a native declarative workbench, inspect its actions with plugin.workbench_inspect, then use plugin.workbench_apply for one clip or plugin.workbench_apply_batch for a selected clip set; each action is revision-checked and undoable."
     )]
     async fn plugin_list(
         &self,

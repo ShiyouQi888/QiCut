@@ -1,7 +1,11 @@
 //! Declarative project workbenches for bounded, native clip effect presets.
 //! Manifests contain data only. Application uses the normal project transaction.
 
-use qicut_core::{QiCutEditCommand, QiCutMutationResult, QiCutProjectStore};
+use std::collections::HashSet;
+
+use qicut_core::{
+    QiCutClipWorkbenchTarget, QiCutEditCommand, QiCutMutationResult, QiCutProjectStore,
+};
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutChromaKeyAlgorithm, QiCutClipVisual,
     QiCutEasing, QiCutEffect, QiCutObjectFit, QiCutTrackKind,
@@ -568,6 +572,89 @@ pub fn qicut_resolve_workbench_action(
     action_id: &str,
     clip_id: &str,
 ) -> Result<QiCutEditCommand, String> {
+    let workbench = qicut_project_workbench(store, plugin_id)?;
+    let visual = qicut_workbench_action_visual(store, &workbench, action_id, clip_id)?;
+    workbench.qicut_command_with_visual(action_id, clip_id, visual)
+}
+
+/// Resolve one declared action for multiple clips into a single atomic project command.
+pub fn qicut_resolve_workbench_action_batch(
+    store: &QiCutProjectStore,
+    plugin_id: &str,
+    action_id: &str,
+    clip_ids: &[String],
+) -> Result<QiCutEditCommand, String> {
+    const QICUT_WORKBENCH_CLIP_BATCH_LIMIT: usize = 999;
+    if clip_ids.is_empty() || clip_ids.len() > QICUT_WORKBENCH_CLIP_BATCH_LIMIT {
+        return Err(format!(
+            "workbench action batch must target 1-{QICUT_WORKBENCH_CLIP_BATCH_LIMIT} clips"
+        ));
+    }
+    let mut unique_clip_ids = HashSet::with_capacity(clip_ids.len());
+    if clip_ids
+        .iter()
+        .any(|clip_id| clip_id.trim().is_empty() || !unique_clip_ids.insert(clip_id.as_str()))
+    {
+        return Err("workbench action batch contains an empty or duplicate clip ID".to_owned());
+    }
+
+    let workbench = qicut_project_workbench(store, plugin_id)?;
+    let action = workbench
+        .actions
+        .iter()
+        .find(|action| action.id == action_id)
+        .ok_or_else(|| "unknown workbench action".to_owned())?;
+    let effects = action
+        .effects
+        .iter()
+        .map(QiCutWorkbenchEffect::qicut_effect)
+        .collect::<Result<Vec<_>, _>>()?;
+    let project = if action.transform.is_some() {
+        Some(store.snapshot().map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    let targets = clip_ids
+        .iter()
+        .map(|clip_id| {
+            let visual = match (&action.transform, project.as_ref()) {
+                (Some(transform), Some(project)) => {
+                    Some(qicut_workbench_clip_visual(project, transform, clip_id)?)
+                }
+                _ => None,
+            };
+            Ok(QiCutClipWorkbenchTarget {
+                clip_id: clip_id.clone(),
+                visual,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(QiCutEditCommand::ApplyClipWorkbenchBatch {
+        targets,
+        effects,
+        animations: action.animations.clone(),
+    })
+}
+
+/// Apply one declared action to a bounded clip set in one undoable revision.
+pub fn qicut_apply_workbench_action_batch(
+    store: &QiCutProjectStore,
+    plugin_id: &str,
+    action_id: &str,
+    clip_ids: &[String],
+    operation_id: &str,
+    expected_revision: u64,
+) -> Result<QiCutMutationResult, String> {
+    let command = qicut_resolve_workbench_action_batch(store, plugin_id, action_id, clip_ids)?;
+    store
+        .apply(operation_id, expected_revision, command)
+        .map_err(|error| error.to_string())
+}
+
+fn qicut_project_workbench(
+    store: &QiCutProjectStore,
+    plugin_id: &str,
+) -> Result<QiCutDeclarativeWorkbench, String> {
     let root = store
         .manifest_path()
         .parent()
@@ -588,34 +675,46 @@ pub fn qicut_resolve_workbench_action(
     let manifest: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     let workbench = QiCutDeclarativeWorkbench::qicut_parse(&manifest)?
         .ok_or_else(|| "plugin has no declarative workbench".to_owned())?;
+    Ok(workbench)
+}
+
+fn qicut_workbench_action_visual(
+    store: &QiCutProjectStore,
+    workbench: &QiCutDeclarativeWorkbench,
+    action_id: &str,
+    clip_id: &str,
+) -> Result<Option<QiCutClipVisual>, String> {
     let action = workbench
         .actions
         .iter()
         .find(|action| action.id == action_id)
         .ok_or_else(|| "unknown workbench action".to_owned())?;
-    let visual = if let Some(transform) = &action.transform {
+    if let Some(transform) = &action.transform {
         let project = store.snapshot().map_err(|error| error.to_string())?;
-        let mut selected = None;
-        for sequence in &project.sequences {
-            for track in &sequence.tracks {
-                if let Some(clip) = track.clips.iter().find(|clip| clip.id == clip_id) {
-                    if !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
-                        return Err(
-                            "static workbench transforms require a video or overlay clip"
-                                .to_owned(),
-                        );
-                    }
-                    selected = Some(transform.qicut_apply_to(&clip.visual)?);
-                    break;
+        Ok(Some(qicut_workbench_clip_visual(
+            &project, transform, clip_id,
+        )?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn qicut_workbench_clip_visual(
+    project: &qicut_project::QiCutProject,
+    transform: &QiCutWorkbenchTransform,
+    clip_id: &str,
+) -> Result<QiCutClipVisual, String> {
+    for sequence in &project.sequences {
+        for track in &sequence.tracks {
+            if let Some(clip) = track.clips.iter().find(|clip| clip.id == clip_id) {
+                if !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+                    return Err(
+                        "static workbench transforms require a video or overlay clip".to_owned(),
+                    );
                 }
-            }
-            if selected.is_some() {
-                break;
+                return transform.qicut_apply_to(&clip.visual);
             }
         }
-        Some(selected.ok_or_else(|| format!("clip not found: {clip_id}"))?)
-    } else {
-        None
-    };
-    workbench.qicut_command_with_visual(action_id, clip_id, visual)
+    }
+    Err(format!("clip not found: {clip_id}"))
 }

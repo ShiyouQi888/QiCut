@@ -89,9 +89,9 @@ AI agents can call read-only MCP `plugin.manifest_schema` and `plugin.manifest_v
 
 ## Apply a declared action
 
-After installation, call `plugin.workbench_inspect` with `project_id` and `plugin_id` to discover enabled actions, their data, manifest digest, and schema. To apply an action, provide `plugin_id`, the exact discovered `action_id`, selected `clip_id`, current `expected_revision`, and a stable `operation_id` to `plugin.workbench_apply`. The operation writes one core transaction; conflicts reject without partially changing the project.
+After installation, call `plugin.workbench_inspect` with `project_id` and `plugin_id` to discover enabled actions, their data, manifest digest, and schema. Apply an action to one clip with `plugin.workbench_apply`, or pass 1–999 distinct `clip_ids` to `plugin.workbench_apply_batch`. Both calls require the exact discovered `action_id`, current `expected_revision`, and a stable `operation_id`. A batch appends the action's effects and replaces its named animation tracks on every target in one core transaction; each static transform patch is applied to that clip's own current visual state. Missing, locked, incompatible, or invalid targets reject the complete batch without a partial project change.
 
-The desktop exposes enabled actions under **Plugin Clip Actions**. MCP agents and the native editor use the same parser, effect validator, command builder, revision checks, and undo history.
+The desktop exposes enabled actions under **Plugin Clip Actions** and applies each action to the selected clip set. MCP agents and the native editor use the same parser, effect validator, command builder, revision checks, and undo history.
 
 ## Runtime boundary
 

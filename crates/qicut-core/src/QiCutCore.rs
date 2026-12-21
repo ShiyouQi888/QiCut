@@ -383,6 +383,14 @@ pub struct QiCutTimelineClipKeyframesBatch {
     pub animations: Vec<QiCutAnimationTrack>,
 }
 
+/// One target's clip-specific visual result in an atomic plugin-workbench action.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct QiCutClipWorkbenchTarget {
+    pub clip_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual: Option<QiCutClipVisual>,
+}
+
 /// One composition layer's property-track replacements in an atomic animation edit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct QiCutCompositionLayerKeyframesBatch {
@@ -1072,6 +1080,11 @@ pub enum QiCutEditCommand {
         animations: Vec<QiCutAnimationTrack>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         visual: Option<QiCutClipVisual>,
+    },
+    ApplyClipWorkbenchBatch {
+        targets: Vec<QiCutClipWorkbenchTarget>,
+        effects: Vec<QiCutEffect>,
+        animations: Vec<QiCutAnimationTrack>,
     },
     SetClipInputColorTransform {
         clip_id: String,
@@ -7767,6 +7780,50 @@ fn apply_command(
                     QiCutEditCommand::SetClipKeyframesBatch {
                         clip_id,
                         animations,
+                    },
+                )?);
+            }
+            changed.sort();
+            changed.dedup();
+            Ok(changed)
+        }
+        QiCutEditCommand::ApplyClipWorkbenchBatch {
+            targets,
+            effects,
+            animations,
+        } => {
+            if targets.is_empty() || targets.len() > QICUT_EDIT_CLIP_BATCH_LIMIT {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "workbench batch must target 1-{QICUT_EDIT_CLIP_BATCH_LIMIT} clips"
+                )));
+            }
+            if effects.is_empty()
+                && animations.is_empty()
+                && targets.iter().all(|target| target.visual.is_none())
+            {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "workbench action is empty".to_owned(),
+                ));
+            }
+            let mut clip_ids = HashSet::with_capacity(targets.len());
+            if targets
+                .iter()
+                .any(|target| !clip_ids.insert(target.clip_id.as_str()))
+            {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "workbench batch contains duplicate clip IDs".to_owned(),
+                ));
+            }
+
+            let mut changed = Vec::new();
+            for target in targets {
+                changed.extend(apply_command(
+                    project,
+                    QiCutEditCommand::ApplyClipWorkbench {
+                        clip_id: target.clip_id,
+                        effects: effects.clone(),
+                        animations: animations.clone(),
+                        visual: target.visual,
                     },
                 )?);
             }
