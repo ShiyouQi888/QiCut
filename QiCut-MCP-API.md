@@ -2,6 +2,8 @@
 
 **Status: OpenFilm parity program in progress.** MCP is the supported AI interface. Tool handlers call qicut-core and expose implemented operations listed by `engine.capabilities`. The capability response separates complete operations in `available`, bounded subsets in `partially_available`, and unsupported features in `not_yet_available`; use the partial entry's limits and loss diagnostics before constructing an edit.
 
+The single `engine.capabilities.available` inventory is checked against every `#[tool]` registration by `QiCut-Check-MCP-Tool-Inventory.ps1`; dynamic appends are rejected because they can duplicate entries at runtime. Run this source consistency gate when adding or renaming MCP tools so AI clients do not miss callable editing, animation, media, or render operations. `engine.capabilities` is a read-only MCP tool and does not require mutation approval.
+
 ## Transport and project scope
 
 - Local clients launch qicut-mcp over stdio.

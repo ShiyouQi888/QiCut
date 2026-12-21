@@ -213,7 +213,7 @@ MCP `media.web_fetch` reads up to three public HTML, XHTML, plain-text, or Markd
 
 ## Development sequence
 
-1. Extend the legacy schema-0 project migration path as new schemas are introduced, and exercise migration/recovery/file-lock behavior in an automated test suite; durable undo/redo and cross-process transaction locking use QiCut sidecar state files.
+1. Run `QiCut-Check-MCP-Tool-Inventory.ps1` when adding or renaming MCP tools so `engine.capabilities.available` remains one-to-one with registered handlers. Extend the legacy schema-0 project migration path as new schemas are introduced, and exercise migration/recovery/file-lock behavior in an automated test suite; durable undo/redo and cross-process transaction locking use QiCut sidecar state files.
 2. Continue media lifecycle work with complete cache management and a full bulk-asset workflow; proxy generation/status, persistent local indexing, desktop paged browsing with lazy thumbnails, and MCP probe/preview/waveform for indexed media are implemented, while import/relink and timeline waveform flows have initial implementations.
 3. Finish the remaining clip/layer animation properties and caption styling/word-level timing on top of the shared composition-aware render plan; persistent clip/track audio gain and pan now share undoable desktop/MCP edits and the preview/export audio graph; durable render job listing, recovery, and resume across restarts are implemented.
 4. Complete the remaining native Edit workbench, then complete Canvas and the full Color workbench backed by the same domain commands as MCP.

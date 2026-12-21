@@ -7395,7 +7395,8 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "engine.capabilities",
-        description = "List implemented QiCut editing, animation, and media-service capabilities. Use this before proposing an operation the project may not support."
+        description = "List implemented QiCut editing, animation, and media-service capabilities. Use this before proposing an operation the project may not support.",
+        annotations(read_only_hint = true)
     )]
     fn engine_capabilities(&self) -> Json<QiCutToolResponse> {
         let mut capabilities = json!({
@@ -7739,6 +7740,9 @@ impl QiCutMcpServer {
                 "project.import_openfilm",
                 "project.export_openfilm",
                 "timeline.inspect",
+                "timeline.marker.inspect",
+                "timeline.marker.set",
+                "timeline.marker.delete",
                 "timeline.transition.inspect",
                 "timeline.transition.apply",
                 "timeline.transition.resize",
@@ -7811,6 +7815,11 @@ impl QiCutMcpServer {
                 "media.fal_video_jobs",
                 "media.fal_video_status",
                 "media.fal_video_take",
+                "media.fal_image_models",
+                "media.fal_image_submit",
+                "media.fal_image_jobs",
+                "media.fal_image_status",
+                "media.fal_image_take",
                 "media.pexels_video_search",
                 "media.pexels_video_take",
                 "media.pexels_photo_search",
@@ -7864,6 +7873,7 @@ impl QiCutMcpServer {
                 "plugin.install_builtin",
                 "plugin.manifest_schema",
                 "plugin.manifest_validate",
+                "plugin.workbench_inspect",
                 "plugin.workbench_apply",
                 "plugin.resolve_skills",
                 "plugin.inspect",
@@ -7993,8 +8003,6 @@ impl QiCutMcpServer {
                 "clip.export_color_lut",
                 "clip.set_keyframes",
                 "clip.set_keyframes_batch",
-                "timeline.patch_keyframes",
-                "timeline.set_keyframes_batch",
                 "clip.keyframe.set",
                 "clip.keyframe.remove",
                 "clip.motion_preset.catalog",
@@ -9145,48 +9153,6 @@ impl QiCutMcpServer {
             },
             "project_files_modified": true
         });
-        if let Some(available) = capabilities
-            .get_mut("available")
-            .and_then(Value::as_array_mut)
-        {
-            available.extend([
-                json!("media.openrouter_video_models"),
-                json!("media.openrouter_video_submit"),
-                json!("media.openrouter_video_jobs"),
-                json!("media.openrouter_video_status"),
-                json!("media.openrouter_video_take"),
-                json!("media.fal_video_models"),
-                json!("media.fal_video_submit"),
-                json!("media.fal_video_jobs"),
-                json!("media.fal_video_status"),
-                json!("media.fal_video_take"),
-                json!("media.fal_image_models"),
-                json!("media.fal_image_submit"),
-                json!("media.fal_image_jobs"),
-                json!("media.fal_image_status"),
-                json!("media.fal_image_take"),
-                json!("media.google_video_models"),
-                json!("media.google_video_generate"),
-                json!("media.openai_asr_models"),
-                json!("media.google_asr_models"),
-                json!("media.openai_image_models"),
-                json!("media.openai_image_generate"),
-                json!("media.google_image_models"),
-                json!("media.google_image_generate"),
-                json!("media.volcengine_image_models"),
-                json!("media.volcengine_image_generate"),
-                json!("media.volcengine_video_models"),
-                json!("media.volcengine_video_submit"),
-                json!("media.volcengine_video_jobs"),
-                json!("media.volcengine_video_status"),
-                json!("media.volcengine_video_take"),
-                json!("media.brave_web_search"),
-                json!("media.keenable_web_search"),
-                json!("media.keenable_web_extract"),
-                json!("media.tavily_web_search"),
-                json!("media.tavily_web_extract"),
-            ]);
-        }
         Self::response_ok(capabilities)
     }
 
