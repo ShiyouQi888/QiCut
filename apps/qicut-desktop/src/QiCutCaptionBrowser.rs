@@ -41,6 +41,7 @@ const QICUT_CAPTION_BROWSER_CLASS_NAME: &[u16] = &[
     105, 110, 100, 111, 119, 0,
 ];
 const QICUT_CAPTION_BROWSER_DELETE_FINISHED: u32 = 0x8000 + 47;
+const QICUT_CAPTION_BROWSER_TRANSLATION_OPTIONS_FINISHED: u32 = 0x8000 + 86;
 const QICUT_CAPTION_BROWSER_SEARCH_LABEL: u16 = 4450;
 const QICUT_CAPTION_BROWSER_SEARCH: u16 = 4451;
 const QICUT_CAPTION_BROWSER_LIST: u16 = 4452;
@@ -82,6 +83,17 @@ struct QiCutCaptionBrowserState {
 struct QiCutCaptionBrowserDeleteFinished {
     result: Result<(), String>,
     caption_ids: Vec<String>,
+}
+
+struct QiCutCaptionBrowserTranslationOptionsFinished {
+    source: qicut_editor::QiCutCaptionTranscriptSnapshot,
+    result: Result<
+        (
+            Vec<super::qicut_agent_workspace::QiCutCaptionTranslationService>,
+            serde_json::Value,
+        ),
+        String,
+    >,
 }
 
 struct QiCutCaptionBrowserSelectedCue {
@@ -278,6 +290,10 @@ unsafe extern "system" fn qicut_caption_browser_window_proc(
             }
             QICUT_CAPTION_BROWSER_DELETE_FINISHED => {
                 qicut_finish_delete(window, lparam);
+                0
+            }
+            QICUT_CAPTION_BROWSER_TRANSLATION_OPTIONS_FINISHED => {
+                qicut_finish_translation_options(window, lparam);
                 0
             }
             WM_CLOSE => {
@@ -774,27 +790,6 @@ fn qicut_start_translation(window: HWND) {
             return;
         }
     };
-    let services = match super::qicut_agent_workspace::qicut_caption_translation_services() {
-        Ok(services) => services,
-        Err(error) => {
-            qicut_write_status(window, format!("Could not load QiCut services: {error}"));
-            return;
-        }
-    };
-    let catalog = match super::qicut_agent_workspace::qicut_caption_translation_call(
-        &snapshot.manifest_path,
-        "caption.translate_models",
-        &json!({"project_id": snapshot.project_id}),
-    ) {
-        Ok(catalog) => catalog,
-        Err(error) => {
-            qicut_write_status(
-                window,
-                format!("Could not load translation models: {error}"),
-            );
-            return;
-        }
-    };
     if let Ok(mut state) = qicut_caption_browser_context().lock()
         && let Some(context) = state.as_mut()
         && context.project_id == snapshot.project_id
@@ -804,7 +799,7 @@ fn qicut_start_translation(window: HWND) {
         && !context.busy
     {
         context.busy = true;
-        context.status = "Choose a target language and translation service".to_owned();
+        context.status = "Loading translation services and model catalog…".to_owned();
     } else {
         qicut_write_status(
             window,
@@ -813,16 +808,108 @@ fn qicut_start_translation(window: HWND) {
         return;
     }
     qicut_render_page(window);
-    if let Err(error) =
-        super::qicut_caption_translation_dialog::qicut_open(window, snapshot, services, catalog)
-    {
+    let window_handle = window as isize;
+    let manifest_path = snapshot.manifest_path.clone();
+    let project_id = snapshot.project_id.clone();
+    let completion_source = snapshot.clone();
+    let spawned = thread::Builder::new()
+        .name("qicut-caption-translation-catalog".to_owned())
+        .spawn(move || {
+            let result = super::qicut_agent_workspace::qicut_caption_translation_services()
+                .and_then(|services| {
+                    super::qicut_agent_workspace::qicut_caption_translation_call(
+                        &manifest_path,
+                        "caption.translate_models",
+                        &json!({"project_id": project_id}),
+                    )
+                    .map(|catalog| (services, catalog))
+                });
+            let completion = Box::new(QiCutCaptionBrowserTranslationOptionsFinished {
+                source: completion_source,
+                result,
+            });
+            let pointer = Box::into_raw(completion);
+            if unsafe {
+                PostMessageW(
+                    window_handle as HWND,
+                    QICUT_CAPTION_BROWSER_TRANSLATION_OPTIONS_FINISHED,
+                    0,
+                    pointer as isize,
+                )
+            } == 0
+            {
+                unsafe { drop(Box::from_raw(pointer)) };
+            }
+        });
+    if let Err(error) = spawned {
         if let Ok(mut state) = qicut_caption_browser_context().lock()
             && let Some(context) = state.as_mut()
         {
             context.busy = false;
-            context.status = format!("Could not open caption translation: {error}");
+            context.status = format!("Could not load translation options: {error}");
         }
         qicut_render_page(window);
+    }
+}
+
+fn qicut_finish_translation_options(window: HWND, lparam: LPARAM) {
+    if lparam == 0 {
+        return;
+    }
+    let completion =
+        unsafe { Box::from_raw(lparam as *mut QiCutCaptionBrowserTranslationOptionsFinished) };
+    let source = completion.source;
+    let is_current = qicut_caption_browser_context()
+        .lock()
+        .ok()
+        .and_then(|state| {
+            state.as_ref().map(|context| {
+                context.busy
+                    && context.project_id == source.project_id
+                    && context.revision == source.revision
+                    && context.sequence_id == source.sequence_id
+                    && context.track_id == source.track_id
+            })
+        })
+        .unwrap_or(false);
+    if !is_current {
+        qicut_write_status(
+            window,
+            "Caption Browser changed while translation options were loading",
+        );
+        qicut_translation_options_reset_busy();
+        qicut_render_page(window);
+        return;
+    }
+    let (services, catalog) = match completion.result {
+        Ok(options) => options,
+        Err(error) => {
+            qicut_translation_options_reset_busy();
+            qicut_write_status(
+                window,
+                format!("Could not load translation options: {error}"),
+            );
+            qicut_render_page(window);
+            return;
+        }
+    };
+    if let Err(error) =
+        super::qicut_caption_translation_dialog::qicut_open(window, source, services, catalog)
+    {
+        qicut_translation_options_reset_busy();
+        qicut_write_status(
+            window,
+            format!("Could not open caption translation: {error}"),
+        );
+        qicut_render_page(window);
+    }
+}
+
+fn qicut_translation_options_reset_busy() {
+    if let Ok(mut state) = qicut_caption_browser_context().lock()
+        && let Some(context) = state.as_mut()
+    {
+        context.busy = false;
     }
 }
 
