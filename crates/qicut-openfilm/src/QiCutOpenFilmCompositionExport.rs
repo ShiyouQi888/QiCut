@@ -271,6 +271,28 @@ fn qicut_openfilm_composition_animation_asset_paths(
         .collect()
 }
 
+fn qicut_openfilm_composition_crop_is_supported(crop: qicut_project::QiCutCrop) -> bool {
+    [
+        crop.top_percent,
+        crop.right_percent,
+        crop.bottom_percent,
+        crop.left_percent,
+    ]
+    .into_iter()
+    .all(|percent| percent.is_finite() && (-100.0..=100.0).contains(&percent))
+}
+
+fn qicut_openfilm_composition_crop_is_empty(crop: qicut_project::QiCutCrop) -> bool {
+    [
+        crop.top_percent,
+        crop.right_percent,
+        crop.bottom_percent,
+        crop.left_percent,
+    ]
+    .into_iter()
+    .all(|percent| percent.abs() <= f64::EPSILON)
+}
+
 fn qicut_openfilm_composition_mask_asset_ids(
     project: &QiCutProject,
     mask: &qicut_project::QiCutCustomMaskCss,
@@ -352,7 +374,7 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
             || visual.transform_3d.rotate_x_deg.abs() > 36_000.0
             || !visual.transform_3d.rotate_y_deg.is_finite()
             || visual.transform_3d.rotate_y_deg.abs() > 36_000.0
-            || visual.crop != Default::default()
+            || !qicut_openfilm_composition_crop_is_supported(visual.crop)
             || (visual.custom_mask_css.is_none()
                 && (visual.mask.is_some()
                     || visual.mask_fade.is_some()
@@ -767,6 +789,15 @@ pub(super) fn qicut_openfilm_static_composition_page(
             styles.push(format!(
                 "opacity:{}",
                 qicut_openfilm_page_number(visual.opacity)
+            ));
+        }
+        if !qicut_openfilm_composition_crop_is_empty(visual.crop) {
+            styles.push(format!(
+                "clip-path:inset({}% {}% {}% {}%)",
+                qicut_openfilm_page_number(visual.crop.top_percent),
+                qicut_openfilm_page_number(visual.crop.right_percent),
+                qicut_openfilm_page_number(visual.crop.bottom_percent),
+                qicut_openfilm_page_number(visual.crop.left_percent),
             ));
         }
         if visual.rotation_deg.abs() > f64::EPSILON {
