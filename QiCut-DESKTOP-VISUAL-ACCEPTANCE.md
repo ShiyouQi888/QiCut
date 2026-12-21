@@ -114,7 +114,7 @@
 - 截图中的工程标题、4 个素材、序列时长和轨道内容均来自审阅工程。参考图的 12 个素材、4K/24 fps 和更长时间线只用于视觉参照，不作为固定演示数据写入 UI。
 - 本次截图只确认当前构建的布局外观；字幕 Visual 模式及其余剪辑操作仍需要单独的原生交互验收。
 - 2026-12-21 字幕 Visual 检查器复核：从真实字幕审阅工程选中 cue 并打开 Visual 面板后，检查器随编辑模式扩宽到右栏，Scope 与样式字段留在检查器边界内；操作行提供 Apply Visual、Look / FX、CSS 和 Close Visual；`target\QiCut-Caption-Visual-Open-Review-2026-12-21.png` 记录本轮原生窗口截图。该截图确认面板打开和布局，不代表预设菜单选择、范围切换、Apply Visual 或样式保存已完成手工验收。
-- 2026-12-21 字幕 Lines 浏览器增量：顶部增加 Cut by Transcript 入口，底部增加 Edit Cue 与 Add After，后两项要求单条 cue 选择；Edit Cue 回到主编辑器并同步文本、设置和起止时间，Add After 在当前 cue 结尾通过可撤销事务添加同轨字幕。`target\QiCut-Caption-Browser-Buttons-Review-2026-12-21.png` 确认单选状态下底部按钮空间和启用态；`target\QiCut-Transcript-Handoff-Review-2026-12-21.png` 确认浏览器能打开共享原生文字稿对话框。cue 编辑/新增/删除和文字稿范围剪切的交互撤销尚待人工验收。桌面端翻译语言选择器尚未实现，MCP 翻译能力可用但不等同于该 UI。
+- 2026-12-21 字幕 Lines 浏览器增量：顶部增加 Cut by Transcript 和 Translate… 入口，底部增加 Edit Cue 与 Add After，后两项要求单条 cue 选择；Edit Cue 回到主编辑器并同步文本、设置和起止时间，Add After 在当前 cue 结尾通过可撤销事务添加同轨字幕。翻译入口从 QiCut MCP 读取已保存 HTTP 服务和模型目录，再由原生对话框选择目标语言、service/provider/model、源语言、新轨名称和额外指令；用户点击 Translate track 后才会提交 `caption.translate`，重用 MCP 的 revision-checked 新轨事务。`target\QiCut-Caption-Browser-Buttons-Review-2026-12-21.png` 确认浏览器布局和选中行操作；`target\QiCut-Transcript-Handoff-Review-2026-12-21.png` 确认原生文字稿交接；`target\QiCut-Caption-Translation-Dark-Review.png` 是实际 Win32 深色翻译对话框截图，确认无服务配置时的说明和 provider/model 目录显示。本轮未配置 HTTP 服务，也未发起真实翻译请求。cue 编辑/新增/删除、文字稿范围剪切撤销及配置服务后的翻译结果仍待人工验收。
 
 ## 检查器验收条件
 

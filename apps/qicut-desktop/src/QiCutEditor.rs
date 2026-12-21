@@ -12993,6 +12993,7 @@ pub(super) fn qicut_selected_caption_styles() -> Option<(String, Vec<String>, bo
         .then(|| (track.id.clone(), track.caption_styles.clone(), track.locked))
 }
 
+#[derive(Clone)]
 pub(super) struct QiCutCaptionTranscriptSnapshot {
     pub(super) manifest_path: PathBuf,
     pub(super) project_id: String,

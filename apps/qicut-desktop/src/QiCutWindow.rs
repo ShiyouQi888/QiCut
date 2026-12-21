@@ -16,6 +16,8 @@ mod qicut_canvas_material_preview_assets;
 mod qicut_canvas_viewport;
 #[path = "QiCutCaptionBrowser.rs"]
 mod qicut_caption_browser;
+#[path = "QiCutCaptionTranslationDialog.rs"]
+mod qicut_caption_translation_dialog;
 #[path = "QiCutColorBalanceView.rs"]
 mod qicut_color_balance_view;
 #[path = "QiCutColorMatchView.rs"]
@@ -38,6 +40,8 @@ mod qicut_font_picker;
 mod qicut_library_preview;
 #[path = "QiCutMediaLocationManager.rs"]
 mod qicut_media_location_manager;
+#[path = "QiCutNativeDialogTheme.rs"]
+mod qicut_native_dialog_theme;
 #[path = "QiCutOpenFilmGenerationDialog.rs"]
 mod qicut_openfilm_generation_dialog;
 #[path = "QiCutOpenFilmProjectImport.rs"]

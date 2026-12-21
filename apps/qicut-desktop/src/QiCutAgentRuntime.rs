@@ -2135,6 +2135,40 @@ pub(super) fn qicut_agent_run_openfilm_tool(
         .ok_or_else(|| "QiCut MCP returned an empty OpenFilm response".to_owned())
 }
 
+pub(super) fn qicut_agent_run_caption_translation_tool(
+    manifest_path: &Path,
+    tool_name: &str,
+    arguments: &Value,
+) -> Result<Value, String> {
+    if !matches!(tool_name, "caption.translate" | "caption.translate_models") {
+        return Err(
+            "The caption translation dialog only calls caption translation tools".to_owned(),
+        );
+    }
+    let process_slot = Arc::new(Mutex::new(None));
+    let mut mcp = qicut_mcp_start(manifest_path, process_slot)?;
+    mcp.qicut_initialize("QiCut-Caption-Translation-Desktop")?;
+    let result = mcp.qicut_call_tool(tool_name, arguments)?;
+    if result.get("isError").and_then(Value::as_bool) == Some(true) {
+        return Err(qicut_agent_mcp_result_text(&result));
+    }
+    let payload = result.get("structuredContent").ok_or_else(|| {
+        "QiCut MCP returned no structured caption translation response".to_owned()
+    })?;
+    if payload.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(payload
+            .get("error")
+            .and_then(|error| error.get("message"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| "The caption translation operation failed".to_owned()));
+    }
+    payload
+        .get("data")
+        .cloned()
+        .ok_or_else(|| "QiCut MCP returned an empty caption translation response".to_owned())
+}
+
 impl QiCutMcpProcess {
     fn qicut_initialize(&mut self, client_name: &str) -> Result<(), String> {
         self.qicut_request(
