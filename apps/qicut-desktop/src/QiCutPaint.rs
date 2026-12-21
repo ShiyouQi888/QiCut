@@ -26,6 +26,7 @@ use super::qicut_editor::{QiCutDesktopState, QiCutPreviewFrame};
 use super::qicut_workspace_layout::{
     QICUT_ACCENT, QICUT_ACCENT_PRESSED, QICUT_BORDER, QICUT_CANVAS, QICUT_PANEL, QICUT_PANEL_ALT,
     QICUT_TEXT, QICUT_TEXT_MUTED, QICUT_WORKSPACE_FONT_HEIGHT,
+    QICUT_WORKSPACE_PANEL_CORNER_DIAMETER_PX,
 };
 const QICUT_CLIP_SELECTED: COLORREF = QICUT_ACCENT;
 const QICUT_CAPTION: COLORREF = 0x003C7468;
@@ -396,8 +397,12 @@ unsafe fn qicut_draw_workspace_contents(
                 .into_iter()
                 .zip([QICUT_PANEL_ALT, QICUT_CANVAS, QICUT_PANEL_ALT])
         {
-            qicut_fill_round_rect(hdc, panel, color, 12);
-            qicut_draw_panel_border(hdc, panel);
+            qicut_fill_round_rect(hdc, panel, color, QICUT_WORKSPACE_PANEL_CORNER_DIAMETER_PX);
+            qicut_draw_panel_border_with_radius(
+                hdc,
+                panel,
+                QICUT_WORKSPACE_PANEL_CORNER_DIAMETER_PX,
+            );
         }
         qicut_fill_rect(
             hdc,
@@ -422,7 +427,7 @@ unsafe fn qicut_draw_workspace_contents(
         );
         qicut_draw_inspector(hdc, state, preview_right, width, timeline_top);
         qicut_draw_timeline(hdc, state, timeline_left, width, timeline_top, height);
-        qicut_draw_panel_border(
+        qicut_draw_panel_border_with_radius(
             hdc,
             RECT {
                 left: 6,
@@ -430,6 +435,7 @@ unsafe fn qicut_draw_workspace_contents(
                 right: width - 6,
                 bottom: height - 6,
             },
+            QICUT_WORKSPACE_PANEL_CORNER_DIAMETER_PX,
         );
         let resize_grip_left = (width / 2 - 22).max(0);
         qicut_fill_rect(
@@ -11960,6 +11966,14 @@ unsafe fn qicut_draw_welcome_monitor(hdc: windows_sys::Win32::Graphics::Gdi::HDC
     }
 }
 unsafe fn qicut_draw_panel_border(hdc: windows_sys::Win32::Graphics::Gdi::HDC, rect: RECT) {
+    unsafe { qicut_draw_panel_border_with_radius(hdc, rect, 12) };
+}
+
+unsafe fn qicut_draw_panel_border_with_radius(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    rect: RECT,
+    corner_diameter: i32,
+) {
     if rect.right <= rect.left + 2 || rect.bottom <= rect.top + 2 {
         return;
     }
@@ -11970,7 +11984,15 @@ unsafe fn qicut_draw_panel_border(hdc: windows_sys::Win32::Graphics::Gdi::HDC, r
     unsafe {
         let old_pen = SelectObject(hdc, pen.cast());
         let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-        RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, 12, 12);
+        RoundRect(
+            hdc,
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            corner_diameter,
+            corner_diameter,
+        );
         SelectObject(hdc, old_brush);
         SelectObject(hdc, old_pen);
         DeleteObject(pen.cast());
