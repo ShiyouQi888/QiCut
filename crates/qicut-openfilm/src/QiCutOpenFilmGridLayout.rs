@@ -55,6 +55,12 @@ struct QiCutOpenFilmGridAxisPlacement {
     span: usize,
 }
 
+#[derive(Clone)]
+struct QiCutOpenFilmGridNamedLine {
+    name: String,
+    line: usize,
+}
+
 #[derive(Clone, Copy)]
 struct QiCutOpenFilmGridPlacement {
     row: usize,
@@ -94,6 +100,8 @@ struct QiCutOpenFilmGridPlacementOptions<'a> {
     explicit_row_count: usize,
     implicit_columns: &'a [QiCutOpenFilmGridTrack],
     implicit_rows: &'a [QiCutOpenFilmGridTrack],
+    column_line_names: &'a [QiCutOpenFilmGridNamedLine],
+    row_line_names: &'a [QiCutOpenFilmGridNamedLine],
     column_auto_flow: bool,
     dense_auto_flow: bool,
 }
@@ -125,6 +133,68 @@ fn qicut_page_grid_split_top_level(value: &str, delimiter: char) -> Vec<&str> {
     }
     parts.push(value[start..].trim());
     parts
+}
+
+fn qicut_page_grid_track_tokens(value: &str) -> Option<Vec<&str>> {
+    let mut tokens = Vec::new();
+    let mut start = None;
+    let mut parentheses = 0usize;
+    let mut brackets = 0usize;
+    for (index, character) in value.char_indices() {
+        match character {
+            '(' => {
+                parentheses = parentheses.checked_add(1)?;
+                start.get_or_insert(index);
+            }
+            ')' => {
+                parentheses = parentheses.checked_sub(1)?;
+            }
+            '[' if parentheses == 0 => {
+                brackets = brackets.checked_add(1)?;
+                start.get_or_insert(index);
+            }
+            ']' if parentheses == 0 => {
+                brackets = brackets.checked_sub(1)?;
+            }
+            character if character.is_whitespace() && parentheses == 0 && brackets == 0 => {
+                if let Some(token_start) = start.take() {
+                    tokens.push(&value[token_start..index]);
+                }
+            }
+            _ => {
+                start.get_or_insert(index);
+            }
+        }
+    }
+    if parentheses != 0 || brackets != 0 {
+        return None;
+    }
+    if let Some(token_start) = start {
+        tokens.push(&value[token_start..]);
+    }
+    Some(tokens)
+}
+
+fn qicut_page_grid_line_name_group(token: &str) -> Result<Option<Vec<&str>>, ()> {
+    let starts_group = token.starts_with('[');
+    let ends_group = token.ends_with(']');
+    if !starts_group && !ends_group {
+        return Ok(None);
+    }
+    if !starts_group || !ends_group || token.len() < 3 {
+        return Err(());
+    }
+    let names = token[1..token.len() - 1]
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>();
+    if names.is_empty()
+        || names
+            .iter()
+            .any(|name| !qicut_page_grid_area_name_is_valid(name))
+    {
+        return Err(());
+    }
+    Ok(Some(names))
 }
 
 fn qicut_page_grid_area_name_is_valid(value: &str) -> bool {
@@ -343,11 +413,18 @@ fn qicut_page_grid_track_list_with_auto_repeat(
         return Some(vec![QiCutOpenFilmGridTrack::Auto]);
     }
 
-    let tokens = qicut_page_css_space_tokens(value);
+    let tokens = qicut_page_grid_track_tokens(value)?;
     let auto_repeats = tokens
         .iter()
         .enumerate()
         .filter_map(|(index, token)| {
+            if qicut_page_grid_line_name_group(token)
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                return None;
+            }
             let lower = token.to_ascii_lowercase();
             if !lower.starts_with("repeat(") || !lower.ends_with(')') {
                 return None;
@@ -370,7 +447,14 @@ fn qicut_page_grid_track_list_with_auto_repeat(
 
     if let Some((auto_repeat_index, pattern_value, auto_fit)) = auto_repeats.first().copied() {
         let mut pattern = Vec::new();
-        for pattern_token in qicut_page_css_space_tokens(pattern_value) {
+        for pattern_token in qicut_page_grid_track_tokens(pattern_value)? {
+            if qicut_page_grid_line_name_group(pattern_token)
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                continue;
+            }
             let lower = pattern_token.to_ascii_lowercase();
             if lower.starts_with("repeat(") {
                 return None;
@@ -418,6 +502,14 @@ fn qicut_page_grid_track_list_with_auto_repeat(
         for (index, token) in tokens.iter().enumerate() {
             if index == auto_repeat_index {
                 explicit_by_token.push(None);
+                continue;
+            }
+            if qicut_page_grid_line_name_group(token)
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                explicit_by_token.push(Some(Vec::new()));
                 continue;
             }
             let explicit = qicut_page_grid_track_list_with_auto_repeat(
@@ -489,6 +581,13 @@ fn qicut_page_grid_track_list_with_auto_repeat(
 
     let mut tracks = Vec::new();
     for token in tokens {
+        if qicut_page_grid_line_name_group(token)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            continue;
+        }
         let lower = token.to_ascii_lowercase();
         let parsed = if lower.starts_with("repeat(") && lower.ends_with(')') {
             let arguments = qicut_page_grid_split_top_level(&token[7..token.len() - 1], ',');
@@ -592,6 +691,87 @@ pub(super) fn qicut_page_grid_track_list_is_supported(
     .is_some()
 }
 
+fn qicut_page_grid_template_line_names(
+    value: Option<&str>,
+    available: u32,
+    gap: f64,
+    viewport: (u32, u32),
+    font_size: f64,
+) -> Option<Vec<QiCutOpenFilmGridNamedLine>> {
+    let Some(value) = value
+        .filter(|value| !value.trim().is_empty() && !value.trim().eq_ignore_ascii_case("none"))
+    else {
+        return Some(Vec::new());
+    };
+    let tokens = qicut_page_grid_track_tokens(value)?;
+    let mut line_names = Vec::new();
+    let mut track_count = 0usize;
+    for token in tokens {
+        if let Some(names) = qicut_page_grid_line_name_group(token).ok()? {
+            line_names.extend(names.into_iter().map(|name| QiCutOpenFilmGridNamedLine {
+                name: name.to_owned(),
+                line: track_count,
+            }));
+            continue;
+        }
+        let parsed = qicut_page_grid_track_list_with_auto_repeat(
+            Some(token),
+            available,
+            gap,
+            viewport,
+            font_size,
+            true,
+        )?;
+        track_count = track_count.checked_add(parsed.len())?;
+        if track_count > 12 {
+            return None;
+        }
+    }
+    line_names.sort_by(|left, right| {
+        left.line
+            .cmp(&right.line)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    line_names.dedup_by(|left, right| left.name == right.name && left.line == right.line);
+    Some(line_names)
+}
+
+fn qicut_page_grid_add_area_line_names(
+    line_names: &mut Vec<QiCutOpenFilmGridNamedLine>,
+    template_areas: Option<&QiCutOpenFilmGridTemplateAreas>,
+    columns: bool,
+) -> Option<()> {
+    let Some(template_areas) = template_areas else {
+        return Some(());
+    };
+    for (name, placement) in &template_areas.areas {
+        let (start, span) = if columns {
+            (placement.column, placement.column_span)
+        } else {
+            (placement.row, placement.row_span)
+        };
+        let end = start.checked_add(span)?;
+        if end > 12 {
+            return None;
+        }
+        line_names.push(QiCutOpenFilmGridNamedLine {
+            name: format!("{name}-start"),
+            line: start,
+        });
+        line_names.push(QiCutOpenFilmGridNamedLine {
+            name: format!("{name}-end"),
+            line: end,
+        });
+    }
+    line_names.sort_by(|left, right| {
+        left.line
+            .cmp(&right.line)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    line_names.dedup_by(|left, right| left.name == right.name && left.line == right.line);
+    Some(())
+}
+
 fn qicut_page_grid_auto_track_list(
     value: Option<&str>,
     available: u32,
@@ -668,7 +848,10 @@ fn qicut_page_grid_explicit_track_count(
     }
 }
 
-fn qicut_page_grid_axis_line(value: &str) -> Option<QiCutOpenFilmGridAxisPlacement> {
+fn qicut_page_grid_axis_line(
+    value: &str,
+    line_names: &[QiCutOpenFilmGridNamedLine],
+) -> Option<QiCutOpenFilmGridAxisPlacement> {
     let value = value.trim();
     if value.eq_ignore_ascii_case("auto") {
         return Some(QiCutOpenFilmGridAxisPlacement {
@@ -676,30 +859,57 @@ fn qicut_page_grid_axis_line(value: &str) -> Option<QiCutOpenFilmGridAxisPlaceme
             span: 1,
         });
     }
-    let lower = value.to_ascii_lowercase();
-    if let Some(span) = lower.strip_prefix("span") {
-        let span = span.trim().parse::<usize>().ok()?;
+    let tokens = value.split_ascii_whitespace().collect::<Vec<_>>();
+    if tokens
+        .first()
+        .is_some_and(|token| token.eq_ignore_ascii_case("span"))
+    {
+        let [_, span] = tokens.as_slice() else {
+            return None;
+        };
+        let span = span.parse::<usize>().ok()?;
         return (1..=12)
             .contains(&span)
             .then_some(QiCutOpenFilmGridAxisPlacement { start: None, span });
     }
-    let line = value.parse::<usize>().ok()?;
-    (1..=12)
-        .contains(&line)
-        .then_some(QiCutOpenFilmGridAxisPlacement {
-            start: Some(line - 1),
-            span: 1,
-        })
+    if let Ok(line) = value.parse::<usize>() {
+        return (1..=12)
+            .contains(&line)
+            .then_some(QiCutOpenFilmGridAxisPlacement {
+                start: Some(line - 1),
+                span: 1,
+            });
+    }
+    let (name, occurrence) = match tokens.as_slice() {
+        [name] => (*name, 1),
+        [name, occurrence] => (*name, occurrence.parse::<usize>().ok()?),
+        _ => return None,
+    };
+    if !(1..=12).contains(&occurrence) || !qicut_page_grid_area_name_is_valid(name) {
+        return None;
+    }
+    let line = line_names
+        .iter()
+        .filter(|candidate| candidate.name == name)
+        .nth(occurrence - 1)?
+        .line;
+    Some(QiCutOpenFilmGridAxisPlacement {
+        start: Some(line),
+        span: 1,
+    })
 }
 
-fn qicut_page_grid_axis_pair(value: &str) -> Option<QiCutOpenFilmGridAxisPlacement> {
+fn qicut_page_grid_axis_pair(
+    value: &str,
+    line_names: &[QiCutOpenFilmGridNamedLine],
+) -> Option<QiCutOpenFilmGridAxisPlacement> {
     let parts = qicut_page_grid_split_top_level(value, '/');
     if !(1..=2).contains(&parts.len()) {
         return None;
     }
-    let start = qicut_page_grid_axis_line(parts[0])?;
+    let start = qicut_page_grid_axis_line(parts[0], line_names)?;
     let end = if let Some(value) = parts.get(1) {
-        Some(qicut_page_grid_axis_line(value)?)
+        Some(qicut_page_grid_axis_line(value, line_names)?)
     } else {
         None
     };
@@ -725,6 +935,19 @@ fn qicut_page_grid_axis_pair(value: &str) -> Option<QiCutOpenFilmGridAxisPlaceme
             span,
         }),
         (None, span, None) => Some(QiCutOpenFilmGridAxisPlacement { start: None, span }),
+        (None, _, Some(QiCutOpenFilmGridAxisPlacement { start: None, span })) => {
+            Some(QiCutOpenFilmGridAxisPlacement { start: None, span })
+        }
+        (
+            None,
+            span,
+            Some(QiCutOpenFilmGridAxisPlacement {
+                start: Some(end), ..
+            }),
+        ) if end >= span => Some(QiCutOpenFilmGridAxisPlacement {
+            start: Some(end - span),
+            span,
+        }),
         _ => None,
     }
 }
@@ -734,21 +957,24 @@ fn qicut_page_grid_axis_placement(
     shorthand_property: &str,
     start_property: &str,
     end_property: &str,
+    line_names: &[QiCutOpenFilmGridNamedLine],
 ) -> Option<QiCutOpenFilmGridAxisPlacement> {
     if let Some(value) = qicut_page_css_value(style, shorthand_property) {
-        return qicut_page_grid_axis_pair(value);
+        return qicut_page_grid_axis_pair(value, line_names);
     }
     let start = qicut_page_css_value(style, start_property).unwrap_or("auto");
     let end = qicut_page_css_value(style, end_property);
     if let Some(end) = end {
-        return qicut_page_grid_axis_pair(&format!("{start} / {end}"));
+        return qicut_page_grid_axis_pair(&format!("{start} / {end}"), line_names);
     }
-    qicut_page_grid_axis_line(start)
+    qicut_page_grid_axis_line(start, line_names)
 }
 
 fn qicut_page_grid_placement(
     style: &[(String, String)],
     template_areas: Option<&QiCutOpenFilmGridTemplateAreas>,
+    row_line_names: &[QiCutOpenFilmGridNamedLine],
+    column_line_names: &[QiCutOpenFilmGridNamedLine],
 ) -> Option<(
     QiCutOpenFilmGridAxisPlacement,
     QiCutOpenFilmGridAxisPlacement,
@@ -781,58 +1007,132 @@ fn qicut_page_grid_placement(
                     },
                 ));
             }
-            let placement = template_areas?
-                .areas
-                .iter()
-                .find(|(name, _)| name == parts[0])
-                .map(|(_, placement)| placement)?;
-            return Some((
-                QiCutOpenFilmGridAxisPlacement {
-                    start: Some(placement.row),
-                    span: placement.row_span,
-                },
-                QiCutOpenFilmGridAxisPlacement {
-                    start: Some(placement.column),
-                    span: placement.column_span,
-                },
-            ));
+            if let Some(placement) = template_areas.and_then(|template| {
+                template
+                    .areas
+                    .iter()
+                    .find(|(name, _)| name == parts[0])
+                    .map(|(_, placement)| placement)
+            }) {
+                return Some((
+                    QiCutOpenFilmGridAxisPlacement {
+                        start: Some(placement.row),
+                        span: placement.row_span,
+                    },
+                    QiCutOpenFilmGridAxisPlacement {
+                        start: Some(placement.column),
+                        span: placement.column_span,
+                    },
+                ));
+            }
+            let row = qicut_page_grid_axis_pair(
+                &format!("{}-start / {}-end", parts[0], parts[0]),
+                row_line_names,
+            )?;
+            let column = qicut_page_grid_axis_pair(
+                &format!("{}-start / {}-end", parts[0], parts[0]),
+                column_line_names,
+            )?;
+            return Some((row, column));
         }
         if parts.len() == 4 {
-            let row = qicut_page_grid_axis_pair(&format!("{} / {}", parts[0], parts[2]))?;
-            let column = qicut_page_grid_axis_pair(&format!("{} / {}", parts[1], parts[3]))?;
+            let row =
+                qicut_page_grid_axis_pair(&format!("{} / {}", parts[0], parts[2]), row_line_names)?;
+            let column = qicut_page_grid_axis_pair(
+                &format!("{} / {}", parts[1], parts[3]),
+                column_line_names,
+            )?;
             return Some((row, column));
         }
         if parts.len() == 2 {
             return Some((
-                qicut_page_grid_axis_line(parts[0])?,
-                qicut_page_grid_axis_line(parts[1])?,
+                qicut_page_grid_axis_line(parts[0], row_line_names)?,
+                qicut_page_grid_axis_line(parts[1], column_line_names)?,
             ));
         }
         return None;
     }
     Some((
-        qicut_page_grid_axis_placement(style, "grid-row", "grid-row-start", "grid-row-end")?,
+        qicut_page_grid_axis_placement(
+            style,
+            "grid-row",
+            "grid-row-start",
+            "grid-row-end",
+            row_line_names,
+        )?,
         qicut_page_grid_axis_placement(
             style,
             "grid-column",
             "grid-column-start",
             "grid-column-end",
+            column_line_names,
         )?,
     ))
+}
+
+fn qicut_page_grid_axis_line_is_supported(value: &str) -> bool {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("auto") {
+        return true;
+    }
+    let tokens = value.split_ascii_whitespace().collect::<Vec<_>>();
+    if tokens
+        .first()
+        .is_some_and(|token| token.eq_ignore_ascii_case("span"))
+    {
+        let [_, span] = tokens.as_slice() else {
+            return false;
+        };
+        return span
+            .parse::<usize>()
+            .is_ok_and(|span| (1..=12).contains(&span));
+    }
+    if value
+        .parse::<usize>()
+        .is_ok_and(|line| (1..=12).contains(&line))
+    {
+        return true;
+    }
+    let (name, occurrence) = match tokens.as_slice() {
+        [name] => (*name, 1),
+        [name, occurrence] => {
+            let Ok(occurrence) = occurrence.parse::<usize>() else {
+                return false;
+            };
+            (*name, occurrence)
+        }
+        _ => return false,
+    };
+    qicut_page_grid_area_name_is_valid(name) && (1..=12).contains(&occurrence)
+}
+
+fn qicut_page_grid_axis_pair_is_supported(value: &str) -> bool {
+    let parts = qicut_page_grid_split_top_level(value, '/');
+    (1..=2).contains(&parts.len())
+        && parts
+            .iter()
+            .all(|part| qicut_page_grid_axis_line_is_supported(part))
 }
 
 pub(super) fn qicut_page_grid_placement_is_supported(property: &str, value: &str) -> bool {
     if property.eq_ignore_ascii_case("grid-area") {
         let parts = qicut_page_grid_split_top_level(value, '/');
-        if parts.len() == 1
-            && (parts[0].eq_ignore_ascii_case("auto")
-                || qicut_page_grid_area_name_is_valid(parts[0]))
-        {
-            return true;
-        }
+        return match parts.as_slice() {
+            [area] => area.eq_ignore_ascii_case("auto") || qicut_page_grid_area_name_is_valid(area),
+            [row, column] => {
+                qicut_page_grid_axis_line_is_supported(row)
+                    && qicut_page_grid_axis_line_is_supported(column)
+            }
+            [row_start, column_start, row_end, column_end] => {
+                qicut_page_grid_axis_line_is_supported(row_start)
+                    && qicut_page_grid_axis_line_is_supported(column_start)
+                    && qicut_page_grid_axis_line_is_supported(row_end)
+                    && qicut_page_grid_axis_line_is_supported(column_end)
+            }
+            _ => false,
+        };
     }
-    let style = vec![(property.to_ascii_lowercase(), value.to_owned())];
-    qicut_page_grid_placement(&style, None).is_some()
+    qicut_page_grid_axis_pair_is_supported(value)
 }
 
 pub(super) fn qicut_page_grid_auto_flow(value: &str) -> Option<(bool, bool)> {
@@ -874,7 +1174,14 @@ fn qicut_page_grid_assign_placements(
     }
     let requested = children
         .iter()
-        .map(|child| qicut_page_grid_placement(&styles[*child], options.template_areas))
+        .map(|child| {
+            qicut_page_grid_placement(
+                &styles[*child],
+                options.template_areas,
+                options.row_line_names,
+                options.column_line_names,
+            )
+        })
         .collect::<Option<Vec<_>>>()?;
     qicut_page_grid_extend_implicit_tracks(
         columns,
@@ -1423,6 +1730,22 @@ pub(super) fn qicut_page_multicell_grid_intrinsic_dimensions(
         viewport,
         font_size,
     )?;
+    let mut column_line_names = qicut_page_grid_template_line_names(
+        qicut_page_css_value(style, "grid-template-columns"),
+        containing.0,
+        column_gap,
+        viewport,
+        font_size,
+    )?;
+    let mut row_line_names = qicut_page_grid_template_line_names(
+        qicut_page_css_value(style, "grid-template-rows"),
+        containing.1,
+        row_gap,
+        viewport,
+        font_size,
+    )?;
+    qicut_page_grid_add_area_line_names(&mut column_line_names, template_areas.as_ref(), true)?;
+    qicut_page_grid_add_area_line_names(&mut row_line_names, template_areas.as_ref(), false)?;
     let (column_auto_flow, dense_auto_flow) = qicut_page_css_value(style, "grid-auto-flow")
         .and_then(qicut_page_grid_auto_flow)
         .unwrap_or_default();
@@ -1432,6 +1755,8 @@ pub(super) fn qicut_page_multicell_grid_intrinsic_dimensions(
         explicit_row_count,
         implicit_columns: &implicit_columns,
         implicit_rows: &implicit_rows,
+        column_line_names: &column_line_names,
+        row_line_names: &row_line_names,
         column_auto_flow,
         dense_auto_flow,
     };
@@ -1581,6 +1906,22 @@ pub(super) fn qicut_page_resolve_multicell_grid_item_at_depth(
         context.viewport,
         parent_font_size,
     )?;
+    let mut column_line_names = qicut_page_grid_template_line_names(
+        qicut_page_css_value(parent_style, "grid-template-columns"),
+        content_width.round() as u32,
+        column_gap,
+        context.viewport,
+        parent_font_size,
+    )?;
+    let mut row_line_names = qicut_page_grid_template_line_names(
+        qicut_page_css_value(parent_style, "grid-template-rows"),
+        content_height.round() as u32,
+        row_gap,
+        context.viewport,
+        parent_font_size,
+    )?;
+    qicut_page_grid_add_area_line_names(&mut column_line_names, template_areas.as_ref(), true)?;
+    qicut_page_grid_add_area_line_names(&mut row_line_names, template_areas.as_ref(), false)?;
     let (column_auto_flow, dense_auto_flow) = qicut_page_css_value(parent_style, "grid-auto-flow")
         .and_then(qicut_page_grid_auto_flow)
         .unwrap_or_default();
@@ -1590,6 +1931,8 @@ pub(super) fn qicut_page_resolve_multicell_grid_item_at_depth(
         explicit_row_count,
         implicit_columns: &implicit_columns,
         implicit_rows: &implicit_rows,
+        column_line_names: &column_line_names,
+        row_line_names: &row_line_names,
         column_auto_flow,
         dense_auto_flow,
     };
