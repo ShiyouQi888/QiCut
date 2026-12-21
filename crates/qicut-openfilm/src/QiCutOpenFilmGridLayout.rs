@@ -754,6 +754,7 @@ fn qicut_page_grid_assign_placements(
     columns: &mut Vec<QiCutOpenFilmGridTrack>,
     rows: &mut Vec<QiCutOpenFilmGridTrack>,
     template_areas: Option<&QiCutOpenFilmGridTemplateAreas>,
+    column_auto_flow: bool,
 ) -> Option<Vec<QiCutOpenFilmGridPlacement>> {
     const MAX_TRACKS: usize = 12;
     if children.is_empty() || children.len() > MAX_TRACKS * MAX_TRACKS {
@@ -822,49 +823,100 @@ fn qicut_page_grid_assign_placements(
             {
                 return None;
             }
-            let row_candidates = if let Some(row) = row.start {
-                vec![row]
-            } else {
-                (if column.start.is_none() {
-                    cursor_row
-                } else {
-                    0
-                }..MAX_TRACKS)
-                    .collect()
-            };
             let mut found = None;
-            'search: for candidate_row in row_candidates {
-                let column_candidates = if let Some(column) = column.start {
-                    vec![column]
-                } else {
-                    let column_limit = columns.len().max(column.span).min(MAX_TRACKS);
-                    let start = if row.start.is_none() && candidate_row == cursor_row {
+            let row_candidates = row.start.map_or_else(
+                || {
+                    let start = if column.start.is_none() {
+                        cursor_row
+                    } else {
+                        0
+                    };
+                    (start..MAX_TRACKS).collect::<Vec<_>>()
+                },
+                |row| vec![row],
+            );
+            let column_candidates = column.start.map_or_else(
+                || {
+                    let start = if row.start.is_none() && column_auto_flow {
                         cursor_column
                     } else {
                         0
                     };
-                    (start.min(column_limit)..column_limit).collect()
-                };
-                for candidate_column in column_candidates {
-                    let candidate = QiCutOpenFilmGridPlacement {
-                        row: candidate_row,
-                        row_span: row.span,
-                        column: candidate_column,
-                        column_span: column.span,
+                    (start..MAX_TRACKS).collect::<Vec<_>>()
+                },
+                |column| vec![column],
+            );
+            if column_auto_flow {
+                'search_column: for candidate_column in column_candidates {
+                    let row_candidates = if row.start.is_some() {
+                        vec![row.start?]
+                    } else if column.start.is_some() {
+                        (0..MAX_TRACKS).collect()
+                    } else {
+                        let row_limit = rows.len().max(row.span).min(MAX_TRACKS);
+                        let start = if candidate_column == cursor_column {
+                            cursor_row
+                        } else {
+                            0
+                        };
+                        (start.min(row_limit)..row_limit).collect()
                     };
-                    if candidate.row + candidate.row_span > MAX_TRACKS
-                        || candidate.column + candidate.column_span > MAX_TRACKS
-                        || placements.iter().flatten().any(|placed| {
-                            candidate.row < placed.row + placed.row_span
-                                && placed.row < candidate.row + candidate.row_span
-                                && candidate.column < placed.column + placed.column_span
-                                && placed.column < candidate.column + candidate.column_span
-                        })
-                    {
-                        continue;
+                    for candidate_row in row_candidates {
+                        let candidate = QiCutOpenFilmGridPlacement {
+                            row: candidate_row,
+                            row_span: row.span,
+                            column: candidate_column,
+                            column_span: column.span,
+                        };
+                        if candidate.row + candidate.row_span > MAX_TRACKS
+                            || candidate.column + candidate.column_span > MAX_TRACKS
+                            || placements.iter().flatten().any(|placed| {
+                                candidate.row < placed.row + placed.row_span
+                                    && placed.row < candidate.row + candidate.row_span
+                                    && candidate.column < placed.column + placed.column_span
+                                    && placed.column < candidate.column + candidate.column_span
+                            })
+                        {
+                            continue;
+                        }
+                        found = Some(candidate);
+                        break 'search_column;
                     }
-                    found = Some(candidate);
-                    break 'search;
+                }
+            } else {
+                'search_row: for candidate_row in row_candidates {
+                    let column_candidates = if column.start.is_some() {
+                        vec![column.start?]
+                    } else {
+                        let column_limit = columns.len().max(column.span).min(MAX_TRACKS);
+                        let start = if row.start.is_none() && candidate_row == cursor_row {
+                            cursor_column
+                        } else {
+                            0
+                        };
+                        (start.min(column_limit)..column_limit).collect()
+                    };
+                    for candidate_column in column_candidates {
+                        let candidate = QiCutOpenFilmGridPlacement {
+                            row: candidate_row,
+                            row_span: row.span,
+                            column: candidate_column,
+                            column_span: column.span,
+                        };
+                        if candidate.row + candidate.row_span > MAX_TRACKS
+                            || candidate.column + candidate.column_span > MAX_TRACKS
+                            || placements.iter().flatten().any(|placed| {
+                                candidate.row < placed.row + placed.row_span
+                                    && placed.row < candidate.row + candidate.row_span
+                                    && candidate.column < placed.column + placed.column_span
+                                    && placed.column < candidate.column + candidate.column_span
+                            })
+                        {
+                            continue;
+                        }
+                        found = Some(candidate);
+                        break 'search_row;
+                    }
                 }
             }
             let placement = found?;
@@ -876,11 +928,20 @@ fn qicut_page_grid_assign_placements(
                 columns.push(QiCutOpenFilmGridTrack::Auto);
             }
             if row.start.is_none() && column.start.is_none() {
-                cursor_row = placement.row;
-                cursor_column = placement.column + placement.column_span;
-                if cursor_column >= columns.len() {
-                    cursor_row += 1;
-                    cursor_column = 0;
+                if column_auto_flow {
+                    cursor_column = placement.column;
+                    cursor_row = placement.row + placement.row_span;
+                    if cursor_row >= rows.len() {
+                        cursor_column += 1;
+                        cursor_row = 0;
+                    }
+                } else {
+                    cursor_row = placement.row;
+                    cursor_column = placement.column + placement.column_span;
+                    if cursor_column >= columns.len() {
+                        cursor_row += 1;
+                        cursor_column = 0;
+                    }
                 }
             }
         }
@@ -1189,6 +1250,8 @@ pub(super) fn qicut_page_multicell_grid_intrinsic_dimensions(
         &mut columns,
         &mut rows,
         template_areas.as_ref(),
+        qicut_page_css_value(style, "grid-auto-flow")
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("column")),
     )?;
     let measure_context = QiCutOpenFilmGridMeasureContext {
         nodes,
@@ -1307,6 +1370,8 @@ pub(super) fn qicut_page_resolve_multicell_grid_item_at_depth(
         &mut columns,
         &mut rows,
         template_areas.as_ref(),
+        qicut_page_css_value(parent_style, "grid-auto-flow")
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("column")),
     )?;
     let measure_context = QiCutOpenFilmGridMeasureContext {
         nodes: context.nodes,
