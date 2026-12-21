@@ -204,7 +204,6 @@ pub fn qicut_render_fcpxml(
                 .checked_add(duration)
                 .ok_or_else(|| format!("Clip '{}' timeline end overflows", clip.id))?;
             timeline_duration_us = timeline_duration_us.max(end);
-            qicut_fcpxml_add_clip_diagnostics(clip, &mut diagnostics);
         }
         for cue in &track.captions {
             timeline_duration_us = timeline_duration_us.max(cue.end_us);
@@ -1069,7 +1068,7 @@ fn qicut_fcpxml_visual_adjustments(
         )
     }) {
         diagnostics.insert(format!(
-            "Clip '{}' has animation or picture fades that FCPXML export does not preserve.",
+            "Clip '{}' has animation tracks that FCPXML export does not preserve.",
             qicut_fcpxml_comment(&clip.id)
         ));
     }
@@ -1461,15 +1460,6 @@ fn qicut_fcpxml_write_story_segment(
         xml.push_str("            </gap>\n");
     }
     Ok(())
-}
-
-fn qicut_fcpxml_add_clip_diagnostics(clip: &QiCutClip, diagnostics: &mut BTreeSet<String>) {
-    if clip.visual_fade_in_us > 0 || clip.visual_fade_out_us > 0 {
-        diagnostics.insert(format!(
-            "Clip '{}' has picture fades that FCPXML export does not preserve.",
-            qicut_fcpxml_comment(&clip.id)
-        ));
-    }
 }
 
 fn qicut_fcpxml_frame_duration(rate: QiCutRational) -> Result<String, String> {
