@@ -13,6 +13,40 @@ enum QiCutOpenFilmGridTrack {
     Auto,
     Fixed(f64),
     Fraction { weight: f64, minimum: Option<f64> },
+    AutoFitFixed(f64),
+    AutoFitFraction { weight: f64, minimum: f64 },
+}
+
+fn qicut_page_grid_track_minimum(track: QiCutOpenFilmGridTrack) -> f64 {
+    match track {
+        QiCutOpenFilmGridTrack::Auto => 0.0,
+        QiCutOpenFilmGridTrack::Fixed(size) | QiCutOpenFilmGridTrack::AutoFitFixed(size) => size,
+        QiCutOpenFilmGridTrack::Fraction { minimum, .. } => minimum.unwrap_or(0.0),
+        QiCutOpenFilmGridTrack::AutoFitFraction { minimum, .. } => minimum,
+    }
+}
+
+fn qicut_page_grid_track_fraction_weight(track: QiCutOpenFilmGridTrack) -> Option<f64> {
+    match track {
+        QiCutOpenFilmGridTrack::Fraction { weight, .. }
+        | QiCutOpenFilmGridTrack::AutoFitFraction { weight, .. } => Some(weight),
+        _ => None,
+    }
+}
+
+fn qicut_page_grid_track_is_auto(track: QiCutOpenFilmGridTrack) -> bool {
+    matches!(track, QiCutOpenFilmGridTrack::Auto)
+}
+
+fn qicut_page_grid_track_is_auto_fit(track: QiCutOpenFilmGridTrack) -> bool {
+    matches!(
+        track,
+        QiCutOpenFilmGridTrack::AutoFitFixed(_) | QiCutOpenFilmGridTrack::AutoFitFraction { .. }
+    )
+}
+
+fn qicut_page_grid_track_is_flexible(track: QiCutOpenFilmGridTrack) -> bool {
+    qicut_page_grid_track_is_auto(track) || qicut_page_grid_track_fraction_weight(track).is_some()
 }
 
 #[derive(Clone, Copy)]
@@ -79,6 +113,7 @@ fn qicut_page_grid_split_top_level(value: &str, delimiter: char) -> Vec<&str> {
 fn qicut_page_grid_track_list(
     value: Option<&str>,
     available: u32,
+    gap: f64,
     viewport: (u32, u32),
     font_size: f64,
 ) -> Option<Vec<QiCutOpenFilmGridTrack>> {
@@ -87,24 +122,86 @@ fn qicut_page_grid_track_list(
         return Some(vec![QiCutOpenFilmGridTrack::Auto]);
     }
     let mut tracks = Vec::new();
+    let mut auto_repeat_seen = false;
     for token in qicut_page_css_space_tokens(value) {
+        if auto_repeat_seen {
+            return None;
+        }
         let lower = token.to_ascii_lowercase();
         let parsed = if lower.starts_with("repeat(") && lower.ends_with(')') {
             let arguments = qicut_page_grid_split_top_level(&token[7..token.len() - 1], ',');
             if arguments.len() != 2 {
                 return None;
             }
-            let count = arguments[0].trim().parse::<usize>().ok()?;
+            let repeat_mode = arguments[0].trim().to_ascii_lowercase();
+            let auto_repeat = matches!(repeat_mode.as_str(), "auto-fit" | "auto-fill");
+            let auto_fit = repeat_mode == "auto-fit";
+            if auto_repeat {
+                if auto_repeat_seen || !tracks.is_empty() {
+                    return None;
+                }
+                auto_repeat_seen = true;
+            }
+            let count = if auto_repeat {
+                1
+            } else {
+                repeat_mode.parse::<usize>().ok()?
+            };
             if count == 0 || count > 12 {
                 return None;
             }
-            let inner =
-                qicut_page_grid_track_list(Some(arguments[1]), available, viewport, font_size)?;
-            if inner.is_empty() || inner.len().checked_mul(count)? > 12 {
+            let inner = qicut_page_grid_track_list(
+                Some(arguments[1]),
+                available,
+                0.0,
+                viewport,
+                font_size,
+            )?;
+            if inner.is_empty() || inner.len() != 1 {
                 return None;
             }
-            for _ in 0..count {
-                tracks.extend(inner.iter().copied());
+            if auto_repeat {
+                let minimum = match inner[0] {
+                    QiCutOpenFilmGridTrack::Fixed(size) => size,
+                    QiCutOpenFilmGridTrack::Fraction {
+                        minimum: Some(minimum),
+                        ..
+                    } => minimum,
+                    _ => return None,
+                };
+                if !minimum.is_finite() || minimum <= 0.0 || !gap.is_finite() || gap < 0.0 {
+                    return None;
+                }
+                let count = ((f64::from(available) + gap) / (minimum + gap))
+                    .floor()
+                    .max(1.0) as usize;
+                if count > 12 {
+                    return None;
+                }
+                for _ in 0..count {
+                    let track = if auto_fit {
+                        match inner[0] {
+                            QiCutOpenFilmGridTrack::Fixed(size) => {
+                                QiCutOpenFilmGridTrack::AutoFitFixed(size)
+                            }
+                            QiCutOpenFilmGridTrack::Fraction {
+                                weight,
+                                minimum: Some(minimum),
+                            } => QiCutOpenFilmGridTrack::AutoFitFraction { weight, minimum },
+                            _ => return None,
+                        }
+                    } else {
+                        inner[0]
+                    };
+                    tracks.push(track);
+                }
+            } else {
+                if inner.len().checked_mul(count)? > 12 {
+                    return None;
+                }
+                for _ in 0..count {
+                    tracks.extend(inner.iter().copied());
+                }
             }
             continue;
         } else if lower.starts_with("minmax(") && lower.ends_with(')') {
@@ -171,7 +268,14 @@ pub(super) fn qicut_page_grid_track_list_is_supported(
     viewport: (u32, u32),
     font_size: f64,
 ) -> bool {
-    qicut_page_grid_track_list(Some(value), available, viewport, font_size).is_some()
+    qicut_page_grid_track_list(
+        Some(value),
+        available,
+        f64::from(available),
+        viewport,
+        font_size,
+    )
+    .is_some()
 }
 
 fn qicut_page_grid_axis_line(value: &str) -> Option<QiCutOpenFilmGridAxisPlacement> {
@@ -500,11 +604,8 @@ fn qicut_page_grid_track_intrinsics(
 ) -> Option<Vec<f64>> {
     let mut sizes = tracks
         .iter()
-        .map(|track| match track {
-            QiCutOpenFilmGridTrack::Auto => 0.0,
-            QiCutOpenFilmGridTrack::Fixed(size) => *size,
-            QiCutOpenFilmGridTrack::Fraction { minimum, .. } => minimum.unwrap_or(0.0),
-        })
+        .copied()
+        .map(qicut_page_grid_track_minimum)
         .collect::<Vec<_>>();
     for item in items {
         let (start, span, size, margin_start, margin_end) = if row_axis {
@@ -526,9 +627,9 @@ fn qicut_page_grid_track_intrinsics(
         };
         let required = size + margin_start + margin_end;
         if span == 1 {
-            if matches!(tracks[start], QiCutOpenFilmGridTrack::Auto)
+            if qicut_page_grid_track_is_auto(tracks[start])
                 || (intrinsic_mode
-                    && matches!(tracks[start], QiCutOpenFilmGridTrack::Fraction { .. }))
+                    && qicut_page_grid_track_fraction_weight(tracks[start]).is_some())
                 || matches!(
                     tracks[start],
                     QiCutOpenFilmGridTrack::Fraction { minimum: None, .. }
@@ -540,12 +641,7 @@ fn qicut_page_grid_track_intrinsics(
         }
         let end = start.checked_add(span)?;
         let flexible = (start..end)
-            .filter(|track_index| {
-                matches!(
-                    tracks[*track_index],
-                    QiCutOpenFilmGridTrack::Auto | QiCutOpenFilmGridTrack::Fraction { .. }
-                )
-            })
+            .filter(|track_index| qicut_page_grid_track_is_flexible(tracks[*track_index]))
             .collect::<Vec<_>>();
         let occupied = sizes[start..end].iter().sum::<f64>();
         let deficit = (required - occupied).max(0.0);
@@ -562,66 +658,138 @@ fn qicut_page_grid_track_intrinsics(
         .then_some(sizes)
 }
 
+fn qicut_page_grid_collapsed_tracks(
+    tracks: &[QiCutOpenFilmGridTrack],
+    placements: &[QiCutOpenFilmGridPlacement],
+    row_axis: bool,
+) -> Vec<bool> {
+    (0..tracks.len())
+        .map(|track_index| {
+            qicut_page_grid_track_is_auto_fit(tracks[track_index])
+                && !placements.iter().any(|placement| {
+                    let (start, span) = if row_axis {
+                        (placement.row, placement.row_span)
+                    } else {
+                        (placement.column, placement.column_span)
+                    };
+                    start <= track_index && track_index < start + span
+                })
+        })
+        .collect()
+}
+
+fn qicut_page_grid_intrinsic_axis_total(
+    sizes: &[f64],
+    collapsed: &[bool],
+    gap: f64,
+) -> Option<f64> {
+    if sizes.len() != collapsed.len() {
+        return None;
+    }
+    let total_size = sizes
+        .iter()
+        .zip(collapsed)
+        .filter_map(|(size, collapsed)| (!collapsed).then_some(*size))
+        .sum::<f64>();
+    let gap_count = collapsed
+        .windows(2)
+        .filter(|pair| !pair[0] && !pair[1])
+        .count();
+    Some(total_size + gap * gap_count as f64)
+}
+
 fn qicut_page_grid_axis_sizes(
     tracks: &[QiCutOpenFilmGridTrack],
     base_sizes: &[f64],
+    collapsed: &[bool],
     available: f64,
     gap: f64,
     alignment: &str,
-) -> Option<(Vec<f64>, f64, f64)> {
-    if tracks.len() != base_sizes.len() || tracks.is_empty() {
+) -> Option<(Vec<f64>, Vec<f64>)> {
+    if tracks.len() != base_sizes.len() || tracks.len() != collapsed.len() || tracks.is_empty() {
         return None;
     }
     let mut sizes = base_sizes.to_vec();
-    let base_total = sizes.iter().sum::<f64>() + gap * sizes.len().saturating_sub(1) as f64;
+    for (index, is_collapsed) in collapsed.iter().enumerate() {
+        if *is_collapsed {
+            sizes[index] = 0.0;
+        }
+    }
+    let base_total = qicut_page_grid_intrinsic_axis_total(&sizes, collapsed, gap)?;
     let free = (available - base_total).max(0.0);
     let total_fraction = tracks
         .iter()
-        .filter_map(|track| match track {
-            QiCutOpenFilmGridTrack::Fraction { weight, .. } => Some(*weight),
-            _ => None,
+        .enumerate()
+        .filter_map(|(index, track)| {
+            (!collapsed[index])
+                .then(|| qicut_page_grid_track_fraction_weight(*track))
+                .flatten()
         })
         .sum::<f64>();
     if total_fraction > 0.0 {
         for (index, track) in tracks.iter().enumerate() {
-            if let QiCutOpenFilmGridTrack::Fraction { weight, .. } = track {
+            if !collapsed[index]
+                && let Some(weight) = qicut_page_grid_track_fraction_weight(*track)
+            {
                 sizes[index] += free * weight / total_fraction;
             }
         }
     } else if qicut_page_grid_alignment(alignment) == Some("stretch") {
         let auto_count = tracks
             .iter()
-            .filter(|track| matches!(track, QiCutOpenFilmGridTrack::Auto))
+            .enumerate()
+            .filter(|(index, track)| !collapsed[*index] && qicut_page_grid_track_is_auto(**track))
             .count();
         if auto_count > 0 {
             let share = free / auto_count as f64;
             for (index, track) in tracks.iter().enumerate() {
-                if matches!(track, QiCutOpenFilmGridTrack::Auto) {
+                if !collapsed[index] && qicut_page_grid_track_is_auto(*track) {
                     sizes[index] += share;
                 }
             }
         }
     }
-    let used = sizes.iter().sum::<f64>() + gap * sizes.len().saturating_sub(1) as f64;
+    let used = qicut_page_grid_intrinsic_axis_total(&sizes, collapsed, gap)?;
     let remaining = (available - used).max(0.0);
     let normalized = qicut_page_grid_alignment(alignment)
         .map(str::to_owned)
         .unwrap_or_else(|| alignment.trim().to_ascii_lowercase());
-    let (offset, extra_gap) = match normalized.as_str() {
+    let visible_count = collapsed
+        .iter()
+        .filter(|is_collapsed| !**is_collapsed)
+        .count();
+    let (leading, extra_gap) = match normalized.as_str() {
         "end" | "flex-end" | "right" => (remaining, 0.0),
         "center" => (remaining / 2.0, 0.0),
-        "space-between" if sizes.len() > 1 => (0.0, remaining / (sizes.len() - 1) as f64),
-        "space-around" => (
-            remaining / (sizes.len() as f64 * 2.0),
-            remaining / sizes.len() as f64,
+        "space-between" if visible_count > 1 => (0.0, remaining / (visible_count - 1) as f64),
+        "space-around" if visible_count > 0 => (
+            remaining / (visible_count as f64 * 2.0),
+            remaining / visible_count as f64,
         ),
-        "space-evenly" => (
-            remaining / (sizes.len() as f64 + 1.0),
-            remaining / (sizes.len() as f64 + 1.0),
+        "space-evenly" if visible_count > 0 => (
+            remaining / (visible_count as f64 + 1.0),
+            remaining / (visible_count as f64 + 1.0),
         ),
         _ => (0.0, 0.0),
     };
-    Some((sizes, offset, extra_gap))
+    let mut offsets = vec![0.0; tracks.len()];
+    let mut previous_visible = None;
+    for index in 0..tracks.len() {
+        if collapsed[index] {
+            offsets[index] =
+                previous_visible.map_or(leading, |previous| offsets[previous] + sizes[previous]);
+            continue;
+        }
+        offsets[index] = previous_visible.map_or(leading, |previous| {
+            let collapsed_between = collapsed[previous + 1..index]
+                .iter()
+                .any(|is_collapsed| *is_collapsed);
+            let track_gap = if collapsed_between { 0.0 } else { gap };
+            offsets[previous] + sizes[previous] + track_gap + extra_gap
+        });
+        previous_visible = Some(index);
+    }
+    Some((sizes, offsets))
 }
 
 pub(super) fn qicut_page_multicell_grid_intrinsic_dimensions(
@@ -635,15 +803,20 @@ pub(super) fn qicut_page_multicell_grid_intrinsic_dimensions(
 ) -> Option<(u32, u32)> {
     let style = styles.get(index)?;
     let containing = qicut_page_containing_dimensions(index, nodes, styles, viewport);
+    let column_gap =
+        qicut_page_flex_gap(style, "column-gap", true, containing.0, viewport, font_size)?;
+    let row_gap = qicut_page_flex_gap(style, "row-gap", false, containing.0, viewport, font_size)?;
     let mut columns = qicut_page_grid_track_list(
         qicut_page_css_value(style, "grid-template-columns"),
         containing.0,
+        column_gap,
         viewport,
         font_size,
     )?;
     let mut rows = qicut_page_grid_track_list(
         qicut_page_css_value(style, "grid-template-rows"),
         containing.1,
+        row_gap,
         viewport,
         font_size,
     )?;
@@ -660,12 +833,11 @@ pub(super) fn qicut_page_multicell_grid_intrinsic_dimensions(
     let items = qicut_page_grid_measure_items(children, &placements, &measure_context)?;
     let column_sizes = qicut_page_grid_track_intrinsics(&columns, &items, false, true)?;
     let row_sizes = qicut_page_grid_track_intrinsics(&rows, &items, true, true)?;
-    let column_gap =
-        qicut_page_flex_gap(style, "column-gap", true, containing.0, viewport, font_size)?;
-    let row_gap = qicut_page_flex_gap(style, "row-gap", false, containing.0, viewport, font_size)?;
+    let collapsed_columns = qicut_page_grid_collapsed_tracks(&columns, &placements, false);
+    let collapsed_rows = qicut_page_grid_collapsed_tracks(&rows, &placements, true);
     let width =
-        column_sizes.iter().sum::<f64>() + column_gap * columns.len().saturating_sub(1) as f64;
-    let height = row_sizes.iter().sum::<f64>() + row_gap * rows.len().saturating_sub(1) as f64;
+        qicut_page_grid_intrinsic_axis_total(&column_sizes, &collapsed_columns, column_gap)?;
+    let height = qicut_page_grid_intrinsic_axis_total(&row_sizes, &collapsed_rows, row_gap)?;
     (width.is_finite()
         && height.is_finite()
         && (1.0..=16_384.0).contains(&width)
@@ -718,15 +890,33 @@ pub(super) fn qicut_page_resolve_multicell_grid_item_at_depth(
     if !(1.0..=16_384.0).contains(&content_width) || !(1.0..=16_384.0).contains(&content_height) {
         return None;
     }
+    let column_gap = qicut_page_flex_gap(
+        parent_style,
+        "column-gap",
+        true,
+        content_width.round() as u32,
+        context.viewport,
+        parent_font_size,
+    )?;
+    let row_gap = qicut_page_flex_gap(
+        parent_style,
+        "row-gap",
+        false,
+        content_width.round() as u32,
+        context.viewport,
+        parent_font_size,
+    )?;
     let mut columns = qicut_page_grid_track_list(
         qicut_page_css_value(parent_style, "grid-template-columns"),
         content_width.round() as u32,
+        column_gap,
         context.viewport,
         parent_font_size,
     )?;
     let mut rows = qicut_page_grid_track_list(
         qicut_page_css_value(parent_style, "grid-template-rows"),
         content_height.round() as u32,
+        row_gap,
         context.viewport,
         parent_font_size,
     )?;
@@ -744,58 +934,31 @@ pub(super) fn qicut_page_resolve_multicell_grid_item_at_depth(
     let items = qicut_page_grid_measure_items(children, &placements, &measure_context)?;
     let column_intrinsics = qicut_page_grid_track_intrinsics(&columns, &items, false, false)?;
     let row_intrinsics = qicut_page_grid_track_intrinsics(&rows, &items, true, false)?;
-    let column_gap = qicut_page_flex_gap(
-        parent_style,
-        "column-gap",
-        true,
-        content_width.round() as u32,
-        context.viewport,
-        parent_font_size,
-    )?;
-    let row_gap = qicut_page_flex_gap(
-        parent_style,
-        "row-gap",
-        false,
-        content_width.round() as u32,
-        context.viewport,
-        parent_font_size,
-    )?;
-    let (column_sizes, column_offset, extra_column_gap) = qicut_page_grid_axis_sizes(
+    let collapsed_columns = qicut_page_grid_collapsed_tracks(&columns, &placements, false);
+    let collapsed_rows = qicut_page_grid_collapsed_tracks(&rows, &placements, true);
+    let (column_sizes, column_offsets) = qicut_page_grid_axis_sizes(
         &columns,
         &column_intrinsics,
+        &collapsed_columns,
         content_width,
         column_gap,
         qicut_page_css_value(parent_style, "justify-content").unwrap_or("stretch"),
     )?;
-    let (row_sizes, row_offset, extra_row_gap) = qicut_page_grid_axis_sizes(
+    let (row_sizes, row_offsets) = qicut_page_grid_axis_sizes(
         &rows,
         &row_intrinsics,
+        &collapsed_rows,
         content_height,
         row_gap,
         qicut_page_css_value(parent_style, "align-content").unwrap_or("stretch"),
     )?;
-    let mut column_offsets = Vec::with_capacity(columns.len());
-    let mut offset = column_offset;
-    for size in &column_sizes {
-        column_offsets.push(offset);
-        offset += size + column_gap + extra_column_gap;
-    }
-    let mut row_offsets = Vec::with_capacity(rows.len());
-    let mut offset = row_offset;
-    for size in &row_sizes {
-        row_offsets.push(offset);
-        offset += size + row_gap + extra_row_gap;
-    }
     let item = items.iter().find(|item| item.node_index == index)?;
     let placement = item.placement;
-    let cell_width = column_sizes[placement.column..placement.column + placement.column_span]
-        .iter()
-        .sum::<f64>()
-        + (column_gap + extra_column_gap) * placement.column_span.saturating_sub(1) as f64;
-    let cell_height = row_sizes[placement.row..placement.row + placement.row_span]
-        .iter()
-        .sum::<f64>()
-        + (row_gap + extra_row_gap) * placement.row_span.saturating_sub(1) as f64;
+    let last_column = placement.column + placement.column_span - 1;
+    let last_row = placement.row + placement.row_span - 1;
+    let cell_width =
+        column_offsets[last_column] + column_sizes[last_column] - column_offsets[placement.column];
+    let cell_height = row_offsets[last_row] + row_sizes[last_row] - row_offsets[placement.row];
     let item_style = context.styles.get(index)?;
     let mut width = item.width;
     let mut height = item.height;
