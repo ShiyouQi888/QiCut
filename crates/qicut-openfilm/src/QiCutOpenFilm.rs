@@ -2431,7 +2431,7 @@ impl QiCutOpenFilmImporter {
                     || has_animated_background_color,
                 text_color_baseline: animation_text_color.as_deref(),
                 background_layer_index: qicut_static_page_background_image_sources(declarations)
-                    .map(|_| 0),
+                    .and_then(|sources| sources.first().map(|(index, _)| *index)),
                 background_geometry_only: false,
             };
             let layer_animation_result = qicut_parse_css_visual_animations(
@@ -2570,7 +2570,10 @@ impl QiCutOpenFilmImporter {
                     .filter(|track| {
                         !matches!(
                             track.property,
-                            QiCutAnimatedProperty::Text | QiCutAnimatedProperty::StrokeTrimPercent
+                            QiCutAnimatedProperty::Text
+                                | QiCutAnimatedProperty::StrokeTrimPercent
+                                | QiCutAnimatedProperty::BackgroundImagePosition
+                                | QiCutAnimatedProperty::BackgroundImageSize
                         )
                     })
                     .cloned()
@@ -2641,9 +2644,9 @@ impl QiCutOpenFilmImporter {
                 for (image_index, image_source) in image_sources
                     .iter()
                     .take(QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS)
-                    .enumerate()
                     .rev()
                 {
+                    let image_index = *image_index;
                     let mut image_animations = shared_image_animations.clone();
                     let layer_geometry_animations = if image_index == 0 {
                         layer_animations
@@ -2747,7 +2750,7 @@ impl QiCutOpenFilmImporter {
                                 animations: image_animations.clone(),
                                 text_animation: None,
                             });
-                            layer_node_indexes.push((node_index, 1_u8));
+                            layer_node_indexes.push((node_index, 0_u8));
                         }
                         Err(message) => qicut_css_warning(
                             &mut page.diagnostics,
@@ -2757,6 +2760,12 @@ impl QiCutOpenFilmImporter {
                         ),
                     }
                 }
+                qicut_page_reorder_background_paint_layers(
+                    &mut layers,
+                    &mut layer_node_indexes,
+                    node_index,
+                    &format!("page_{node_index}_background"),
+                );
                 layer_animations.retain(|track| {
                     !matches!(
                         track.property,
@@ -5097,8 +5106,14 @@ fn qicut_resolve_css_gradient_animation_property(
     declarations: &[(String, String)],
     background_layer_index: Option<usize>,
 ) -> Option<QiCutAnimatedProperty> {
-    let image_background = qicut_static_page_background_image_sources(declarations)
-        .is_some_and(|sources| !sources.is_empty());
+    let image_layer =
+        qicut_static_page_background_image_sources(declarations).is_some_and(|sources| {
+            background_layer_index.is_none_or(|layer_index| {
+                sources
+                    .iter()
+                    .any(|(css_index, _)| *css_index == layer_index)
+            })
+        });
     let text_gradient = qicut_page_text_gradient_is_supported(declarations);
     let standalone_gradient = !text_gradient
         && qicut_page_standalone_gradient_geometry_is_supported(
@@ -5107,7 +5122,7 @@ fn qicut_resolve_css_gradient_animation_property(
         );
     Some(match property {
         QiCutAnimatedProperty::BackgroundGradientPosition
-            if image_background
+            if image_layer
                 && qicut_page_background_image_position_animation_is_supported(
                     declarations,
                     background_layer_index,
@@ -5115,7 +5130,7 @@ fn qicut_resolve_css_gradient_animation_property(
         {
             QiCutAnimatedProperty::BackgroundImagePosition
         }
-        QiCutAnimatedProperty::BackgroundGradientSize if image_background => {
+        QiCutAnimatedProperty::BackgroundGradientSize if image_layer => {
             if !qicut_page_background_image_size_animation_is_supported(
                 declarations,
                 background_layer_index,
@@ -5151,9 +5166,9 @@ fn qicut_page_background_image_size_animation_is_supported(
     {
         return false;
     }
-    let layer_supports_animation = |layer_index| {
+    let layer_supports_animation = |css_layer_index| {
         let layer_declarations =
-            qicut_page_background_layer_declarations(declarations, layer_index);
+            qicut_page_background_layer_declarations(declarations, css_layer_index);
         let Some(size) = qicut_page_css_value(&layer_declarations, "background-size") else {
             return false;
         };
@@ -5163,8 +5178,15 @@ fn qicut_page_background_image_size_animation_is_supported(
             && tokens[1].trim().eq_ignore_ascii_case("100%")
     };
     match layer_index {
-        Some(index) => index < image_sources.len() && layer_supports_animation(index),
-        None => (0..image_sources.len()).all(layer_supports_animation),
+        Some(index) => {
+            image_sources
+                .iter()
+                .any(|(css_index, _)| *css_index == index)
+                && layer_supports_animation(index)
+        }
+        None => image_sources
+            .iter()
+            .all(|(css_index, _)| layer_supports_animation(*css_index)),
     }
 }
 
@@ -5180,7 +5202,10 @@ fn qicut_page_background_image_position_animation_is_supported(
         return false;
     }
     if let Some(layer_index) = layer_index {
-        if layer_index >= image_sources.len() {
+        if !image_sources
+            .iter()
+            .any(|(css_index, _)| *css_index == layer_index)
+        {
             return false;
         }
         let layer_declarations =
@@ -5191,9 +5216,9 @@ fn qicut_page_background_image_position_animation_is_supported(
             .is_some();
     }
 
-    let mut positions = (0..image_sources.len()).map(|layer_index| {
+    let mut positions = image_sources.iter().map(|(layer_index, _)| {
         let layer_declarations =
-            qicut_page_background_layer_declarations(declarations, layer_index);
+            qicut_page_background_layer_declarations(declarations, *layer_index);
         qicut_page_css_value(&layer_declarations, "background-position")
             .map(qicut_page_parse_background_position)
             .unwrap_or(Some((0.0, 0.0)))
@@ -6867,9 +6892,16 @@ fn qicut_page_background_paints_with_geometry(
                         background_color_fill = Some(fill);
                     }
                 }
+                Err(_)
+                    if !is_background_shorthand
+                        && qicut_parse_static_css_url(image).ok().flatten().is_some() =>
+                {
+                    // Local URL layers are registered and inserted by the async image-import
+                    // path. Keeping their CSS index here lets gradients retain CSS paint order.
+                }
                 Err(_) => {
                     unsupported = Some(format!(
-                        "background image layer {} is not a supported static gradient; supported linear, radial and conic gradients are limited to {QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS} layers, and URL/data images are not converted",
+                        "background image layer {} is not a supported static gradient or direct url() image; supported gradients are limited to {QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS} layers",
                         index + 1
                     ));
                 }
@@ -7150,6 +7182,80 @@ fn qicut_page_push_css_background_layers(
     );
 }
 
+fn qicut_page_reorder_background_paint_layers(
+    layers: &mut [QiCutLayer],
+    layer_node_indexes: &mut [(usize, u8)],
+    node_index: usize,
+    id_prefix: &str,
+) {
+    let solid_id = format!("layer_{id_prefix}_solid");
+    let image_prefix = format!("layer_{id_prefix}_image_");
+    let gradient_prefix = format!("layer_{id_prefix}_gradient_");
+    let mut slots = Vec::new();
+    let mut paint_order = Vec::new();
+    for (slot, layer) in layers.iter().enumerate() {
+        let Some((layer_node_index, _)) = layer_node_indexes.get(slot).copied() else {
+            continue;
+        };
+        if layer_node_index != node_index {
+            continue;
+        }
+        let is_solid = layer.id == solid_id
+            || layer.id.strip_prefix(&solid_id).is_some_and(|suffix| {
+                suffix
+                    .strip_prefix('_')
+                    .is_some_and(|collision_suffix| collision_suffix.parse::<u32>().is_ok())
+            });
+        let css_layer_index = if is_solid {
+            None
+        } else {
+            let suffix = layer
+                .id
+                .strip_prefix(&image_prefix)
+                .or_else(|| layer.id.strip_prefix(&gradient_prefix));
+            suffix.and_then(|suffix| {
+                let digits = suffix
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>();
+                (!digits.is_empty())
+                    .then(|| digits.parse::<usize>().ok())
+                    .flatten()
+            })
+        };
+        if is_solid || css_layer_index.is_some() {
+            slots.push(slot);
+            paint_order.push((css_layer_index, slot));
+        }
+    }
+    if paint_order.len() < 2 {
+        return;
+    }
+    paint_order.sort_by(|(left, _), (right, _)| match (left, right) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (Some(left), Some(right)) => right.cmp(left),
+    });
+    let mut current_sources = slots.clone();
+    for (target_index, (_, desired_source)) in paint_order.into_iter().enumerate() {
+        let Some(source_index) = current_sources
+            .iter()
+            .position(|source| *source == desired_source)
+        else {
+            continue;
+        };
+        if source_index == target_index {
+            continue;
+        }
+        let target_slot = slots[target_index];
+        let source_slot = slots[source_index];
+        layers.swap(target_slot, source_slot);
+        layer_node_indexes.swap(target_slot, source_slot);
+        current_sources.swap(target_index, source_index);
+    }
+}
+
 fn qicut_page_push_background_layers(
     layers: &mut Vec<QiCutLayer>,
     layer_node_indexes: &mut Vec<(usize, u8)>,
@@ -7248,7 +7354,13 @@ fn qicut_page_push_background_layers(
                 }
             }
         };
-        layer_contents.push((content, layer_animations));
+        let css_layer_index = match paint {
+            QiCutOpenFilmPageBackgroundPaint::Solid(_) => None,
+            QiCutOpenFilmPageBackgroundPaint::Gradient {
+                css_layer_index, ..
+            } => Some(*css_layer_index),
+        };
+        layer_contents.push((content, layer_animations, css_layer_index));
     }
     if layer_contents.is_empty() {
         return;
@@ -7291,11 +7403,12 @@ fn qicut_page_push_background_layers(
         });
         layer_node_indexes.push((node_index, paint_slot));
     }
-    for (index, (content, layer_animations)) in layer_contents.into_iter().enumerate() {
-        let id_hint = if index == 0 {
-            id_prefix.to_owned()
-        } else {
-            format!("{id_prefix}_paint_{}", index + 1)
+    for (index, (content, layer_animations, css_layer_index)) in
+        layer_contents.into_iter().enumerate()
+    {
+        let id_hint = match css_layer_index {
+            Some(css_layer_index) => format!("{id_prefix}_gradient_{css_layer_index}"),
+            None => format!("{id_prefix}_solid"),
         };
         let id = qicut_unique_id("layer", &id_hint, used_ids);
         layers.push(QiCutLayer {
@@ -16789,7 +16902,7 @@ async fn qicut_append_static_page_pseudo_layers(
                     || has_animated_background_color,
                 text_color_baseline: has_text.then_some(color.as_str()),
                 background_layer_index: qicut_static_page_background_image_sources(&declarations)
-                    .map(|_| 0),
+                    .and_then(|sources| sources.first().map(|(index, _)| *index)),
                 background_geometry_only: false,
             };
             let animation_result = qicut_parse_css_visual_animations(
@@ -16864,9 +16977,9 @@ async fn qicut_append_static_page_pseudo_layers(
                 for (image_index, image_source) in image_sources
                     .iter()
                     .take(QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS)
-                    .enumerate()
                     .rev()
                 {
+                    let image_index = *image_index;
                     let mut image_animations = shared_image_animations.clone();
                     let layer_geometry_animations = if image_index == 0 {
                         animations
@@ -16981,6 +17094,12 @@ async fn qicut_append_static_page_pseudo_layers(
                         ),
                     }
                 }
+                qicut_page_reorder_background_paint_layers(
+                    layers,
+                    layer_node_indexes,
+                    node_index,
+                    &format!("page_{node_index}_{label}_background"),
+                );
             }
             if let Some(image_source) = content_image_source {
                 match qicut_static_page_image_asset_id(&mut asset_context, image_source, used_ids)
@@ -17317,15 +17436,23 @@ fn qicut_parse_static_css_url(value: &str) -> Result<Option<String>, String> {
 
 fn qicut_static_page_background_image_sources(
     declarations: &[(String, String)],
-) -> Option<Vec<String>> {
+) -> Option<Vec<(usize, String)>> {
     let image = qicut_page_css_value(declarations, "background-image")?.trim();
     if image.is_empty() || image.eq_ignore_ascii_case("none") {
         return None;
     }
-    qicut_css_split_top_level(image, ',')
+    let sources = qicut_css_split_top_level(image, ',')
         .into_iter()
-        .map(|image| qicut_parse_static_css_url(image.trim()).ok().flatten())
-        .collect()
+        .enumerate()
+        .take(QICUT_OPENFILM_MAX_BACKGROUND_IMAGE_LAYERS)
+        .filter_map(|(css_layer_index, image)| {
+            qicut_parse_static_css_url(image.trim())
+                .ok()
+                .flatten()
+                .map(|source| (css_layer_index, source))
+        })
+        .collect::<Vec<_>>();
+    (!sources.is_empty()).then_some(sources)
 }
 
 fn qicut_static_page_mask_image_sources(
