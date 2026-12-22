@@ -2865,7 +2865,8 @@ unsafe extern "system" fn qicut_window_proc(
             WM_SYSKEYDOWN
                 if (wparam as u32 == u32::from(VK_LEFT)
                     || wparam as u32 == u32::from(VK_RIGHT))
-                    && GetKeyState(VK_SHIFT as i32) < 0 =>
+                    && GetKeyState(VK_SHIFT as i32) < 0
+                    && GetKeyState(VK_CONTROL as i32) >= 0 =>
             {
                 let direction = if wparam as u32 == u32::from(VK_LEFT) {
                     -1
@@ -2881,7 +2882,10 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_SYSKEYDOWN
-                if wparam as u32 == u32::from(VK_LEFT) || wparam as u32 == u32::from(VK_RIGHT) =>
+                if (wparam as u32 == u32::from(VK_LEFT)
+                    || wparam as u32 == u32::from(VK_RIGHT))
+                    && GetKeyState(VK_CONTROL as i32) < 0
+                    && GetKeyState(VK_SHIFT as i32) >= 0 =>
             {
                 let direction = if wparam as u32 == u32::from(VK_LEFT) {
                     -1
@@ -2889,6 +2893,25 @@ unsafe extern "system" fn qicut_window_proc(
                     1
                 };
                 if let Err(error) = qicut_editor::qicut_slip_selected_clips_one_frame(direction) {
+                    qicut_set_status(error);
+                }
+                InvalidateRect(hwnd, null(), 0);
+                0
+            }
+            WM_SYSKEYDOWN
+                if (wparam as u32 == u32::from(VK_LEFT)
+                    || wparam as u32 == u32::from(VK_RIGHT))
+                    && GetKeyState(VK_CONTROL as i32) >= 0
+                    && GetKeyState(VK_SHIFT as i32) >= 0 =>
+            {
+                let direction = if wparam as u32 == u32::from(VK_LEFT) {
+                    -1
+                } else {
+                    1
+                };
+                if let Err(error) =
+                    qicut_editor::qicut_nudge_selected_timeline_clips_one_frame(direction)
+                {
                     qicut_set_status(error);
                 }
                 InvalidateRect(hwnd, null(), 0);

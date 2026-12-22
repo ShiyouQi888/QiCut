@@ -19386,6 +19386,188 @@ pub(super) fn qicut_duplicate_selected_clip() -> Result<(), String> {
         "Duplicated",
     )
 }
+
+pub(super) fn qicut_nudge_selected_timeline_clips_one_frame(direction: i8) -> Result<(), String> {
+    if !matches!(direction, -1 | 1) {
+        return Err("timeline nudge direction must be -1 or 1".to_owned());
+    }
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.busy {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    let sequence_id = state
+        .selected_sequence_id
+        .clone()
+        .ok_or_else(|| "Select a sequence before nudging clips".to_owned())?;
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+    let clip_ids = if state.selected_clip_ids.is_empty() {
+        state.selected_clip_id.iter().cloned().collect::<Vec<_>>()
+    } else {
+        state.selected_clip_ids.clone()
+    };
+    let Some(lead_clip) = clip_ids.iter().find_map(|clip_id| {
+        sequence
+            .tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .find(|clip| &clip.id == clip_id)
+    }) else {
+        return Ok(());
+    };
+    let frame_rate = sequence.frame_rate;
+    if !frame_rate.is_valid() {
+        return Err("The selected sequence has an invalid frame rate".to_owned());
+    }
+    let frame_numerator = u128::from(frame_rate.numerator);
+    let frame_denominator = 1_000_000_u128
+        .checked_mul(u128::from(frame_rate.denominator))
+        .ok_or_else(|| "sequence frame duration exceeds the supported range".to_owned())?;
+    let frame_index = (u128::from(lead_clip.start_us) * frame_numerator + frame_denominator / 2)
+        / frame_denominator;
+    let target_frame_index = if direction > 0 {
+        frame_index
+            .checked_add(1)
+            .ok_or_else(|| "timeline frame index exceeds the supported range".to_owned())?
+    } else if let Some(previous) = frame_index.checked_sub(1) {
+        previous
+    } else {
+        return Ok(());
+    };
+    let target_start_us = u64::try_from(
+        target_frame_index
+            .checked_mul(frame_denominator)
+            .and_then(|value| value.checked_add(frame_numerator / 2))
+            .ok_or_else(|| "timeline frame position exceeds the supported range".to_owned())?
+            / frame_numerator,
+    )
+    .map_err(|_| "timeline frame position exceeds the supported range".to_owned())?;
+    let requested_delta_us = i128::from(target_start_us) - i128::from(lead_clip.start_us);
+    if requested_delta_us == 0 {
+        return Ok(());
+    }
+    let main_track_id = sequence
+        .tracks
+        .iter()
+        .find(|track| track.kind == QiCutTrackKind::Video)
+        .map(|track| track.id.as_str());
+    if state.timeline_magnet_enabled
+        && main_track_id.is_some_and(|track_id| {
+            sequence
+                .tracks
+                .iter()
+                .find(|track| track.id == track_id)
+                .is_some_and(|track| {
+                    clip_ids
+                        .iter()
+                        .any(|clip_id| track.clips.iter().any(|clip| &clip.id == clip_id))
+                })
+        })
+    {
+        return Ok(());
+    }
+    let probe_targets = clip_ids
+        .iter()
+        .map(|clip_id| {
+            let clip = sequence
+                .tracks
+                .iter()
+                .flat_map(|track| &track.clips)
+                .find(|clip| &clip.id == clip_id)
+                .ok_or_else(|| format!("Selected clip no longer exists: {clip_id}"))?;
+            Ok(QiCutClipMoveTarget {
+                clip_id: clip_id.clone(),
+                start_us: clip.start_us.saturating_add(1),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let linkage = state.timeline_linkage_enabled;
+    let expected_revision = project.revision;
+    let moving_targets =
+        qicut_plan_timeline_linkage_move(project, &sequence_id, &probe_targets, linkage)
+            .map_err(|error| error.to_string())?;
+    let moving_ids = moving_targets
+        .iter()
+        .map(|target| target.clip_id.as_str())
+        .collect::<std::collections::HashSet<_>>();
+    let mut delta_us = requested_delta_us;
+    for track in &sequence.tracks {
+        for clip in track
+            .clips
+            .iter()
+            .filter(|clip| moving_ids.contains(clip.id.as_str()))
+        {
+            let clip_duration_us = clip
+                .timeline_duration_us()
+                .ok_or_else(|| format!("Selected clip has an invalid duration: {}", clip.id))?;
+            let clip_end_us = clip
+                .start_us
+                .checked_add(clip_duration_us)
+                .ok_or_else(|| format!("Selected clip timeline end overflows: {}", clip.id))?;
+            delta_us = delta_us.max(-i128::from(clip.start_us));
+            for other in track
+                .clips
+                .iter()
+                .filter(|other| !moving_ids.contains(other.id.as_str()))
+            {
+                let other_duration_us = other.timeline_duration_us().ok_or_else(|| {
+                    format!("Neighbor clip has an invalid duration: {}", other.id)
+                })?;
+                let other_end_us = other
+                    .start_us
+                    .checked_add(other_duration_us)
+                    .ok_or_else(|| format!("Neighbor clip timeline end overflows: {}", other.id))?;
+                if requested_delta_us > 0 && other.start_us >= clip_end_us {
+                    delta_us = delta_us.min(i128::from(other.start_us - clip_end_us));
+                } else if requested_delta_us < 0 && other_end_us <= clip.start_us {
+                    delta_us = delta_us.max(i128::from(other_end_us) - i128::from(clip.start_us));
+                }
+            }
+        }
+    }
+    if delta_us.unsigned_abs() <= 1_000 {
+        return Ok(());
+    }
+    let targets = clip_ids
+        .iter()
+        .map(|clip_id| {
+            let clip = sequence
+                .tracks
+                .iter()
+                .flat_map(|track| &track.clips)
+                .find(|clip| &clip.id == clip_id)
+                .ok_or_else(|| format!("Selected clip no longer exists: {clip_id}"))?;
+            let start_us = i128::from(clip.start_us) + delta_us;
+            Ok(QiCutClipMoveTarget {
+                clip_id: clip_id.clone(),
+                start_us: u64::try_from(start_us)
+                    .map_err(|_| "Timeline nudge would move a clip before time zero".to_owned())?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    drop(state);
+    qicut_apply_command_at_revision(
+        QiCutEditCommand::MoveClips {
+            sequence_id,
+            targets,
+            linkage,
+        },
+        if direction > 0 {
+            "Nudged selected clips toward the next sequence frame".to_owned()
+        } else {
+            "Nudged selected clips toward the previous sequence frame".to_owned()
+        },
+        expected_revision,
+    )
+}
+
 pub(super) fn qicut_slip_selected_clips_one_frame(direction: i8) -> Result<(), String> {
     if !matches!(direction, -1 | 1) {
         return Err("slip direction must be -1 or 1".to_owned());
