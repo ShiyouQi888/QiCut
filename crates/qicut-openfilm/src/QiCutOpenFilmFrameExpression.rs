@@ -41,6 +41,8 @@ impl Parser<'_> {
                 value *= self.factor()?;
             } else if self.consume(b"/") {
                 value /= self.factor()?;
+            } else if self.consume(b"%") {
+                value %= self.factor()?;
             } else {
                 return Some(value);
             }
@@ -69,11 +71,17 @@ impl Parser<'_> {
             return self.consume(b")").then_some(value);
         }
         self.input = self.input.trim_ascii_start();
-        let length = self
-            .input
-            .iter()
-            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
-            .count();
+        let mut length = 0;
+        while let Some(byte) = self.input.get(length) {
+            let exponent_sign = matches!(*byte, b'+' | b'-')
+                && length > 0
+                && matches!(self.input[length - 1], b'e' | b'E');
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.') || exponent_sign {
+                length += 1;
+            } else {
+                break;
+            }
+        }
         if length == 0 {
             return None;
         }
@@ -83,26 +91,121 @@ impl Parser<'_> {
             return Some(value);
         }
         if self.consume(b"(") {
-            let first = self.expression()?;
-            let second = if self.consume(b",") {
-                Some(self.expression()?)
-            } else {
-                None
-            };
-            if !self.consume(b")") {
-                return None;
+            let mut arguments = Vec::with_capacity(4);
+            loop {
+                if arguments.len() >= 16 {
+                    return None;
+                }
+                arguments.push(self.expression()?);
+                if self.consume(b",") {
+                    continue;
+                }
+                if !self.consume(b")") {
+                    return None;
+                }
+                break;
             }
-            return match (name, second) {
-                ("clamp", None) => Some(first.clamp(0.0, 1.0)),
-                ("out3", None) => Some(1.0 - (1.0 - first.clamp(0.0, 1.0)).powi(3)),
-                ("Math.min", Some(b)) => Some(first.min(b)),
-                ("Math.max", Some(b)) => Some(first.max(b)),
-                ("Math.pow", Some(b)) => Some(first.powf(b)),
-                _ => None,
-            };
+            return qicut_math_function(name, &arguments);
         }
-        self.variables.get(name).copied()
+        match name {
+            "Math.E" => Some(std::f64::consts::E),
+            "Math.LN10" => Some(std::f64::consts::LN_10),
+            "Math.LN2" => Some(std::f64::consts::LN_2),
+            "Math.LOG10E" => Some(std::f64::consts::LOG10_E),
+            "Math.LOG2E" => Some(std::f64::consts::LOG2_E),
+            "Math.PI" => Some(std::f64::consts::PI),
+            "Math.SQRT1_2" => Some(std::f64::consts::FRAC_1_SQRT_2),
+            "Math.SQRT2" => Some(std::f64::consts::SQRT_2),
+            _ => self.variables.get(name).copied(),
+        }
     }
+}
+
+fn qicut_math_function(name: &str, arguments: &[f64]) -> Option<f64> {
+    let unary = match (name, arguments) {
+        ("Math.abs", [value]) => Some(value.abs()),
+        ("Math.acos", [value]) => Some(value.acos()),
+        ("Math.asin", [value]) => Some(value.asin()),
+        ("Math.atan", [value]) => Some(value.atan()),
+        ("Math.cbrt", [value]) => Some(value.cbrt()),
+        ("Math.ceil", [value]) => Some(value.ceil()),
+        ("Math.cos", [value]) => Some(value.cos()),
+        ("Math.exp", [value]) => Some(value.exp()),
+        ("Math.expm1", [value]) => Some(value.exp_m1()),
+        ("Math.floor", [value]) => Some(value.floor()),
+        ("Math.log", [value]) => Some(value.ln()),
+        ("Math.log10", [value]) => Some(value.log10()),
+        ("Math.log1p", [value]) => Some(value.ln_1p()),
+        ("Math.log2", [value]) => Some(value.log2()),
+        ("Math.round", [value]) => Some(qicut_math_round(*value)),
+        ("Math.sign", [value]) => Some(if *value == 0.0 {
+            *value
+        } else {
+            value.signum()
+        }),
+        ("Math.fround", [value]) => Some((*value as f32) as f64),
+        ("Math.clz32", [value]) => Some(qicut_to_u32(*value).leading_zeros() as f64),
+        ("Math.sin", [value]) => Some(value.sin()),
+        ("Math.sqrt", [value]) => Some(value.sqrt()),
+        ("Math.tan", [value]) => Some(value.tan()),
+        ("Math.trunc", [value]) => Some(value.trunc()),
+        ("clamp", [value]) => Some(value.clamp(0.0, 1.0)),
+        ("out3", [value]) => Some(1.0 - (1.0 - value.clamp(0.0, 1.0)).powi(3)),
+        ("Math.atan2", [y, x]) => Some(y.atan2(*x)),
+        ("Math.pow", [base, exponent]) => Some(base.powf(*exponent)),
+        ("Math.imul", [left, right]) => {
+            Some((qicut_to_u32(*left).wrapping_mul(qicut_to_u32(*right)) as i32) as f64)
+        }
+        ("Math.min", [first, rest @ ..]) => Some(rest.iter().fold(*first, |minimum, value| {
+            if minimum.is_nan() || value.is_nan() {
+                f64::NAN
+            } else if minimum == 0.0 && *value == 0.0 {
+                if minimum.is_sign_negative() || value.is_sign_negative() {
+                    -0.0
+                } else {
+                    0.0
+                }
+            } else {
+                minimum.min(*value)
+            }
+        })),
+        ("Math.max", [first, rest @ ..]) => Some(rest.iter().fold(*first, |maximum, value| {
+            if maximum.is_nan() || value.is_nan() {
+                f64::NAN
+            } else if maximum == 0.0 && *value == 0.0 {
+                if maximum.is_sign_positive() || value.is_sign_positive() {
+                    0.0
+                } else {
+                    -0.0
+                }
+            } else {
+                maximum.max(*value)
+            }
+        })),
+        ("Math.hypot", [first, rest @ ..]) => Some(
+            rest.iter()
+                .fold(first.abs(), |length, value| length.hypot(*value)),
+        ),
+        _ => None,
+    };
+    unary.filter(|value| value.is_finite())
+}
+
+fn qicut_math_round(value: f64) -> f64 {
+    if value == 0.0 {
+        value
+    } else if (-0.5..0.0).contains(&value) {
+        -0.0
+    } else {
+        (value + 0.5).floor()
+    }
+}
+
+fn qicut_to_u32(value: f64) -> u32 {
+    if !value.is_finite() || value == 0.0 {
+        return 0;
+    }
+    value.trunc().rem_euclid(4_294_967_296.0) as u32
 }
 
 pub(super) fn qicut_evaluate(expression: &str, variables: &HashMap<String, f64>) -> Option<f64> {
