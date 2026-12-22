@@ -21,8 +21,10 @@ use super::{
 const QICUT_PROJECT_VERSIONS_FILE_NAME: &str = "QiCut-Versions.json";
 const QICUT_PROJECT_VERSION_DIRECTORY: &str = "QiCut-Versions";
 const QICUT_PROJECT_VERSION_SNAPSHOT_FILE_NAME: &str = "QiCut-Version.json";
-const QICUT_PROJECT_VERSIONS_SCHEMA_VERSION: u32 = 1;
+const QICUT_PROJECT_VERSIONS_SCHEMA_VERSION: u32 = 2;
+const QICUT_PROJECT_VERSIONS_LEGACY_SCHEMA_VERSION: u32 = 1;
 const QICUT_PROJECT_VERSION_LIMIT: usize = 1_024;
+const QICUT_PROJECT_VERSION_BRANCH_LIMIT: usize = 128;
 const QICUT_PROJECT_VERSION_CATALOG_MAX_BYTES: u64 = 4 << 20;
 const QICUT_PROJECT_VERSION_MANIFEST_MAX_BYTES: u64 = 128 << 20;
 const QICUT_PROJECT_VERSION_FILE_LIMIT: usize = 20_000;
@@ -31,6 +33,8 @@ const QICUT_PROJECT_VERSION_GC_SCAN_ENTRY_LIMIT: usize = 100_000;
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct QiCutProjectVersionInfo {
     pub version_id: String,
+    #[serde(default = "qicut_default_project_version_branch_id")]
+    pub branch_id: String,
     pub project_id: String,
     pub name: String,
     pub created_at_unix_ms: u64,
@@ -41,6 +45,34 @@ pub struct QiCutProjectVersionInfo {
     pub media_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at_unix_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct QiCutProjectVersionBranchInfo {
+    pub branch_id: String,
+    pub name: String,
+    #[serde(default = "qicut_default_main_branch_operation_id")]
+    pub operation_id: String,
+    pub created_at_unix_ms: u64,
+    pub updated_at_unix_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_version_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_version_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct QiCutProjectVersionBranchCatalog {
+    pub active_branch_id: String,
+    pub branches: Vec<QiCutProjectVersionBranchInfo>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct QiCutProjectVersionBranchSwitchResult {
+    pub active_branch_id: String,
+    pub branch_name: String,
+    pub restored_version_id: Option<String>,
+    pub mutation: Option<super::QiCutMutationResult>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -160,6 +192,10 @@ struct QiCutProjectVersionCatalog {
     schema_version: u32,
     project_id: String,
     versions: Vec<QiCutProjectVersionInfo>,
+    #[serde(default)]
+    branches: Vec<QiCutProjectVersionBranchInfo>,
+    #[serde(default = "qicut_default_project_version_branch_id")]
+    active_branch_id: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -307,6 +343,7 @@ pub(super) fn qicut_save_project_version(
 
     let info = QiCutProjectVersionInfo {
         version_id,
+        branch_id: catalog.active_branch_id.clone(),
         project_id: project.project_id.clone(),
         name: name.to_owned(),
         created_at_unix_ms,
@@ -317,6 +354,18 @@ pub(super) fn qicut_save_project_version(
         media_bytes,
         deleted_at_unix_ms: None,
     };
+    let Some(branch) = catalog
+        .branches
+        .iter_mut()
+        .find(|branch| branch.branch_id == catalog.active_branch_id)
+    else {
+        qicut_remove_owned_version_directory(&root, &version_directory);
+        return Err(QiCutCoreError::HistoryStateInvalid(
+            "the active project version branch is missing".to_owned(),
+        ));
+    };
+    branch.head_version_id = Some(info.version_id.clone());
+    branch.updated_at_unix_ms = created_at_unix_ms;
     catalog.versions.push(info.clone());
     if let Err(error) = qicut_write_catalog(&root, &catalog) {
         qicut_remove_owned_version_directory(&root, &version_directory);
@@ -367,6 +416,134 @@ pub(super) fn qicut_list_project_versions(
             .then_with(|| right.version_id.cmp(&left.version_id))
     });
     Ok(versions)
+}
+
+pub(super) fn qicut_list_project_version_branches(
+    project_root: &Path,
+    project_id: &str,
+) -> Result<QiCutProjectVersionBranchCatalog, QiCutCoreError> {
+    let root = qicut_canonical_project_root(project_root)?;
+    let mut catalog = qicut_load_catalog(&root, project_id)?;
+    catalog.branches.sort_by(|left, right| {
+        left.name
+            .to_ascii_lowercase()
+            .cmp(&right.name.to_ascii_lowercase())
+    });
+    Ok(QiCutProjectVersionBranchCatalog {
+        active_branch_id: catalog.active_branch_id,
+        branches: catalog.branches,
+    })
+}
+
+pub(super) fn qicut_create_project_version_branch(
+    project_root: &Path,
+    project_id: &str,
+    name: &str,
+    base_version_id: &str,
+    operation_id: &str,
+) -> Result<QiCutProjectVersionBranchInfo, QiCutCoreError> {
+    qicut_validate_project_version_branch_name(name)?;
+    qicut_validate_project_version_branch_operation_id(operation_id)?;
+    qicut_validate_version_id(base_version_id)?;
+    let root = qicut_canonical_project_root(project_root)?;
+    let mut catalog = qicut_load_catalog(&root, project_id)?;
+    if let Some(existing) = catalog
+        .branches
+        .iter()
+        .find(|branch| branch.operation_id == operation_id)
+    {
+        if existing.name == name && existing.base_version_id.as_deref() == Some(base_version_id) {
+            return Ok(existing.clone());
+        }
+        return Err(QiCutCoreError::OperationIdReused);
+    }
+    if catalog.branches.len() >= QICUT_PROJECT_VERSION_BRANCH_LIMIT {
+        return Err(QiCutCoreError::InvalidOperation(format!(
+            "project history reached its {QICUT_PROJECT_VERSION_BRANCH_LIMIT}-branch limit"
+        )));
+    }
+    if catalog
+        .branches
+        .iter()
+        .any(|branch| branch.name.eq_ignore_ascii_case(name))
+    {
+        return Err(QiCutCoreError::InvalidOperation(
+            "a project version branch already uses that name".to_owned(),
+        ));
+    }
+    let base = catalog
+        .versions
+        .iter()
+        .find(|version| {
+            version.version_id == base_version_id && version.deleted_at_unix_ms.is_none()
+        })
+        .ok_or_else(|| QiCutCoreError::NotFound(base_version_id.to_owned()))?;
+    qicut_read_project_version_snapshot(&root, project_id, &base.version_id)?;
+    let created_at_unix_ms = qicut_unix_time_ms()?;
+    let branch_id = qicut_new_branch_id(&catalog)?;
+    let branch = QiCutProjectVersionBranchInfo {
+        branch_id,
+        name: name.to_owned(),
+        operation_id: operation_id.to_owned(),
+        created_at_unix_ms,
+        updated_at_unix_ms: created_at_unix_ms,
+        base_version_id: Some(base_version_id.to_owned()),
+        head_version_id: Some(base_version_id.to_owned()),
+    };
+    catalog.branches.push(branch.clone());
+    qicut_write_catalog(&root, &catalog)?;
+    Ok(branch)
+}
+
+pub(super) fn qicut_project_version_branch(
+    project_root: &Path,
+    project_id: &str,
+    branch_id: &str,
+) -> Result<(QiCutProjectVersionBranchInfo, String), QiCutCoreError> {
+    qicut_validate_project_version_branch_id(branch_id)?;
+    let root = qicut_canonical_project_root(project_root)?;
+    let catalog = qicut_load_catalog(&root, project_id)?;
+    let branch = catalog
+        .branches
+        .into_iter()
+        .find(|branch| branch.branch_id == branch_id)
+        .ok_or_else(|| QiCutCoreError::NotFound(branch_id.to_owned()))?;
+    Ok((branch, catalog.active_branch_id))
+}
+
+pub(super) fn qicut_set_active_project_version_branch(
+    project_root: &Path,
+    project_id: &str,
+    branch_id: &str,
+    head_version_id: Option<&str>,
+) -> Result<QiCutProjectVersionBranchInfo, QiCutCoreError> {
+    qicut_validate_project_version_branch_id(branch_id)?;
+    let root = qicut_canonical_project_root(project_root)?;
+    let mut catalog = qicut_load_catalog(&root, project_id)?;
+    if let Some(version_id) = head_version_id {
+        qicut_validate_version_id(version_id)?;
+        if !catalog
+            .versions
+            .iter()
+            .any(|version| version.version_id == version_id && version.deleted_at_unix_ms.is_none())
+        {
+            return Err(QiCutCoreError::NotFound(version_id.to_owned()));
+        }
+    }
+    let now = qicut_unix_time_ms()?;
+    let branch = catalog
+        .branches
+        .iter_mut()
+        .find(|branch| branch.branch_id == branch_id)
+        .ok_or_else(|| QiCutCoreError::NotFound(branch_id.to_owned()))?;
+    if let Some(version_id) = head_version_id {
+        branch.head_version_id = Some(version_id.to_owned());
+    }
+    branch.updated_at_unix_ms = now;
+    let result = branch.clone();
+    catalog.active_branch_id = branch_id.to_owned();
+    qicut_write_catalog(&root, &catalog)?;
+    Ok(result)
 }
 
 pub(super) fn qicut_read_project_version(
@@ -1204,6 +1381,24 @@ pub(super) fn qicut_set_project_version_deleted(
     qicut_validate_version_id(version_id)?;
     let root = qicut_canonical_project_root(project_root)?;
     let mut catalog = qicut_load_catalog(&root, project_id)?;
+    if !catalog
+        .versions
+        .iter()
+        .any(|version| version.version_id == version_id)
+    {
+        return Err(QiCutCoreError::NotFound(version_id.to_owned()));
+    }
+    if deleted
+        && catalog.branches.iter().any(|branch| {
+            branch.head_version_id.as_deref() == Some(version_id)
+                || branch.base_version_id.as_deref() == Some(version_id)
+        })
+    {
+        return Err(QiCutCoreError::InvalidOperation(
+            "a version referenced by a branch head or base cannot be deleted; move the branch first"
+                .to_owned(),
+        ));
+    }
     let info = catalog
         .versions
         .iter_mut()
@@ -1428,10 +1623,13 @@ fn qicut_load_catalog(
 ) -> Result<QiCutProjectVersionCatalog, QiCutCoreError> {
     let path = project_root.join(QICUT_PROJECT_VERSIONS_FILE_NAME);
     if !qicut_state_file_exists(&path)? {
+        let created_at_unix_ms = qicut_unix_time_ms()?;
         return Ok(QiCutProjectVersionCatalog {
             schema_version: QICUT_PROJECT_VERSIONS_SCHEMA_VERSION,
             project_id: project_id.to_owned(),
             versions: Vec::new(),
+            branches: vec![qicut_main_project_version_branch(created_at_unix_ms)],
+            active_branch_id: qicut_default_project_version_branch_id(),
         });
     }
     if fs::metadata(&path)?.len() > QICUT_PROJECT_VERSION_CATALOG_MAX_BYTES {
@@ -1439,22 +1637,74 @@ fn qicut_load_catalog(
             "QiCut project version catalog exceeds its size limit".to_owned(),
         ));
     }
-    let catalog: QiCutProjectVersionCatalog = serde_json::from_slice(&fs::read(path)?)?;
-    if catalog.schema_version != QICUT_PROJECT_VERSIONS_SCHEMA_VERSION
-        || catalog.project_id != project_id
+    let mut catalog: QiCutProjectVersionCatalog = serde_json::from_slice(&fs::read(path)?)?;
+    if !matches!(
+        catalog.schema_version,
+        QICUT_PROJECT_VERSIONS_LEGACY_SCHEMA_VERSION | QICUT_PROJECT_VERSIONS_SCHEMA_VERSION
+    ) || catalog.project_id != project_id
         || catalog.versions.len() > QICUT_PROJECT_VERSION_LIMIT
     {
         return Err(QiCutCoreError::HistoryStateInvalid(
             "QiCut project version catalog is incompatible with this project".to_owned(),
         ));
     }
+    if catalog.branches.is_empty() {
+        let created_at_unix_ms = catalog
+            .versions
+            .iter()
+            .map(|version| version.created_at_unix_ms)
+            .min()
+            .unwrap_or(qicut_unix_time_ms()?);
+        catalog
+            .branches
+            .push(qicut_main_project_version_branch(created_at_unix_ms));
+        catalog.active_branch_id = qicut_default_project_version_branch_id();
+        if let Some(head) = catalog
+            .versions
+            .iter()
+            .filter(|version| version.deleted_at_unix_ms.is_none())
+            .max_by_key(|version| version.created_at_unix_ms)
+            .map(|version| version.version_id.clone())
+        {
+            catalog.branches[0].head_version_id = Some(head);
+        }
+    }
+    catalog.schema_version = QICUT_PROJECT_VERSIONS_SCHEMA_VERSION;
     let mut version_ids = BTreeSet::new();
     let mut operation_ids = BTreeSet::new();
+    let mut branch_ids = BTreeSet::new();
+    let mut branch_names = BTreeSet::new();
+    let mut branch_operation_ids = BTreeSet::new();
+    if catalog.branches.is_empty() || catalog.branches.len() > QICUT_PROJECT_VERSION_BRANCH_LIMIT {
+        return Err(QiCutCoreError::HistoryStateInvalid(
+            "QiCut project version catalog has an invalid branch count".to_owned(),
+        ));
+    }
+    for branch in &catalog.branches {
+        qicut_validate_project_version_branch_id(&branch.branch_id)?;
+        qicut_validate_project_version_branch_name(&branch.name)?;
+        qicut_validate_project_version_branch_operation_id(&branch.operation_id)?;
+        if !branch_ids.insert(branch.branch_id.as_str())
+            || !branch_names.insert(branch.name.to_ascii_lowercase())
+            || !branch_operation_ids.insert(branch.operation_id.as_str())
+        {
+            return Err(QiCutCoreError::HistoryStateInvalid(
+                "QiCut project version catalog contains duplicate branches".to_owned(),
+            ));
+        }
+    }
+    if !branch_ids.contains(catalog.active_branch_id.as_str()) {
+        return Err(QiCutCoreError::HistoryStateInvalid(
+            "QiCut project version catalog selects a missing active branch".to_owned(),
+        ));
+    }
     for version in &catalog.versions {
         qicut_validate_version_id(&version.version_id)?;
+        qicut_validate_project_version_branch_id(&version.branch_id)?;
         qicut_validate_version_name(&version.name)?;
         qicut_validate_operation_id(&version.operation_id)?;
         if version.project_id != project_id
+            || !branch_ids.contains(version.branch_id.as_str())
             || version.manifest_sha256.len() != 64
             || !version
                 .manifest_sha256
@@ -1466,6 +1716,26 @@ fn qicut_load_catalog(
             return Err(QiCutCoreError::HistoryStateInvalid(
                 "QiCut project version catalog contains invalid or duplicate entries".to_owned(),
             ));
+        }
+    }
+    for branch in &catalog.branches {
+        for version_id in [
+            branch.base_version_id.as_deref(),
+            branch.head_version_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            qicut_validate_version_id(version_id)?;
+            if !catalog
+                .versions
+                .iter()
+                .any(|version| version.version_id == version_id)
+            {
+                return Err(QiCutCoreError::HistoryStateInvalid(
+                    "QiCut project version branch refers to a missing version".to_owned(),
+                ));
+            }
         }
     }
     Ok(catalog)
@@ -1655,6 +1925,78 @@ fn qicut_new_version_id(catalog: &QiCutProjectVersionCatalog) -> Result<String, 
     Err(QiCutCoreError::InvalidOperation(
         "could not create a unique QiCut version ID".to_owned(),
     ))
+}
+
+fn qicut_new_branch_id(catalog: &QiCutProjectVersionCatalog) -> Result<String, QiCutCoreError> {
+    for _ in 0..8 {
+        let mut random = [0_u8; 16];
+        getrandom::fill(&mut random).map_err(|error| {
+            QiCutCoreError::InvalidOperation(format!(
+                "could not create a unique QiCut version branch ID: {error}"
+            ))
+        })?;
+        let candidate = format!("qicut-branch-{}", qicut_hex_bytes(&random));
+        if !catalog
+            .branches
+            .iter()
+            .any(|branch| branch.branch_id == candidate)
+        {
+            return Ok(candidate);
+        }
+    }
+    Err(QiCutCoreError::InvalidOperation(
+        "could not create a unique QiCut version branch ID".to_owned(),
+    ))
+}
+
+fn qicut_validate_project_version_branch_id(branch_id: &str) -> Result<(), QiCutCoreError> {
+    if branch_id != qicut_default_project_version_branch_id()
+        && (!branch_id.starts_with("qicut-branch-")
+            || branch_id.len() != "qicut-branch-".len() + 32
+            || !branch_id["qicut-branch-".len()..]
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err(QiCutCoreError::InvalidOperation(
+            "branch_id must be a QiCut-generated project version branch identifier".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn qicut_validate_project_version_branch_name(name: &str) -> Result<(), QiCutCoreError> {
+    if name.trim().is_empty() || name.chars().count() > 128 || name.chars().any(char::is_control) {
+        return Err(QiCutCoreError::InvalidOperation(
+            "project version branch name must contain 1-128 visible characters".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn qicut_validate_project_version_branch_operation_id(
+    operation_id: &str,
+) -> Result<(), QiCutCoreError> {
+    qicut_validate_operation_id(operation_id)
+}
+
+fn qicut_default_project_version_branch_id() -> String {
+    "main".to_owned()
+}
+
+fn qicut_default_main_branch_operation_id() -> String {
+    "qicut-main-branch".to_owned()
+}
+
+fn qicut_main_project_version_branch(created_at_unix_ms: u64) -> QiCutProjectVersionBranchInfo {
+    QiCutProjectVersionBranchInfo {
+        branch_id: qicut_default_project_version_branch_id(),
+        name: "Main".to_owned(),
+        operation_id: qicut_default_main_branch_operation_id(),
+        created_at_unix_ms,
+        updated_at_unix_ms: created_at_unix_ms,
+        base_version_id: None,
+        head_version_id: None,
+    }
 }
 
 fn qicut_validate_version_id(version_id: &str) -> Result<(), QiCutCoreError> {

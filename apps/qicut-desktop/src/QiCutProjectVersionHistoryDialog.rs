@@ -7,8 +7,8 @@ use std::{
 };
 
 use qicut_core::{
-    QiCutProjectStore, QiCutProjectVersionFileChangeKind, QiCutProjectVersionFileKind,
-    QiCutProjectVersionGcPreview, QiCutProjectVersionInfo,
+    QiCutProjectStore, QiCutProjectVersionBranchCatalog, QiCutProjectVersionFileChangeKind,
+    QiCutProjectVersionFileKind, QiCutProjectVersionGcPreview, QiCutProjectVersionInfo,
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
@@ -58,6 +58,9 @@ const QICUT_PROJECT_VERSION_DELETE_RECOVER: u16 = 4829;
 const QICUT_PROJECT_VERSION_CLOSE: u16 = 4830;
 const QICUT_PROJECT_VERSION_COMPARE: u16 = 4831;
 const QICUT_PROJECT_VERSION_PURGE: u16 = 4832;
+const QICUT_PROJECT_VERSION_BRANCH_CREATE: u16 = 4833;
+const QICUT_PROJECT_VERSION_BRANCH_LIST: u16 = 4834;
+const QICUT_PROJECT_VERSION_BRANCH_SWITCH: u16 = 4835;
 const QICUT_PROJECT_VERSION_TIMER: usize = 1;
 const QICUT_PROJECT_VERSION_COMPARE_FINISHED_MESSAGE: u32 = WM_APP + 0x241;
 const QICUT_PROJECT_VERSION_GC_PREVIEW_MESSAGE: u32 = WM_APP + 0x242;
@@ -87,7 +90,9 @@ struct QiCutProjectVersionDialogState {
     project_name: String,
     project_revision: u64,
     versions: Vec<QiCutProjectVersionInfo>,
+    branches: QiCutProjectVersionBranchCatalog,
     selected_version_id: Option<String>,
+    selected_branch_id: String,
     include_deleted: bool,
     operation_running: bool,
     comparison_running: bool,
@@ -120,6 +125,9 @@ pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
     let versions = store
         .list_project_versions(false)
         .map_err(|error| error.to_string())?;
+    let branches = store
+        .list_project_version_branches()
+        .map_err(|error| error.to_string())?;
     *qicut_project_version_context()
         .lock()
         .map_err(|_| "QiCut project history is unavailable".to_owned())? =
@@ -131,6 +139,8 @@ pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
             project_name: project.name.clone(),
             project_revision: project.revision,
             versions,
+            selected_branch_id: branches.active_branch_id.clone(),
+            branches,
             selected_version_id: None,
             include_deleted: false,
             operation_running: false,
@@ -367,6 +377,7 @@ unsafe fn qicut_create_controls(window: HWND) {
     let static_class = qicut_wide("STATIC");
     let edit_class = qicut_wide("EDIT");
     let list_class = qicut_wide("LISTBOX");
+    let combo_class = qicut_wide("COMBOBOX");
     let button_class = qicut_wide("BUTTON");
     let label = unsafe {
         CreateWindowExW(
@@ -421,6 +432,22 @@ unsafe fn qicut_create_controls(window: HWND) {
             null(),
         )
     };
+    let branches = unsafe {
+        CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            combo_class.as_ptr(),
+            qicut_wide("").as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x0003,
+            0,
+            0,
+            0,
+            0,
+            window,
+            QICUT_PROJECT_VERSION_BRANCH_LIST as usize as *mut _,
+            instance,
+            null(),
+        )
+    };
     let details = unsafe {
         CreateWindowExW(
             0,
@@ -453,7 +480,12 @@ unsafe fn qicut_create_controls(window: HWND) {
             null(),
         )
     };
-    if label.is_null() || edit.is_null() || list.is_null() || details.is_null() || status.is_null()
+    if label.is_null()
+        || edit.is_null()
+        || list.is_null()
+        || branches.is_null()
+        || details.is_null()
+        || status.is_null()
     {
         qicut_set_status(
             window,
@@ -464,6 +496,8 @@ unsafe fn qicut_create_controls(window: HWND) {
         (QICUT_PROJECT_VERSION_SAVE, "Save current version"),
         (QICUT_PROJECT_VERSION_INCLUDE_DELETED, "Show deleted"),
         (QICUT_PROJECT_VERSION_REFRESH, "Refresh"),
+        (QICUT_PROJECT_VERSION_BRANCH_CREATE, "Branch from selected"),
+        (QICUT_PROJECT_VERSION_BRANCH_SWITCH, "Switch branch"),
         (QICUT_PROJECT_VERSION_COMPARE, "Compare to prior"),
         (QICUT_PROJECT_VERSION_RESTORE, "Restore selected"),
         (QICUT_PROJECT_VERSION_DELETE_RECOVER, "Delete selected"),
@@ -498,6 +532,7 @@ unsafe fn qicut_create_controls(window: HWND) {
             QICUT_PROJECT_VERSION_NAME_EDIT,
             QICUT_PROJECT_VERSION_SAVE,
             QICUT_PROJECT_VERSION_LIST,
+            QICUT_PROJECT_VERSION_BRANCH_LIST,
             QICUT_PROJECT_VERSION_DETAILS,
             QICUT_PROJECT_VERSION_STATUS,
             QICUT_PROJECT_VERSION_INCLUDE_DELETED,
@@ -506,6 +541,8 @@ unsafe fn qicut_create_controls(window: HWND) {
             QICUT_PROJECT_VERSION_RESTORE,
             QICUT_PROJECT_VERSION_DELETE_RECOVER,
             QICUT_PROJECT_VERSION_PURGE,
+            QICUT_PROJECT_VERSION_BRANCH_CREATE,
+            QICUT_PROJECT_VERSION_BRANCH_SWITCH,
             QICUT_PROJECT_VERSION_CLOSE,
         ] {
             let control = unsafe { GetDlgItem(window, i32::from(id)) };
@@ -566,11 +603,35 @@ unsafe fn qicut_layout_controls(window: HWND) {
             1,
         );
         MoveWindow(
-            GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_LIST)),
+            GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_BRANCH_LIST)),
             margin,
             102,
+            (inner_width - 268).max(160),
+            34,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_BRANCH_CREATE)),
+            margin + inner_width - 260,
+            102,
+            154,
+            36,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_BRANCH_SWITCH)),
+            margin + inner_width - 98,
+            102,
+            98,
+            36,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_LIST)),
+            margin,
+            144,
             inner_width,
-            (height - 252).max(120),
+            (height - 294).max(120),
             1,
         );
         MoveWindow(
@@ -660,6 +721,33 @@ unsafe fn qicut_render_versions(window: HWND) {
     let Some(state) = context.as_mut() else {
         return;
     };
+    let branch_list = unsafe { GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_BRANCH_LIST)) };
+    unsafe { SendMessageW(branch_list, 0x014B, 0, 0) };
+    let selected_branch_index = state
+        .branches
+        .branches
+        .iter()
+        .position(|branch| branch.branch_id == state.selected_branch_id)
+        .or_else(|| {
+            state
+                .branches
+                .branches
+                .iter()
+                .position(|branch| branch.branch_id == state.branches.active_branch_id)
+        });
+    for branch in &state.branches.branches {
+        let active = if branch.branch_id == state.branches.active_branch_id {
+            " · active"
+        } else {
+            ""
+        };
+        let label = qicut_wide(&format!("{}{}", branch.name, active));
+        unsafe { SendMessageW(branch_list, 0x0143, 0, label.as_ptr() as LPARAM) };
+    }
+    if let Some(index) = selected_branch_index {
+        state.selected_branch_id = state.branches.branches[index].branch_id.clone();
+        unsafe { SendMessageW(branch_list, 0x014E, index, 0) };
+    }
     unsafe { SendMessageW(list, LB_RESETCONTENT, 0, 0) };
     for version in &state.versions {
         let deleted = if version.deleted_at_unix_ms.is_some() {
@@ -742,6 +830,27 @@ unsafe fn qicut_update_selection(window: HWND) {
         state.selected_version_id = selected.as_ref().map(|version| version.version_id.clone());
     }
     let can_compare = qicut_project_version_has_prior_active(&selected);
+    let can_create_branch = selected.as_ref().is_some_and(|version| {
+        version.deleted_at_unix_ms.is_none()
+            && qicut_project_version_context()
+                .lock()
+                .ok()
+                .and_then(|context| {
+                    context
+                        .as_ref()
+                        .map(|state| state.branches.branches.len() < 128)
+                })
+                .unwrap_or(false)
+    });
+    let can_switch_branch = qicut_project_version_context()
+        .lock()
+        .ok()
+        .and_then(|context| {
+            context
+                .as_ref()
+                .map(|state| state.selected_branch_id != state.branches.active_branch_id)
+        })
+        .unwrap_or(false);
     let (details, action_label, can_restore, can_change_state) = if let Some(version) = selected {
         let state_label = if version.deleted_at_unix_ms.is_some() {
             "Deleted · recoverable"
@@ -796,6 +905,14 @@ unsafe fn qicut_update_selection(window: HWND) {
         EnableWindow(
             GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_COMPARE)),
             i32::from(can_compare),
+        );
+        EnableWindow(
+            GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_BRANCH_CREATE)),
+            i32::from(can_create_branch),
+        );
+        EnableWindow(
+            GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_BRANCH_SWITCH)),
+            i32::from(can_switch_branch),
         );
     }
 }
@@ -1282,6 +1399,13 @@ unsafe fn qicut_reload_versions(window: HWND) {
             state.include_deleted,
         )
     };
+    let branches = match store.list_project_version_branches() {
+        Ok(branches) => branches,
+        Err(error) => {
+            qicut_set_status(window, &format!("Could not read project branches: {error}"));
+            return;
+        }
+    };
     match store.snapshot() {
         Ok(project) => {
             let listed = store.list_project_versions(include_deleted);
@@ -1293,6 +1417,15 @@ unsafe fn qicut_reload_versions(window: HWND) {
                         state.project_name = project.name;
                         state.project_revision = project.revision;
                         state.versions = versions;
+                        state.branches = branches;
+                        if !state
+                            .branches
+                            .branches
+                            .iter()
+                            .any(|branch| branch.branch_id == state.selected_branch_id)
+                        {
+                            state.selected_branch_id = state.branches.active_branch_id.clone();
+                        }
                         if !state.versions.iter().any(|version| {
                             Some(&version.version_id) == state.selected_version_id.as_ref()
                         }) {
@@ -1332,6 +1465,25 @@ unsafe fn qicut_handle_command(window: HWND, wparam: WPARAM) -> LRESULT {
             unsafe { qicut_update_selection(window) };
             0
         }
+        (QICUT_PROJECT_VERSION_BRANCH_LIST, 1) => {
+            let selected = unsafe {
+                SendMessageW(
+                    GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_BRANCH_LIST)),
+                    0x0147,
+                    0,
+                    0,
+                )
+            };
+            if let Ok(mut context) = qicut_project_version_context().lock()
+                && let Some(state) = context.as_mut()
+                && let Ok(index) = usize::try_from(selected)
+                && let Some(branch) = state.branches.branches.get(index)
+            {
+                state.selected_branch_id = branch.branch_id.clone();
+            }
+            unsafe { qicut_update_selection(window) };
+            0
+        }
         (QICUT_PROJECT_VERSION_SAVE, 0) => {
             let edit = unsafe { GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_NAME_EDIT)) };
             let length = unsafe { GetWindowTextLengthW(edit) }.max(0) as usize;
@@ -1345,6 +1497,94 @@ unsafe fn qicut_handle_command(window: HWND, wparam: WPARAM) -> LRESULT {
             match qicut_editor::qicut_spawn_project_version_save(window, name) {
                 Ok(()) => unsafe { qicut_set_operation_running(window, true) },
                 Err(error) => qicut_set_status(window, &error),
+            }
+            0
+        }
+        (QICUT_PROJECT_VERSION_BRANCH_CREATE, 0) => {
+            let selected = qicut_project_version_context()
+                .lock()
+                .ok()
+                .and_then(|context| {
+                    let state = context.as_ref()?;
+                    let version_id = state.selected_version_id.as_ref()?;
+                    state
+                        .versions
+                        .iter()
+                        .find(|version| {
+                            &version.version_id == version_id
+                                && version.deleted_at_unix_ms.is_none()
+                        })
+                        .map(|version| version.version_id.clone())
+                });
+            let Some(base_version_id) = selected else {
+                qicut_set_status(window, "Select an active saved version to branch from");
+                return 0;
+            };
+            let edit = unsafe { GetDlgItem(window, i32::from(QICUT_PROJECT_VERSION_NAME_EDIT)) };
+            let length = unsafe { GetWindowTextLengthW(edit) }.max(0) as usize;
+            if length == 0 || length > 128 {
+                qicut_set_status(window, "Enter a branch name between 1 and 128 characters");
+                return 0;
+            }
+            let mut name = vec![0u16; length + 1];
+            unsafe { GetWindowTextW(edit, name.as_mut_ptr(), name.len() as i32) };
+            let name = String::from_utf16_lossy(&name[..length]);
+            match qicut_editor::qicut_spawn_project_version_branch_create(
+                window,
+                name,
+                base_version_id,
+            ) {
+                Ok(()) => unsafe { qicut_set_operation_running(window, true) },
+                Err(error) => qicut_set_status(window, &error),
+            }
+            0
+        }
+        (QICUT_PROJECT_VERSION_BRANCH_SWITCH, 0) => {
+            let selected = qicut_project_version_context()
+                .lock()
+                .ok()
+                .and_then(|context| {
+                    let state = context.as_ref()?;
+                    let branch = state
+                        .branches
+                        .branches
+                        .iter()
+                        .find(|branch| branch.branch_id == state.selected_branch_id)?;
+                    Some((
+                        branch.branch_id.clone(),
+                        branch.name.clone(),
+                        branch.head_version_id.clone(),
+                        state.branches.active_branch_id == branch.branch_id,
+                    ))
+                });
+            let Some((branch_id, branch_name, head_version_id, is_active)) = selected else {
+                qicut_set_status(window, "Select a project version branch first");
+                return 0;
+            };
+            if is_active {
+                qicut_set_status(window, "This branch is already active");
+                return 0;
+            }
+            let description = head_version_id
+                .map(|version_id| format!("saved project version {version_id}"))
+                .unwrap_or_else(|| "an empty branch with no saved head".to_owned());
+            let prompt = qicut_wide(&format!(
+                "Switch to ‘{branch_name}’ at {description}? This replaces the current project and can be undone."
+            ));
+            let title = qicut_wide("QiCut — Switch Project Version Branch");
+            if unsafe {
+                MessageBoxW(
+                    window,
+                    prompt.as_ptr(),
+                    title.as_ptr(),
+                    MB_YESNO | MB_ICONWARNING,
+                )
+            } == 6
+            {
+                match qicut_editor::qicut_spawn_project_version_branch_switch(window, branch_id) {
+                    Ok(()) => unsafe { qicut_set_operation_running(window, true) },
+                    Err(error) => qicut_set_status(window, &error),
+                }
             }
             0
         }
@@ -1470,6 +1710,9 @@ unsafe fn qicut_set_operation_running(window: HWND, running: bool) {
         QICUT_PROJECT_VERSION_RESTORE,
         QICUT_PROJECT_VERSION_DELETE_RECOVER,
         QICUT_PROJECT_VERSION_PURGE,
+        QICUT_PROJECT_VERSION_BRANCH_CREATE,
+        QICUT_PROJECT_VERSION_BRANCH_LIST,
+        QICUT_PROJECT_VERSION_BRANCH_SWITCH,
     ] {
         unsafe { EnableWindow(GetDlgItem(window, i32::from(id)), i32::from(!running)) };
     }
@@ -1529,7 +1772,9 @@ fn qicut_draw_action_button(draw_item: *const DRAWITEMSTRUCT) -> bool {
     let id = item.CtlID as u16;
     let primary = matches!(
         id,
-        QICUT_PROJECT_VERSION_SAVE | QICUT_PROJECT_VERSION_RESTORE
+        QICUT_PROJECT_VERSION_SAVE
+            | QICUT_PROJECT_VERSION_RESTORE
+            | QICUT_PROJECT_VERSION_BRANCH_SWITCH
     );
     let button_ids = [
         QICUT_PROJECT_VERSION_SAVE,
@@ -1539,6 +1784,8 @@ fn qicut_draw_action_button(draw_item: *const DRAWITEMSTRUCT) -> bool {
         QICUT_PROJECT_VERSION_RESTORE,
         QICUT_PROJECT_VERSION_DELETE_RECOVER,
         QICUT_PROJECT_VERSION_PURGE,
+        QICUT_PROJECT_VERSION_BRANCH_CREATE,
+        QICUT_PROJECT_VERSION_BRANCH_SWITCH,
         QICUT_PROJECT_VERSION_CLOSE,
     ];
     if !button_ids.contains(&id) {

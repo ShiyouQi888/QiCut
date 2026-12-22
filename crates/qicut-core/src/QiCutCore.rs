@@ -96,7 +96,9 @@ pub use qicut_project_package::{
     QiCutProjectPackageError, QiCutProjectPackageExport, QiCutProjectPackageImport,
 };
 pub use qicut_project_versions::{
-    QiCutProjectVersionDiffPage, QiCutProjectVersionDiffSummary, QiCutProjectVersionFileChange,
+    QiCutProjectVersionBranchCatalog, QiCutProjectVersionBranchInfo,
+    QiCutProjectVersionBranchSwitchResult, QiCutProjectVersionDiffPage,
+    QiCutProjectVersionDiffSummary, QiCutProjectVersionFileChange,
     QiCutProjectVersionFileChangeKind, QiCutProjectVersionFileKind, QiCutProjectVersionFileState,
     QiCutProjectVersionGcFile, QiCutProjectVersionGcPreview, QiCutProjectVersionGcReport,
     QiCutProjectVersionInfo,
@@ -1666,6 +1668,126 @@ impl QiCutProjectStore {
         )
     }
 
+    /// List named version branches and identify the branch used by subsequent version saves.
+    pub fn list_project_version_branches(
+        &self,
+    ) -> Result<QiCutProjectVersionBranchCatalog, QiCutCoreError> {
+        let mut state = self.state.lock().map_err(|_| QiCutCoreError::Poisoned)?;
+        let _project_lock = qicut_acquire_project_lock(self.project_root()?)?;
+        self.refresh_state_from_disk(&mut state)?;
+        qicut_project_versions::qicut_list_project_version_branches(
+            self.project_root()?,
+            &state.project.project_id,
+        )
+    }
+
+    /// Create a named branch from an active verified version without changing the current edit.
+    pub fn create_project_version_branch(
+        &self,
+        name: &str,
+        base_version_id: &str,
+        expected_revision: u64,
+        operation_id: &str,
+    ) -> Result<QiCutProjectVersionBranchInfo, QiCutCoreError> {
+        let mut state = self.state.lock().map_err(|_| QiCutCoreError::Poisoned)?;
+        let _project_lock = qicut_acquire_project_lock(self.project_root()?)?;
+        self.refresh_state_from_disk(&mut state)?;
+        if state.project.revision != expected_revision {
+            return Err(QiCutCoreError::RevisionConflict {
+                expected: expected_revision,
+                actual: state.project.revision,
+            });
+        }
+        qicut_project_versions::qicut_create_project_version_branch(
+            self.project_root()?,
+            &state.project.project_id,
+            name,
+            base_version_id,
+            operation_id,
+        )
+    }
+
+    /// Switch the active version branch and restore its head through one undoable transaction.
+    pub fn switch_project_version_branch(
+        &self,
+        branch_id: &str,
+        expected_revision: u64,
+        operation_id: &str,
+    ) -> Result<QiCutProjectVersionBranchSwitchResult, QiCutCoreError> {
+        let (branch, project_id, snapshot) = {
+            let mut state = self.state.lock().map_err(|_| QiCutCoreError::Poisoned)?;
+            let _project_lock = qicut_acquire_project_lock(self.project_root()?)?;
+            self.refresh_state_from_disk(&mut state)?;
+            if state.project.revision != expected_revision {
+                return Err(QiCutCoreError::RevisionConflict {
+                    expected: expected_revision,
+                    actual: state.project.revision,
+                });
+            }
+            let (branch, active_branch_id) = qicut_project_versions::qicut_project_version_branch(
+                self.project_root()?,
+                &state.project.project_id,
+                branch_id,
+            )?;
+            if active_branch_id == branch_id {
+                return Ok(QiCutProjectVersionBranchSwitchResult {
+                    active_branch_id,
+                    branch_name: branch.name,
+                    restored_version_id: branch.head_version_id,
+                    mutation: None,
+                });
+            }
+            let Some(head_version_id) = branch.head_version_id.as_deref() else {
+                qicut_project_versions::qicut_set_active_project_version_branch(
+                    self.project_root()?,
+                    &state.project.project_id,
+                    branch_id,
+                    None,
+                )?;
+                return Ok(QiCutProjectVersionBranchSwitchResult {
+                    active_branch_id: branch_id.to_owned(),
+                    branch_name: branch.name,
+                    restored_version_id: None,
+                    mutation: None,
+                });
+            };
+            let snapshot = qicut_project_versions::qicut_read_project_version(
+                self.project_root()?,
+                &state.project.project_id,
+                head_version_id,
+            )?;
+            validate_project(&snapshot)?;
+            (branch, state.project.project_id.clone(), snapshot)
+        };
+        let Some(head_version_id) = branch.head_version_id.as_deref() else {
+            return Err(QiCutCoreError::HistoryStateInvalid(
+                "a version branch lost its head during checkout".to_owned(),
+            ));
+        };
+        let mutation = self.apply(
+            operation_id,
+            expected_revision,
+            QiCutEditCommand::ReplaceProjectSnapshot {
+                snapshot: Box::new(snapshot),
+            },
+        )?;
+        let mut state = self.state.lock().map_err(|_| QiCutCoreError::Poisoned)?;
+        let _project_lock = qicut_acquire_project_lock(self.project_root()?)?;
+        self.refresh_state_from_disk(&mut state)?;
+        qicut_project_versions::qicut_set_active_project_version_branch(
+            self.project_root()?,
+            &project_id,
+            branch_id,
+            Some(head_version_id),
+        )?;
+        Ok(QiCutProjectVersionBranchSwitchResult {
+            active_branch_id: branch_id.to_owned(),
+            branch_name: branch.name,
+            restored_version_id: Some(head_version_id.to_owned()),
+            mutation: Some(mutation),
+        })
+    }
+
     /// Compare two saved project versions by manifest and registered media, LUT, and font files.
     /// Both snapshots and all referenced files are verified before a bounded diff page is returned.
     pub fn compare_project_versions(
@@ -1740,7 +1862,7 @@ impl QiCutProjectStore {
         expected_revision: u64,
         operation_id: &str,
     ) -> Result<QiCutMutationResult, QiCutCoreError> {
-        let snapshot = {
+        let (snapshot, branch_id) = {
             let mut state = self.state.lock().map_err(|_| QiCutCoreError::Poisoned)?;
             let _project_lock = qicut_acquire_project_lock(self.project_root()?)?;
             self.refresh_state_from_disk(&mut state)?;
@@ -1756,15 +1878,34 @@ impl QiCutProjectStore {
                 version_id,
             )?;
             validate_project(&snapshot)?;
-            snapshot
+            let branch_id = qicut_project_versions::qicut_list_project_versions(
+                self.project_root()?,
+                &state.project.project_id,
+                false,
+            )?
+            .into_iter()
+            .find(|version| version.version_id == version_id)
+            .map(|version| version.branch_id)
+            .ok_or_else(|| QiCutCoreError::NotFound(version_id.to_owned()))?;
+            (snapshot, branch_id)
         };
-        self.apply(
+        let mutation = self.apply(
             operation_id,
             expected_revision,
             QiCutEditCommand::ReplaceProjectSnapshot {
                 snapshot: Box::new(snapshot),
             },
-        )
+        )?;
+        let mut state = self.state.lock().map_err(|_| QiCutCoreError::Poisoned)?;
+        let _project_lock = qicut_acquire_project_lock(self.project_root()?)?;
+        self.refresh_state_from_disk(&mut state)?;
+        qicut_project_versions::qicut_set_active_project_version_branch(
+            self.project_root()?,
+            &state.project.project_id,
+            &branch_id,
+            Some(version_id),
+        )?;
+        Ok(mutation)
     }
 
     /// Soft-delete a saved version while retaining its manifest and media for recovery.

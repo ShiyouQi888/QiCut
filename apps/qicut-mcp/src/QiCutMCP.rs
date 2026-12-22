@@ -806,6 +806,40 @@ pub struct QiCutProjectVersionListInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectVersionBranchListInput {
+    pub project_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectVersionBranchCreateInput {
+    pub project_id: String,
+    /// New branch name, from 1 through 128 visible characters.
+    #[schemars(length(min = 1, max = 128))]
+    pub name: String,
+    /// Active immutable version from which this branch starts.
+    #[schemars(length(min = 46, max = 46))]
+    pub base_version_id: String,
+    /// Current project revision required to create the branch.
+    pub expected_revision: u64,
+    /// Stable retry key for this branch creation.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectVersionBranchSwitchInput {
+    pub project_id: String,
+    /// Branch identifier returned by project.version_branch_list or project.version_branch_create.
+    #[schemars(length(min = 4, max = 45))]
+    pub branch_id: String,
+    /// Current project revision the checkout is allowed to replace.
+    pub expected_revision: u64,
+    /// Stable retry key for the undoable branch checkout.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutProjectVersionCompareInput {
     pub project_id: String,
     /// Source version identifier returned by project.version_list.
@@ -7744,6 +7778,9 @@ impl QiCutMcpServer {
                 "project.package_import",
                 "project.version_save",
                 "project.version_list",
+                "project.version_branch_list",
+                "project.version_branch_create",
+                "project.version_branch_switch",
                 "project.version_compare",
                 "project.version_gc_preview",
                 "project.version_gc",
@@ -9453,6 +9490,81 @@ impl QiCutMcpServer {
         .await
         {
             Ok(Ok(versions)) => Self::response_ok(versions),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "project.version_branch_list",
+        description = "List project version branches, their base/head version IDs, and the active branch. Legacy version catalogs are exposed as the Main branch. This read-only call does not change project revision.",
+        annotations(read_only_hint = true)
+    )]
+    async fn project_version_branch_list(
+        &self,
+        Parameters(input): Parameters<QiCutProjectVersionBranchListInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || store.list_project_version_branches()).await {
+            Ok(Ok(branches)) => Self::response_ok(branches),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "project.version_branch_create",
+        description = "Create a named project version branch from an active checksum-verified version. The new branch starts at that immutable snapshot and does not change the current edit or active branch. Subsequent project.version_save calls are recorded on the active branch. Repeating the same operation_id and arguments is idempotent."
+    )]
+    async fn project_version_branch_create(
+        &self,
+        Parameters(input): Parameters<QiCutProjectVersionBranchCreateInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.create_project_version_branch(
+                &input.name,
+                &input.base_version_id,
+                input.expected_revision,
+                &input.operation_id,
+            )
+        })
+        .await
+        {
+            Ok(Ok(branch)) => Self::response_ok(branch),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "project.version_branch_switch",
+        description = "Switch to a project version branch. A branch with a head restores its complete verified snapshot through one revision-checked undoable project transaction; history.undo reverses the checkout. An empty branch only changes the branch used by subsequent saves. The response includes the restored version ID and optional mutation receipt."
+    )]
+    async fn project_version_branch_switch(
+        &self,
+        Parameters(input): Parameters<QiCutProjectVersionBranchSwitchInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.switch_project_version_branch(
+                &input.branch_id,
+                input.expected_revision,
+                &input.operation_id,
+            )
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }

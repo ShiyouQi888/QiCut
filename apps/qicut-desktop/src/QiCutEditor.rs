@@ -34436,6 +34436,103 @@ pub(super) fn qicut_spawn_project_version_restore(
     Ok(())
 }
 
+pub(super) fn qicut_spawn_project_version_branch_create(
+    hwnd: HWND,
+    name: String,
+    base_version_id: String,
+) -> Result<(), String> {
+    let (store, project) = qicut_project_store_context()?;
+    let manifest_path = store.manifest_path().to_path_buf();
+    let expected_revision = project.revision;
+    let operation_id = format!(
+        "desktop_project_version_branch_create_{:x}",
+        qicut_timestamp()
+    );
+    qicut_mark_busy("Creating project version branch…")?;
+    let hwnd_token = hwnd as usize;
+    let worker = thread::Builder::new()
+        .name("qicut-project-version-branch-create".to_owned())
+        .spawn(move || {
+            let result = store
+                .create_project_version_branch(
+                    &name,
+                    &base_version_id,
+                    expected_revision,
+                    &operation_id,
+                )
+                .map(|branch| QiCutUiOperationResult {
+                    status: format!(
+                        "Created branch ‘{}’ from saved version {}",
+                        branch.name,
+                        branch.base_version_id.as_deref().unwrap_or("unknown")
+                    ),
+                    project: None,
+                    selected_track_id: None,
+                    selected_clip_id: None,
+                    playhead_us: None,
+                    preview: None,
+                })
+                .map_err(|error| error.to_string());
+            qicut_finish_operation_for_manifest(hwnd_token as HWND, Some(&manifest_path), result);
+        });
+    if let Err(error) = worker {
+        let message = format!("Could not start the QiCut branch creator: {error}");
+        qicut_finish_operation(hwnd, Err(message.clone()));
+        return Err(message);
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_spawn_project_version_branch_switch(
+    hwnd: HWND,
+    branch_id: String,
+) -> Result<(), String> {
+    let (store, project) = qicut_project_store_context()?;
+    let manifest_path = store.manifest_path().to_path_buf();
+    let expected_revision = project.revision;
+    let operation_id = format!(
+        "desktop_project_version_branch_switch_{:x}",
+        qicut_timestamp()
+    );
+    qicut_mark_busy("Checking out project version branch…")?;
+    let hwnd_token = hwnd as usize;
+    let worker = thread::Builder::new()
+        .name("qicut-project-version-branch-switch".to_owned())
+        .spawn(move || {
+            let result = store
+                .switch_project_version_branch(&branch_id, expected_revision, &operation_id)
+                .map_err(|error| error.to_string())
+                .and_then(|checkout| {
+                    store
+                        .snapshot()
+                        .map(|project| (checkout, project))
+                        .map_err(|error| error.to_string())
+                })
+                .map(|(checkout, project)| QiCutUiOperationResult {
+                    status: format!(
+                        "Switched to branch ‘{}’ at revision {}",
+                        checkout.branch_name, project.revision
+                    ),
+                    project: checkout.mutation.map(|_| project),
+                    selected_track_id: None,
+                    selected_clip_id: None,
+                    playhead_us: Some(0),
+                    preview: None,
+                });
+            let switched = result.as_ref().is_ok_and(|result| result.project.is_some());
+            qicut_finish_operation_for_manifest(hwnd_token as HWND, Some(&manifest_path), result);
+            if switched {
+                qicut_reset_selection_after_history();
+            }
+        });
+    if let Err(error) = worker {
+        let message = format!("Could not start the QiCut branch checkout: {error}");
+        qicut_finish_operation(hwnd, Err(message.clone()));
+        return Err(message);
+    }
+    Ok(())
+}
+
 pub(super) fn qicut_spawn_project_package_export(
     hwnd: HWND,
     package_path: PathBuf,
