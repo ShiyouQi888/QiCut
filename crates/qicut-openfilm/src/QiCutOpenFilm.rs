@@ -317,8 +317,7 @@ struct QiCutOpenFilmNode {
 #[derive(Clone, Copy)]
 struct QiCutPageFlattenedSingleChildGroup {
     node_index: usize,
-    full_size_svg: bool,
-    position: (f64, f64),
+    child_box: (f64, f64, u32, u32),
     origin_in_canvas: (f64, f64),
     dimensions: (u32, u32),
     opacity: f64,
@@ -2372,12 +2371,10 @@ impl QiCutOpenFilmImporter {
             );
             let child_static_opacity = layer_visual.opacity;
             if let Some(group) = flattened_group {
-                if group.full_size_svg {
-                    layer_visual.x_px = group.position.0;
-                    layer_visual.y_px = group.position.1;
-                    layer_visual.width_px = Some(group.dimensions.0);
-                    layer_visual.height_px = Some(group.dimensions.1);
-                }
+                layer_visual.x_px = group.child_box.0;
+                layer_visual.y_px = group.child_box.1;
+                layer_visual.width_px = Some(group.child_box.2);
+                layer_visual.height_px = Some(group.child_box.3);
                 layer_visual.opacity *= group.opacity;
             }
             let exempt_group_node = flattened_group.map(|group| group.node_index);
@@ -5315,6 +5312,8 @@ fn qicut_page_flattenable_single_child_animation_group(
         || !child.text.trim().is_empty();
     let single_text_layer = child.element.tag != "svg"
         && !child_has_elements
+        && qicut_page_css_value(child_declarations, "position")
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("absolute"))
         && has_text_content
         && !qicut_page_has_background(child_declarations, true)
         && !child_declarations
@@ -5365,6 +5364,52 @@ fn qicut_page_flattenable_single_child_animation_group(
         return None;
     }
     let dimensions = (group_box.2, group_box.3);
+    let group_font_size =
+        qicut_page_computed_font_size_px(group_index, nodes, css_node_styles, viewport)
+            .unwrap_or(32.0);
+    let group_containing_dimensions =
+        qicut_page_containing_dimensions(group_index, nodes, css_node_styles, viewport);
+    let group_padding = qicut_page_padding(
+        declarations,
+        group_font_size,
+        viewport,
+        group_containing_dimensions.0,
+    )
+    .ok()?;
+    if group_padding
+        .iter()
+        .any(|padding| padding.abs() > f64::EPSILON)
+    {
+        return None;
+    }
+    let child_box = if full_size_svg {
+        (group_box.0, group_box.1, dimensions.0, dimensions.1)
+    } else {
+        let text = child
+            .replacement_text
+            .as_deref()
+            .or_else(|| {
+                child
+                    .element
+                    .attrs
+                    .get("data-qicut-text")
+                    .map(String::as_str)
+            })
+            .unwrap_or(&child.text);
+        let child_font_size =
+            qicut_page_computed_font_size_px(node_index, nodes, css_node_styles, viewport)
+                .unwrap_or(32.0);
+        let (x, y, width, height) = qicut_page_resolve_box(
+            &child.element,
+            child_declarations,
+            dimensions,
+            child_font_size,
+            Some(text),
+            viewport,
+        )
+        .ok()?;
+        (group_box.0 + x, group_box.1 + y, width, height)
+    };
     let transform_origin = match qicut_page_css_value(declarations, "transform-origin") {
         Some(value) => qicut_parse_css_transform_origin(value, dimensions, viewport).ok()?,
         None => (f64::from(dimensions.0) / 2.0, f64::from(dimensions.1) / 2.0),
@@ -5377,8 +5422,7 @@ fn qicut_page_flattenable_single_child_animation_group(
         .filter(|opacity| opacity.is_finite() && (0.0..=1.0).contains(opacity))?;
     Some(QiCutPageFlattenedSingleChildGroup {
         node_index: group_index,
-        full_size_svg,
-        position: (group_box.0, group_box.1),
+        child_box,
         dimensions,
         origin_in_canvas: (
             group_box.0 + transform_origin.0,

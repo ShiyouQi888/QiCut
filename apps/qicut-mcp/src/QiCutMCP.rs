@@ -8398,11 +8398,12 @@ impl QiCutMcpServer {
                         "constraints": "one track per property; each target must satisfy its native property catalog rules; a static page uses one 3D projection mode; orthographic depth, dual 3D rotation axes, and combined 2D/3D rotation are not an editable static-page combination; free-standing filter tracks cannot be combined with LUT effects when their order cannot be preserved; animated blur/glow tracks cannot be combined with LUT effects; SVG stroke_trim_percent remains a dedicated single-track export",
                         "single_child_group_animation_import": {
                             "parent_position": ["absolute", "fixed"],
-                            "children": ["one SVG child with explicit 100% width and height", "one plain-text leaf child"],
+                            "children": ["one SVG child with explicit 100% width and height", "one absolutely positioned plain-text leaf child"],
+                            "text_child_geometry": "left, top, width, and height resolve against the parent's actual box; local position is offset by the parent's page position",
                             "properties": ["position", "scale", "rotation_deg", "opacity"],
                             "transform_origin": "parent transform-origin is retained for scale and rotation tracks",
                             "opacity_composition": "static parent and child opacity multiply; parent opacity keyframes multiply by the child's static opacity; a conflicting child opacity track stays active under the static parent opacity",
-                            "requirements": "the parent has exactly one direct child and no drawing, border, shadow, filter, clip, blend, overflow, stacking, or static transform effects; outer ancestors have no static transform",
+                            "requirements": "the parent has exactly one direct child, zero padding, and no drawing, border, shadow, filter, clip, blend, overflow, stacking, or static transform effects; outer ancestors have no static transform",
                             "unsupported": "conflicting or unsupported parent animation is diagnosed; the child layer and its compatible animation tracks remain"
                         }
                     },
