@@ -2485,6 +2485,7 @@ impl QiCutOpenFilmImporter {
                     exempt_group_node,
                     true,
                     false,
+                    Some(&child_count),
                 ) && !qicut_page_has_unsupported_ancestor_effects_except(
                     node_index,
                     &page.nodes,
@@ -2492,6 +2493,7 @@ impl QiCutOpenFilmImporter {
                     exempt_group_node,
                     true,
                     true,
+                    Some(&child_count),
                 );
             if qicut_page_has_unsupported_ancestor_effects_except(
                 node_index,
@@ -2500,6 +2502,7 @@ impl QiCutOpenFilmImporter {
                 exempt_group_node,
                 true,
                 true,
+                Some(&child_count),
             ) {
                 qicut_push_diagnostic(
                     &mut page.diagnostics,
@@ -5253,6 +5256,7 @@ fn qicut_page_has_unsupported_ancestor_effects(
         None,
         static_transforms_applied,
         approximate_group_effects,
+        None,
     )
 }
 
@@ -5263,6 +5267,7 @@ fn qicut_page_has_unsupported_ancestor_effects_except(
     exempt_ancestor: Option<usize>,
     static_transforms_applied: bool,
     approximate_group_effects: bool,
+    child_counts: Option<&[usize]>,
 ) -> bool {
     let mut parent = nodes.get(node_index).and_then(|node| node.parent);
     while let Some(index) = parent {
@@ -5296,7 +5301,15 @@ fn qicut_page_has_unsupported_ancestor_effects_except(
         let has_stacking_z_index = qicut_page_css_value(declarations, "z-index")
             .and_then(qicut_parse_page_z_index)
             .is_some()
-            && (positioned || flex_or_grid_item);
+            && (positioned || flex_or_grid_item)
+            && !child_counts.is_some_and(|counts| {
+                qicut_page_single_child_static_transform_chain(
+                    index,
+                    nodes,
+                    css_node_styles,
+                    counts,
+                )
+            });
         let has_isolated_stacking_context = qicut_page_css_value(declarations, "isolation")
             .is_some_and(|value| value.eq_ignore_ascii_case("isolate"));
         if positioned {
@@ -5348,6 +5361,62 @@ fn qicut_page_has_unsupported_ancestor_effects_except(
         parent = node.parent;
     }
     false
+}
+
+/// A z-index wrapper can be flattened when its only child remains alone all the way into a
+/// static-transform stacking context. This preserves document paint order while allowing the
+/// child's already-resolved transform to be represented directly on its native layer.
+fn qicut_page_single_child_static_transform_chain(
+    stacking_node_index: usize,
+    nodes: &[QiCutOpenFilmNode],
+    css_node_styles: &[Vec<(String, String)>],
+    child_counts: &[usize],
+) -> bool {
+    let mut node_index = stacking_node_index;
+    loop {
+        let Some(node) = nodes.get(node_index) else {
+            return false;
+        };
+        if child_counts.get(node_index) != Some(&1)
+            || !node.text.trim().is_empty()
+            || node.replacement_text.is_some()
+            || !node.script_animations.is_empty()
+            || matches!(node.element.tag.as_str(), "img" | "svg")
+        {
+            return false;
+        }
+        let Some(declarations) = css_node_styles.get(node_index) else {
+            return false;
+        };
+        if qicut_page_has_background(declarations, false)
+            || declarations
+                .iter()
+                .any(|(property, _)| qicut_page_has_border_declaration(property))
+            || qicut_page_css_value(declarations, "box-shadow")
+                .is_some_and(|value| !value.eq_ignore_ascii_case("none"))
+            || ["animation", "animation-name"].into_iter().any(|property| {
+                qicut_page_css_value(declarations, property)
+                    .is_some_and(|value| !value.eq_ignore_ascii_case("none"))
+            })
+        {
+            return false;
+        }
+        if node_index != stacking_node_index
+            && ["transform", "translate", "scale", "rotate"]
+                .into_iter()
+                .any(|property| {
+                    qicut_page_css_value(declarations, property).is_some_and(|value| {
+                        qicut_page_ancestor_effect_is_active(property, "none", value)
+                    })
+                })
+        {
+            return true;
+        }
+        let Some(parent_index) = node.parent else {
+            return false;
+        };
+        node_index = parent_index;
+    }
 }
 
 fn qicut_page_flattenable_single_child_animation_group(

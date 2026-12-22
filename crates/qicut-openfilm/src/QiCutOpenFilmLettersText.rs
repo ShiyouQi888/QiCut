@@ -366,10 +366,23 @@ pub(super) fn qicut_expand_letters_text(
                 )
             })
             .collect::<Vec<_>>();
+        let unique_text_match = layers
+            .iter()
+            .enumerate()
+            .filter(|(_, layer)| {
+                matches!(
+                    &layer.content,
+                    QiCutLayerContent::Text { text, .. } if text == &plan.target_text
+                )
+            })
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
         let index = if matching_text.len() == 1 {
             matching_text[0]
         } else if named.len() == 1 {
             named[0]
+        } else if unique_text_match.len() == 1 {
+            unique_text_match[0]
         } else {
             continue;
         };
@@ -462,12 +475,23 @@ fn qicut_letters_expand_layer(
         glyph.visual.width_px = Some(advance.ceil().clamp(1.0, 16_384.0) as u32);
         if let QiCutLayerContent::Text {
             text,
+            text_fill_color,
+            text_gradient_fill,
             text_align,
             letter_spacing_px,
             ..
         } = &mut glyph.content
         {
             *text = character.to_string();
+            // OpenFilm keeps the source text transparent and draws a visible animated copy.
+            // The native per-glyph layers are that copy, so use the source's regular text color.
+            if text_gradient_fill.is_none()
+                && text_fill_color
+                    .as_deref()
+                    .is_some_and(super::qicut_page_color_is_transparent)
+            {
+                *text_fill_color = None;
+            }
             *text_align = QiCutTextAlign::Left;
             *letter_spacing_px = None;
         }
@@ -506,7 +530,7 @@ fn qicut_letters_expand_layer(
             if x.abs() > 65_536.0
                 || y.abs() > 65_536.0
                 || rotation.abs() > 36_000.0
-                || !(0.01..=32.0).contains(&scale)
+                || !((0.01..=32.0).contains(&scale) || scale == 0.0)
             {
                 return None;
             }
