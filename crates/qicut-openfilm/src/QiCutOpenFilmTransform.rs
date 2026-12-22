@@ -45,29 +45,38 @@ pub(super) fn qicut_parse_css_transform(
     value: &str,
     stage_dimensions: (u32, u32),
 ) -> Result<QiCutOpenFilmTransform, String> {
-    qicut_parse_css_transform_with_reference_dimensions(value, stage_dimensions, stage_dimensions)
+    qicut_parse_css_transform_with_reference_dimensions_and_font_size(
+        value,
+        stage_dimensions,
+        stage_dimensions,
+        16.0,
+    )
 }
 
-pub(super) fn qicut_parse_css_transform_with_reference_dimensions(
+pub(super) fn qicut_parse_css_transform_with_reference_dimensions_and_font_size(
     value: &str,
     stage_dimensions: (u32, u32),
     reference_dimensions: (u32, u32),
+    font_size_px: f64,
 ) -> Result<QiCutOpenFilmTransform, String> {
-    qicut_parse_css_transform_with_reference_dimensions_and_limits(
+    qicut_parse_css_transform_with_reference_dimensions_and_limits_inner(
         value,
         stage_dimensions,
         reference_dimensions,
         4096,
         16,
+        false,
+        font_size_px,
     )
 }
 
-pub(super) fn qicut_parse_css_transform_with_reference_dimensions_and_limits(
+pub(super) fn qicut_parse_css_transform_with_reference_dimensions_and_limits_and_font_size(
     value: &str,
     stage_dimensions: (u32, u32),
     reference_dimensions: (u32, u32),
     maximum_bytes: usize,
     maximum_functions: usize,
+    font_size_px: f64,
 ) -> Result<QiCutOpenFilmTransform, String> {
     qicut_parse_css_transform_with_reference_dimensions_and_limits_inner(
         value,
@@ -76,13 +85,15 @@ pub(super) fn qicut_parse_css_transform_with_reference_dimensions_and_limits(
         maximum_bytes,
         maximum_functions,
         false,
+        font_size_px,
     )
 }
 
-pub(super) fn qicut_parse_css_animation_transform_with_reference_dimensions(
+pub(super) fn qicut_parse_css_animation_transform_with_reference_dimensions_and_font_size(
     value: &str,
     stage_dimensions: (u32, u32),
     reference_dimensions: (u32, u32),
+    font_size_px: f64,
 ) -> Result<QiCutOpenFilmTransform, String> {
     qicut_parse_css_transform_with_reference_dimensions_and_limits_inner(
         value,
@@ -91,6 +102,7 @@ pub(super) fn qicut_parse_css_animation_transform_with_reference_dimensions(
         4096,
         16,
         true,
+        font_size_px,
     )
 }
 
@@ -101,6 +113,7 @@ fn qicut_parse_css_transform_with_reference_dimensions_and_limits_inner(
     maximum_bytes: usize,
     maximum_functions: usize,
     allow_zero_scale: bool,
+    font_size_px: f64,
 ) -> Result<QiCutOpenFilmTransform, String> {
     let value = value.trim();
     if value.eq_ignore_ascii_case("none") {
@@ -151,6 +164,7 @@ fn qicut_parse_css_transform_with_reference_dimensions_and_limits_inner(
             stage_dimensions,
             reference_dimensions,
             allow_zero_scale,
+            font_size_px,
         )?;
         matrix = matrix.qicut_multiply(function);
         remaining = &remaining[close + 1..];
@@ -189,6 +203,7 @@ fn qicut_parse_css_transform_function(
     stage_dimensions: (u32, u32),
     reference_dimensions: (u32, u32),
     allow_zero_scale: bool,
+    font_size_px: f64,
 ) -> Result<QiCutOpenFilmTransformMatrix, String> {
     let values = qicut_transform_arguments(arguments);
     match name {
@@ -200,9 +215,15 @@ fn qicut_parse_css_transform_function(
                 values[0],
                 stage_dimensions,
                 reference_dimensions.0,
+                font_size_px,
             )?;
             let y = values.get(1).map_or(Ok(0.0), |value| {
-                qicut_transform_translate_length(value, stage_dimensions, reference_dimensions.1)
+                qicut_transform_translate_length(
+                    value,
+                    stage_dimensions,
+                    reference_dimensions.1,
+                    font_size_px,
+                )
             })?;
             Ok(QiCutOpenFilmTransformMatrix {
                 e: x,
@@ -219,8 +240,12 @@ fn qicut_parse_css_transform_function(
             } else {
                 reference_dimensions.1
             };
-            let amount =
-                qicut_transform_translate_length(values[0], stage_dimensions, reference_extent)?;
+            let amount = qicut_transform_translate_length(
+                values[0],
+                stage_dimensions,
+                reference_extent,
+                font_size_px,
+            )?;
             Ok(if name == "translatex" {
                 QiCutOpenFilmTransformMatrix {
                     e: amount,
@@ -309,14 +334,16 @@ fn qicut_transform_translate_length(
     value: &str,
     stage_dimensions: (u32, u32),
     reference_extent: u32,
+    font_size_px: f64,
 ) -> Result<f64, String> {
     let value = value.trim();
-    let length = if value.to_ascii_lowercase().starts_with("calc(") {
+    let lower = value.to_ascii_lowercase();
+    let length = if lower.starts_with("calc(") || lower.ends_with("em") || lower.ends_with("rem") {
         super::qicut_openfilm_page_box::qicut_page_css_length(
             value,
             reference_extent,
             stage_dimensions,
-            16.0,
+            font_size_px,
         )?
     } else if let Some(percent) = value.strip_suffix('%') {
         let fraction = percent

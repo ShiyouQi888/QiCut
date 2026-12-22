@@ -175,9 +175,10 @@ use qicut_openfilm_svg::{
     qicut_split_svg_circle,
 };
 use qicut_openfilm_transform::{
-    QiCutOpenFilmTransform, qicut_parse_css_animation_transform_with_reference_dimensions,
-    qicut_parse_css_transform, qicut_parse_css_transform_with_reference_dimensions,
-    qicut_parse_css_transform_with_reference_dimensions_and_limits,
+    QiCutOpenFilmTransform,
+    qicut_parse_css_animation_transform_with_reference_dimensions_and_font_size,
+    qicut_parse_css_transform, qicut_parse_css_transform_with_reference_dimensions_and_font_size,
+    qicut_parse_css_transform_with_reference_dimensions_and_limits_and_font_size,
 };
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetDimensions, QiCutAssetKind,
@@ -11200,6 +11201,13 @@ fn qicut_css_svg_stroke_trim_percent(offset: f64, dash_length: f64) -> Option<f6
     .then_some(100.0 * (1.0 - offset / dash_length))
 }
 
+fn qicut_css_transform_uses_font_relative_length(declarations: &[(String, String)]) -> bool {
+    ["transform", "translate"]
+        .iter()
+        .filter_map(|property| qicut_page_css_value(declarations, property))
+        .any(|value| value.to_ascii_lowercase().contains("em"))
+}
+
 fn qicut_parse_css_keyframe_values(
     declarations: &[(String, String)],
     keyframe_declarations: &[(String, String)],
@@ -11765,6 +11773,11 @@ fn qicut_parse_css_keyframe_values(
         let has_individual_transform = transform_properties
             .iter()
             .any(|property| declaration(property).is_some());
+        let has_font_relative_transform_length =
+            qicut_css_transform_uses_font_relative_length(declarations);
+        let has_keyframed_font_size = keyframe_declarations
+            .iter()
+            .any(|(property, _)| property == "font-size");
         let has_percentage = ["transform", "translate", "rotate", "scale"]
             .iter()
             .filter_map(|property| declaration(property))
@@ -11784,7 +11797,12 @@ fn qicut_parse_css_keyframe_values(
         let has_incompatible_3d_transform = include_3d_transform_channels
             && incompatible_3d_transform_keyframes
             && !identity_transform;
-        let parsed_transform = if has_incompatible_3d_transform {
+        let parsed_transform = if has_font_relative_transform_length && has_keyframed_font_size {
+            Err(
+                "font-relative transform cannot be resolved alongside font-size keyframes"
+                    .to_owned(),
+            )
+        } else if has_incompatible_3d_transform {
             Err("CSS 3D keyframes must use one standalone X or Y rotation axis".to_owned())
         } else if simple_3d_rotation.is_some() {
             qicut_parse_css_transform("none", stage_dimensions)
@@ -11792,21 +11810,23 @@ fn qicut_parse_css_keyframe_values(
             qicut_parse_static_css_transform(declarations, stage_dimensions, reference_dimensions)
                 .map_err(|(_, message)| message)
         } else if has_percentage {
-            qicut_parse_css_animation_transform_with_reference_dimensions(
+            qicut_parse_css_animation_transform_with_reference_dimensions_and_font_size(
                 value,
                 stage_dimensions,
                 reference_dimensions,
+                16.0,
             )
         } else {
-            qicut_parse_css_animation_transform_with_reference_dimensions(
+            qicut_parse_css_animation_transform_with_reference_dimensions_and_font_size(
                 value,
                 stage_dimensions,
                 stage_dimensions,
+                16.0,
             )
         };
         match parsed_transform {
             Ok(transform) => {
-                if has_percentage {
+                if has_percentage || has_font_relative_transform_length {
                     let declarations = ["transform", "translate", "rotate", "scale"]
                         .iter()
                         .filter_map(|property| {
@@ -14524,11 +14544,35 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 let Some(declarations) = frame.deferred_transform_declarations.take() else {
                     continue;
                 };
-                let transform = match qicut_parse_static_css_transform(
-                    &declarations,
-                    context.stage_dimensions,
-                    context.transform_reference_dimensions,
-                ) {
+                let has_individual_transform = ["translate", "rotate", "scale"]
+                    .iter()
+                    .any(|property| qicut_page_css_value(&declarations, property).is_some());
+                let parsed_transform = if has_individual_transform {
+                    qicut_parse_static_css_transform_with_font_size(
+                        &declarations,
+                        context.stage_dimensions,
+                        context.transform_reference_dimensions,
+                        context.text_font_size_px,
+                    )
+                } else {
+                    qicut_page_css_value(&declarations, "transform")
+                        .map_or_else(
+                            || qicut_parse_css_animation_transform_with_reference_dimensions_and_font_size(
+                                "none",
+                                context.stage_dimensions,
+                                context.transform_reference_dimensions,
+                                context.text_font_size_px,
+                            ),
+                            |value| qicut_parse_css_animation_transform_with_reference_dimensions_and_font_size(
+                                value,
+                                context.stage_dimensions,
+                                context.transform_reference_dimensions,
+                                context.text_font_size_px,
+                            ),
+                        )
+                        .map_err(|message| ("transform".to_owned(), message))
+                };
+                let transform = match parsed_transform {
                     Ok(transform) => transform,
                     Err((property, message)) => {
                         qicut_css_animation_warning(
@@ -17646,30 +17690,50 @@ fn qicut_parse_static_css_transform(
     stage_dimensions: (u32, u32),
     reference_dimensions: (u32, u32),
 ) -> Result<QiCutOpenFilmTransform, (String, String)> {
+    qicut_parse_static_css_transform_with_font_size(
+        declarations,
+        stage_dimensions,
+        reference_dimensions,
+        16.0,
+    )
+}
+
+fn qicut_parse_static_css_transform_with_font_size(
+    declarations: &[(String, String)],
+    stage_dimensions: (u32, u32),
+    reference_dimensions: (u32, u32),
+    font_size_px: f64,
+) -> Result<QiCutOpenFilmTransform, (String, String)> {
     // CSS applies the independent properties in translate/rotate/scale order before transform.
     let has_individual_transform = ["translate", "rotate", "scale"]
         .into_iter()
         .any(|property| qicut_page_css_value(declarations, property).is_some());
     let transform_value = qicut_page_css_value(declarations, "transform").unwrap_or("none");
     if !has_individual_transform {
-        return qicut_parse_css_transform_with_reference_dimensions(
+        return qicut_parse_css_transform_with_reference_dimensions_and_font_size(
             transform_value,
             stage_dimensions,
             reference_dimensions,
+            font_size_px,
         )
         .map_err(|message| ("transform".to_owned(), message));
     }
-    qicut_parse_css_transform_with_reference_dimensions(
+    qicut_parse_css_transform_with_reference_dimensions_and_font_size(
         transform_value,
         stage_dimensions,
         reference_dimensions,
+        font_size_px,
     )
     .map_err(|message| ("transform".to_owned(), message))?;
     let mut functions = Vec::with_capacity(4);
     if let Some(value) = qicut_page_css_value(declarations, "translate") {
-        let (x, y) =
-            qicut_parse_css_individual_translate(value, stage_dimensions, reference_dimensions)
-                .map_err(|message| ("translate".to_owned(), message))?;
+        let (x, y) = qicut_parse_css_individual_translate(
+            value,
+            stage_dimensions,
+            reference_dimensions,
+            font_size_px,
+        )
+        .map_err(|message| ("translate".to_owned(), message))?;
         functions.push(format!("translate({x}px {y}px)"));
     }
     if let Some(value) = qicut_page_css_value(declarations, "rotate") {
@@ -17689,12 +17753,13 @@ fn qicut_parse_static_css_transform(
         functions.push("none".to_owned());
     }
     let combined = functions.join(" ");
-    qicut_parse_css_transform_with_reference_dimensions_and_limits(
+    qicut_parse_css_transform_with_reference_dimensions_and_limits_and_font_size(
         &combined,
         stage_dimensions,
         reference_dimensions,
         QICUT_COMPOSED_CSS_TRANSFORM_MAX_BYTES,
         QICUT_COMPOSED_CSS_TRANSFORM_MAX_FUNCTIONS,
+        font_size_px,
     )
     .map_err(|message| ("transform".to_owned(), message))
 }
@@ -17703,6 +17768,7 @@ fn qicut_parse_css_individual_translate(
     value: &str,
     stage_dimensions: (u32, u32),
     reference_dimensions: (u32, u32),
+    font_size_px: f64,
 ) -> Result<(f64, f64), String> {
     if value.trim().eq_ignore_ascii_case("none") {
         return Ok((0.0, 0.0));
@@ -17714,12 +17780,13 @@ fn qicut_parse_css_individual_translate(
         );
     }
     let parse_length = |part: &str, reference_extent: u32| {
-        if part.trim().to_ascii_lowercase().starts_with("calc(") {
+        let lower = part.trim().to_ascii_lowercase();
+        if lower.starts_with("calc(") || lower.ends_with("em") || lower.ends_with("rem") {
             qicut_openfilm_page_box::qicut_page_css_length(
                 part,
                 reference_extent,
                 stage_dimensions,
-                16.0,
+                font_size_px,
             )
         } else if let Some(percent) = part.trim().strip_suffix('%') {
             let fraction = percent
