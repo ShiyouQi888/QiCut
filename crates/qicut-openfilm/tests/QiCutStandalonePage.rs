@@ -877,6 +877,7 @@ async fn qicut_particle_page_round_trips_through_openfilm() {
         visual: Default::default(),
         animations: Vec::new(),
         text_animation: None,
+        render_shadow_only: false,
     });
     composition.layers[0].content = QiCutLayerContent::Particles {
         field: field.clone(),

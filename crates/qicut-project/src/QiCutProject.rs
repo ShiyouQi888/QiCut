@@ -1748,6 +1748,9 @@ pub enum QiCutEffect {
         sigma_px: f64,
         #[serde(default)]
         spread_px: f64,
+        /// Whether this CSS box shadow is clipped inside its source alpha shape.
+        #[serde(default)]
+        inset: bool,
         /// Six hexadecimal RGB digits without a prefix.
         color: String,
         alpha: f64,
@@ -2411,6 +2414,14 @@ pub struct QiCutLayer {
     /// Optional OpenFilm-style split text animation. Older project files omit this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_animation: Option<QiCutTextAnimation>,
+    /// Render only the shadow pixels for an imported CSS box-shadow overlay layer.
+    #[serde(default, skip_serializing_if = "qicut_render_shadow_only_is_false")]
+    #[schemars(skip)]
+    pub render_shadow_only: bool,
+}
+
+fn qicut_render_shadow_only_is_false(value: &bool) -> bool {
+    !value
 }
 
 /// Static transform and fit settings for one composition layer.
@@ -7015,6 +7026,7 @@ pub fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
             offset_y_px,
             sigma_px,
             spread_px,
+            inset: _,
             color,
             alpha,
         } => {

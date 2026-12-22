@@ -1974,11 +1974,13 @@ fn qicut_openfilm_static_filter(
             "drop-shadow(0px 0px {}px rgba(255, 255, 255, 0.85))",
             qicut_openfilm_number(*sigma_px)
         )),
+        QiCutEffect::CssDropShadow { inset: true, .. } => None,
         QiCutEffect::CssDropShadow {
             offset_x_px,
             offset_y_px,
             sigma_px,
             spread_px,
+            inset: false,
             color,
             alpha,
         } => match qicut_openfilm_hex_rgb(color) {
@@ -2044,7 +2046,7 @@ fn qicut_openfilm_has_box_shadow_spread(
     animations: &[qicut_project::QiCutAnimationTrack],
 ) -> bool {
     effects.iter().any(|effect| {
-        matches!(effect, QiCutEffect::CssDropShadow { spread_px, .. } if spread_px.abs() > f64::EPSILON)
+        matches!(effect, QiCutEffect::CssDropShadow { spread_px, inset, .. } if *inset || spread_px.abs() > f64::EPSILON)
     }) || animations.iter().any(|track| {
         track.property.is_drop_shadow()
             && track.keyframes.iter().any(|keyframe| {
@@ -2068,11 +2070,13 @@ fn qicut_openfilm_css_box_shadow(
                 offset_y_px,
                 sigma_px,
                 spread_px,
+                inset,
                 color,
                 alpha,
             } => qicut_openfilm_hex_rgb(color).map(|(red, green, blue)| {
+                let inset_prefix = if *inset { "inset " } else { "" };
                 format!(
-                    "{}px {}px {}px {}px rgba({red}, {green}, {blue}, {})",
+                    "{inset_prefix}{}px {}px {}px {}px rgba({red}, {green}, {blue}, {})",
                     qicut_openfilm_number(*offset_x_px),
                     qicut_openfilm_number(*offset_y_px),
                     qicut_openfilm_number(*sigma_px * 2.0),

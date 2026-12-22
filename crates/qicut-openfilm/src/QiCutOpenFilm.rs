@@ -438,6 +438,7 @@ struct QiCutOpenFilmPageLayerVisual {
     transform_reference_dimensions: (u32, u32),
 }
 
+#[derive(Clone, Copy)]
 struct QiCutOpenFilmPageBackgroundLayer<'a> {
     node_index: usize,
     paint_slot: u8,
@@ -449,6 +450,12 @@ struct QiCutOpenFilmPageBackgroundLayer<'a> {
     animations: &'a [QiCutAnimationTrack],
     gradient_animations: &'a [QiCutOpenFilmPageBackgroundGradientAnimations],
     line: u64,
+}
+
+struct QiCutOpenFilmPageShadowLayer<'a> {
+    background: QiCutOpenFilmPageBackgroundLayer<'a>,
+    animations: &'a [QiCutAnimationTrack],
+    index: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -3030,6 +3037,7 @@ impl QiCutOpenFilmImporter {
                                 visual: background_visual,
                                 animations: image_animations.clone(),
                                 text_animation: None,
+                                render_shadow_only: false,
                             });
                             layer_node_indexes.push((node_index, 0_u8));
                         }
@@ -3253,6 +3261,7 @@ impl QiCutOpenFilmImporter {
                         visual: layer_visual.clone(),
                         animations,
                         text_animation: None,
+                        render_shadow_only: false,
                     })
                 });
                 layers.push(QiCutLayer {
@@ -3276,6 +3285,7 @@ impl QiCutOpenFilmImporter {
                         })
                         .collect(),
                     text_animation: None,
+                    render_shadow_only: false,
                 });
                 layer_node_indexes.push((node_index, 2_u8));
                 if let Some(dot_layer) = dot_layer {
@@ -3663,6 +3673,7 @@ impl QiCutOpenFilmImporter {
                                 .cloned()
                                 .collect(),
                             text_animation: replacement_animation,
+                            render_shadow_only: false,
                         });
                         layer_node_indexes.push((node_index, 2_u8));
                     }
@@ -3689,6 +3700,7 @@ impl QiCutOpenFilmImporter {
                         })
                         .collect(),
                     text_animation: None,
+                    render_shadow_only: false,
                 });
                 layer_node_indexes.push((node_index, 2_u8));
             }
@@ -3780,6 +3792,7 @@ impl QiCutOpenFilmImporter {
                 visual,
                 animations,
                 text_animation: None,
+                render_shadow_only: false,
             });
             layer_node_indexes.push((node_index, 2_u8));
         }
@@ -3821,6 +3834,7 @@ impl QiCutOpenFilmImporter {
                 visual: QiCutLayerVisual::default(),
                 animations: Vec::new(),
                 text_animation: None,
+                render_shadow_only: false,
             });
             page.diagnostics.retain(|d| {
                 d.code != "film_script_not_executed"
@@ -7289,7 +7303,7 @@ fn qicut_parse_page_layer_visual(
             diagnostics,
             element,
             "box-shadow",
-            "each solid outer shadow is placed on its own native Gaussian drop-shadow layer; edge softness and inter-shadow overlap can differ from CSS rasterization",
+            "each solid box shadow is placed on its own native Gaussian shadow layer; inset shadows render over the background, and edge softness or inter-shadow overlap can differ from CSS rasterization",
         );
     }
     if let Some(blend_mode) = qicut_page_css_value(declarations, "mix-blend-mode") {
@@ -8228,27 +8242,21 @@ fn qicut_page_push_background_layers(
         .len()
         .min(available_layers.saturating_sub(layer_contents.len()));
     for index in (0..shadow_count).rev() {
-        let id = qicut_unique_id(
-            "layer",
-            &format!("{id_prefix}_shadow_{}", index + 1),
-            used_ids,
-        );
-        layers.push(QiCutLayer {
-            id,
-            name: format!("{name} shadow {}", index + 1),
-            content: QiCutLayerContent::Shape {
-                shape: QiCutShape::Rectangle,
-                fill: "#FFFFFF".to_owned(),
-            },
-            visual: qicut_page_background_visual(visual, Some(&shadow_effects[index])),
-            animations: element_animations
-                .iter()
-                .filter(|track| track.property != QiCutAnimatedProperty::ShapeColor)
-                .cloned()
-                .collect(),
-            text_animation: None,
-        });
-        layer_node_indexes.push((node_index, paint_slot));
+        if !matches!(
+            shadow_effects.get(index),
+            Some(QiCutEffect::CssDropShadow { inset: true, .. })
+        ) {
+            qicut_page_push_background_shadow_layer(
+                layers,
+                layer_node_indexes,
+                used_ids,
+                QiCutOpenFilmPageShadowLayer {
+                    background,
+                    animations: &element_animations,
+                    index,
+                },
+            );
+        }
     }
     for (index, (content, layer_animations, css_layer_index)) in
         layer_contents.into_iter().enumerate()
@@ -8269,8 +8277,26 @@ fn qicut_page_push_background_layers(
             visual: visual.clone(),
             animations: layer_animations,
             text_animation: None,
+            render_shadow_only: false,
         });
         layer_node_indexes.push((node_index, paint_slot));
+    }
+    for index in (0..shadow_count).rev() {
+        if matches!(
+            shadow_effects.get(index),
+            Some(QiCutEffect::CssDropShadow { inset: true, .. })
+        ) {
+            qicut_page_push_background_shadow_layer(
+                layers,
+                layer_node_indexes,
+                used_ids,
+                QiCutOpenFilmPageShadowLayer {
+                    background,
+                    animations: &element_animations,
+                    index,
+                },
+            );
+        }
     }
     let omitted_shadows = shadow_effects.len().saturating_sub(shadow_count);
     if omitted_shadows > 0 {
@@ -8283,6 +8309,47 @@ fn qicut_page_push_background_layers(
             ),
         );
     }
+}
+
+fn qicut_page_push_background_shadow_layer(
+    layers: &mut Vec<QiCutLayer>,
+    layer_node_indexes: &mut Vec<(usize, u8)>,
+    used_ids: &mut BTreeSet<String>,
+    shadow_layer: QiCutOpenFilmPageShadowLayer<'_>,
+) {
+    let QiCutOpenFilmPageShadowLayer {
+        background,
+        animations,
+        index,
+    } = shadow_layer;
+    let id = qicut_unique_id(
+        "layer",
+        &format!("{}_shadow_{}", background.id_prefix, index + 1),
+        used_ids,
+    );
+    layers.push(QiCutLayer {
+        id,
+        name: format!("{} shadow {}", background.name, index + 1),
+        content: QiCutLayerContent::Shape {
+            shape: QiCutShape::Rectangle,
+            fill: "#FFFFFF".to_owned(),
+        },
+        visual: qicut_page_background_visual(
+            background.visual,
+            background.shadow_effects.get(index),
+        ),
+        animations: animations
+            .iter()
+            .filter(|track| track.property != QiCutAnimatedProperty::ShapeColor)
+            .cloned()
+            .collect(),
+        text_animation: None,
+        render_shadow_only: matches!(
+            background.shadow_effects.get(index),
+            Some(QiCutEffect::CssDropShadow { inset: true, .. })
+        ),
+    });
+    layer_node_indexes.push((background.node_index, background.paint_slot));
 }
 
 fn qicut_page_css_border_radius_mask(
@@ -9906,35 +9973,50 @@ fn qicut_parse_css_keyframes(
         let mut has_filter_list_keyframes = false;
         let mut has_custom_filter_keyframes = false;
         let mut box_shadow_properties = Vec::new();
+        let mut box_shadow_inset_animation_unsupported = false;
         for (_, declaration_text) in qicut_css_blocks(&body_without_mask_metadata) {
             let keyframe_declarations = qicut_parse_css_declarations(declaration_text);
+            let mut declarations = root_custom_properties.to_vec();
+            declarations.extend(keyframe_declarations.iter().cloned());
+            qicut_resolve_css_custom_properties(&mut declarations);
             has_filter_list_keyframes |= keyframe_declarations
                 .iter()
                 .any(|(property, _)| property == "filter");
             has_custom_filter_keyframes |= keyframe_declarations
                 .iter()
                 .any(|(property, _)| qicut_is_css_filter_custom_property(property));
-            if let Some((_, shadow_value)) = keyframe_declarations
+            if keyframe_declarations
                 .iter()
-                .rev()
-                .find(|(property, _)| property == "box-shadow")
+                .any(|(property, _)| property == "box-shadow")
             {
-                let shadow_count = if shadow_value.trim().eq_ignore_ascii_case("none") {
-                    0
+                let shadow_value = declarations
+                    .iter()
+                    .rev()
+                    .find(|(property, _)| property == "box-shadow")
+                    .map(|(_, value)| value.as_str())
+                    .unwrap_or("none");
+                let layers = qicut_css_split_top_level(shadow_value, ',');
+                if layers.iter().any(|layer| {
+                    qicut_css_whitespace_tokens(layer)
+                        .iter()
+                        .any(|token| token.eq_ignore_ascii_case("inset"))
+                }) {
+                    box_shadow_inset_animation_unsupported = true;
                 } else {
-                    qicut_css_split_top_level(shadow_value, ',').len().min(8)
-                };
-                for index in 0..shadow_count {
-                    if let Some(property) = QiCutAnimatedProperty::drop_shadow_at(8 + index)
-                        && !box_shadow_properties.contains(&property)
-                    {
-                        box_shadow_properties.push(property);
+                    let shadow_count = if shadow_value.trim().eq_ignore_ascii_case("none") {
+                        0
+                    } else {
+                        layers.len().min(8)
+                    };
+                    for index in 0..shadow_count {
+                        if let Some(property) = QiCutAnimatedProperty::drop_shadow_at(8 + index)
+                            && !box_shadow_properties.contains(&property)
+                        {
+                            box_shadow_properties.push(property);
+                        }
                     }
                 }
             }
-            let mut declarations = root_custom_properties.to_vec();
-            declarations.extend(keyframe_declarations);
-            qicut_resolve_css_custom_properties(&mut declarations);
             if let Some((_, filter_value)) = declarations
                 .iter()
                 .rev()
@@ -9952,6 +10034,17 @@ fn qicut_parse_css_keyframes(
                     Err(_) => filter_keyframes_invalid = true,
                 }
             }
+        }
+        if box_shadow_inset_animation_unsupported {
+            box_shadow_properties.clear();
+            qicut_push_diagnostic(
+                diagnostics,
+                "unsupported_animated_inset_box_shadow",
+                1,
+                format!(
+                    "@keyframes {name} inset box-shadow animation is not converted; the static inset shadow is retained."
+                ),
+            );
         }
         if has_filter_list_keyframes && has_custom_filter_keyframes {
             filter_keyframes_invalid = true;
@@ -10176,6 +10269,7 @@ fn qicut_parse_css_keyframes(
                 if keyframe_declarations
                     .iter()
                     .any(|(property, _)| property == "box-shadow")
+                    && !box_shadow_properties.is_empty()
                 {
                     let shadow_value = declarations
                         .iter()
@@ -13277,6 +13371,44 @@ fn qicut_parse_css_visual_animations(
             })
             || mismatched_filter_properties.contains(&track.property)
     });
+    let static_inset_box_shadow_layers = qicut_page_css_value(declarations, "box-shadow")
+        .map(|value| qicut_css_split_top_level(value, ','))
+        .unwrap_or_default()
+        .iter()
+        .map(|layer| {
+            qicut_css_whitespace_tokens(layer)
+                .iter()
+                .any(|token| token.eq_ignore_ascii_case("inset"))
+        })
+        .collect::<Vec<_>>();
+    let mut omitted_animated_inset_shadow = false;
+    tracks.retain(|track| {
+        let Some(index) = track
+            .property
+            .drop_shadow_index()
+            .and_then(|index| index.checked_sub(8))
+        else {
+            return true;
+        };
+        if static_inset_box_shadow_layers
+            .get(index)
+            .copied()
+            .unwrap_or(false)
+        {
+            omitted_animated_inset_shadow = true;
+            false
+        } else {
+            true
+        }
+    });
+    if omitted_animated_inset_shadow {
+        qicut_push_diagnostic(
+            diagnostics,
+            "unsupported_animated_inset_box_shadow",
+            element.line,
+            "CSS inset box-shadow animation is not converted; the static inset shadow is retained.",
+        );
+    }
     let mut parsed = QiCutCssVisualAnimations::default();
     for track in tracks {
         if track.property == QiCutAnimatedProperty::MaskRadiusPercent {
@@ -16759,6 +16891,7 @@ fn qicut_css_visual_animation_baseline(
                         offset_y_px,
                         sigma_px,
                         spread_px,
+                        inset: _,
                         color,
                         alpha,
                     } => {
@@ -19512,6 +19645,7 @@ async fn qicut_append_static_page_pseudo_layers(
                             visual: background_visual,
                             animations: image_animations,
                             text_animation: None,
+                            render_shadow_only: false,
                         });
                         layer_node_indexes.push((node_index, paint_slot));
                         continue;
@@ -19544,6 +19678,7 @@ async fn qicut_append_static_page_pseudo_layers(
                                 visual: background_visual,
                                 animations: image_animations.clone(),
                                 text_animation: None,
+                                render_shadow_only: false,
                             });
                             layer_node_indexes.push((node_index, paint_slot));
                         }
@@ -19583,6 +19718,7 @@ async fn qicut_append_static_page_pseudo_layers(
                                 .cloned()
                                 .collect(),
                             text_animation: None,
+                            render_shadow_only: false,
                         });
                         layer_node_indexes.push((node_index, paint_slot));
                     }
@@ -19628,6 +19764,7 @@ async fn qicut_append_static_page_pseudo_layers(
                         .cloned()
                         .collect(),
                     text_animation: None,
+                    render_shadow_only: false,
                 });
                 layer_node_indexes.push((node_index, paint_slot));
             }
@@ -19663,6 +19800,7 @@ async fn qicut_append_static_page_pseudo_layers(
                                 .cloned()
                                 .collect(),
                             text_animation: None,
+                            render_shadow_only: false,
                         });
                         layer_node_indexes.push((node_index, paint_slot));
                     }

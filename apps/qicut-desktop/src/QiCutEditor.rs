@@ -27781,6 +27781,7 @@ fn qicut_add_selected_composition_layer_with_text_animation(
                 visual,
                 animations: Vec::new(),
                 text_animation,
+                render_shadow_only: false,
             },
         },
         format!("Added QiCut composition layer {layer_id}"),
@@ -29418,6 +29419,7 @@ fn qicut_effect_name(effect: &QiCutEffect) -> &'static str {
         QiCutEffect::BoxBlur { .. } => "box blur",
         QiCutEffect::GaussianBlur { .. } => "Gaussian blur",
         QiCutEffect::CssGlow { .. } => "OpenFilm glow",
+        QiCutEffect::CssDropShadow { inset: true, .. } => "CSS inset shadow",
         QiCutEffect::CssDropShadow { .. } => "CSS drop shadow",
         QiCutEffect::FilterBrightness { .. } => "CSS brightness",
         QiCutEffect::FilterContrast { .. } => "CSS contrast",
@@ -29454,6 +29456,7 @@ fn qicut_clip_drop_shadow_value_at(effects: &[QiCutEffect], shadow_index: usize)
                 offset_y_px,
                 sigma_px,
                 spread_px,
+                inset: _,
                 color,
                 alpha,
             } => Some(QiCutValue::DropShadow {
@@ -29696,11 +29699,20 @@ fn qicut_set_clip_drop_shadow_effect_at(
         green.round() as u8,
         blue.round() as u8
     );
+    let inset = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            QiCutEffect::CssDropShadow { inset, .. } => Some(*inset),
+            _ => None,
+        })
+        .nth(shadow_index)
+        .unwrap_or(false);
     let replacement = QiCutEffect::CssDropShadow {
         offset_x_px,
         offset_y_px,
         sigma_px,
         spread_px,
+        inset,
         color,
         alpha,
     };

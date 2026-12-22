@@ -792,6 +792,7 @@ fn qicut_serialize_openfilm_drop_shadow_animation(
                 offset_y_px,
                 sigma_px,
                 spread_px,
+                inset: _,
                 color,
                 alpha,
             } => {

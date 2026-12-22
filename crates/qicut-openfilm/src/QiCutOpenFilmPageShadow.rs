@@ -37,11 +37,14 @@ fn qicut_parse_page_box_shadow_layer(
 ) -> Result<QiCutEffect, String> {
     let mut lengths = Vec::new();
     let mut color = None;
+    let mut inset = false;
     for token in super::qicut_css_whitespace_tokens(value) {
         if token.eq_ignore_ascii_case("inset") {
-            return Err(
-                "inset box shadows are not supported by the native shadow model".to_owned(),
-            );
+            if inset {
+                return Err("box-shadow contains inset more than once".to_owned());
+            }
+            inset = true;
+            continue;
         }
         let normalized = token.to_ascii_lowercase();
         if ["px", "em", "vw", "vh", "vmin", "vmax"]
@@ -106,6 +109,7 @@ fn qicut_parse_page_box_shadow_layer(
         offset_y_px,
         sigma_px,
         spread_px,
+        inset,
         color: color.clone(),
         alpha,
     }) {
@@ -116,6 +120,7 @@ fn qicut_parse_page_box_shadow_layer(
         offset_y_px,
         sigma_px,
         spread_px,
+        inset,
         color,
         alpha,
     })

@@ -18388,6 +18388,7 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
             offset_y_px: 4.0,
             sigma_px: 4.0,
             spread_px: 0.0,
+            inset: false,
             color: "000000".to_owned(),
             alpha: 0.65,
         })?;
@@ -18586,6 +18587,7 @@ fn qicut_show_composition_layer_effect_menu(hwnd: HWND, x: i32, y: i32) -> Resul
             offset_y_px: 4.0,
             sigma_px: 4.0,
             spread_px: 0.0,
+            inset: false,
             color: "000000".to_owned(),
             alpha: 0.65,
         }),

@@ -20,6 +20,7 @@ pub(super) fn qicut_css_drop_shadow_effect_value(
             offset_y_px,
             sigma_px,
             spread_px,
+            inset: false,
             color,
             alpha,
         } => (offset_x_px, offset_y_px, sigma_px, spread_px, color, alpha),
@@ -96,6 +97,7 @@ pub(super) fn qicut_parse_css_drop_shadow(
         offset_y_px,
         sigma_px,
         spread_px: 0.0,
+        inset: false,
         color,
         alpha,
     })

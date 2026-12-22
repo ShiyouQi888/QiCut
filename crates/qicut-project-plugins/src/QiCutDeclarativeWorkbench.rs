@@ -367,6 +367,7 @@ impl QiCutWorkbenchEffect {
                 offset_y_px,
                 sigma_px,
                 spread_px,
+                inset: false,
                 color: color.clone(),
                 alpha,
             },

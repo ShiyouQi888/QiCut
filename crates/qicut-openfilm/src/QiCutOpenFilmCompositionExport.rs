@@ -1790,8 +1790,8 @@ fn qicut_openfilm_page_filter(
     effects: &[QiCutEffect],
     animations: &[qicut_project::QiCutAnimationTrack],
 ) -> Option<String> {
-    let has_spread_box_shadow = effects.iter().any(|effect| {
-        matches!(effect, QiCutEffect::CssDropShadow { spread_px, .. } if spread_px.abs() > f64::EPSILON)
+    let has_box_shadow = effects.iter().any(|effect| {
+        matches!(effect, QiCutEffect::CssDropShadow { spread_px, inset, .. } if *inset || spread_px.abs() > f64::EPSILON)
     });
     let has_animation = |property| animations.iter().any(|track| track.property == property);
     let effect_has_animation = |property| {
@@ -1842,7 +1842,7 @@ fn qicut_openfilm_page_filter(
     }
 
     for effect in effects {
-        if has_spread_box_shadow && matches!(effect, QiCutEffect::CssDropShadow { .. }) {
+        if has_box_shadow && matches!(effect, QiCutEffect::CssDropShadow { .. }) {
             continue;
         }
         let property = qicut_openfilm_page_filter_animation_property_for_effect(effect);
@@ -1890,6 +1890,7 @@ fn qicut_openfilm_page_filter(
                 offset_y_px,
                 sigma_px,
                 spread_px: _,
+                inset: _,
                 color,
                 alpha,
             } => {
@@ -1932,10 +1933,10 @@ fn qicut_openfilm_page_filter(
 }
 
 fn qicut_openfilm_page_box_shadow(effects: &[QiCutEffect]) -> Option<Option<String>> {
-    let has_spread_box_shadow = effects.iter().any(|effect| {
-        matches!(effect, QiCutEffect::CssDropShadow { spread_px, .. } if spread_px.abs() > f64::EPSILON)
+    let has_box_shadow = effects.iter().any(|effect| {
+        matches!(effect, QiCutEffect::CssDropShadow { spread_px, inset, .. } if *inset || spread_px.abs() > f64::EPSILON)
     });
-    if !has_spread_box_shadow {
+    if !has_box_shadow {
         return Some(None);
     }
     let mut shadows = Vec::new();
@@ -1945,6 +1946,7 @@ fn qicut_openfilm_page_box_shadow(effects: &[QiCutEffect]) -> Option<Option<Stri
             offset_y_px,
             sigma_px,
             spread_px,
+            inset,
             color,
             alpha,
         } = effect
@@ -1954,8 +1956,9 @@ fn qicut_openfilm_page_box_shadow(effects: &[QiCutEffect]) -> Option<Option<Stri
         let red = u8::from_str_radix(color.get(0..2)?, 16).ok()?;
         let green = u8::from_str_radix(color.get(2..4)?, 16).ok()?;
         let blue = u8::from_str_radix(color.get(4..6)?, 16).ok()?;
+        let inset_prefix = if *inset { "inset " } else { "" };
         shadows.push(format!(
-            "{}px {}px {}px {}px rgba({red}, {green}, {blue}, {})",
+            "{inset_prefix}{}px {}px {}px {}px rgba({red}, {green}, {blue}, {})",
             qicut_openfilm_page_number(*offset_x_px),
             qicut_openfilm_page_number(*offset_y_px),
             qicut_openfilm_page_number(*sigma_px * 2.0),

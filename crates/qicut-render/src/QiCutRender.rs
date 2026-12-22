@@ -1471,6 +1471,8 @@ struct QiCutAnimatedDropShadowContext<'a> {
     frame_rate: QiCutRational,
     object_id: &'a str,
     max_commands: u128,
+    inset: bool,
+    render_shadow_only: bool,
     width: u32,
     height: u32,
 }
@@ -1504,6 +1506,8 @@ enum QiCutVisualFilter {
         commands: Vec<(String, f64)>,
     },
     CssGlow {
+        inset: bool,
+        render_shadow_only: bool,
         offset_x_expression: String,
         offset_y_expression: String,
         spread_expression: String,
@@ -9892,11 +9896,18 @@ fn qicut_shape_layer_filter(
     let duration = qicut_seconds(duration_us);
     let color = qicut_escape_filter_option(fill);
     let source = match shape {
-        QiCutShape::Rectangle => format!(
-            "color=c=black@0:s={width}x{height}:r={frame_rate}:d={duration},format=rgba,drawbox=x=0:y=0:w=iw:h=ih:color='{color}':t=fill"
-        ),
+        QiCutShape::Rectangle => {
+            format!("color=c='{color}':s={width}x{height}:r={frame_rate}:d={duration},format=rgba")
+        }
         QiCutShape::Line => format!(
-            "color=c=black@0:s={width}x{height}:r={frame_rate}:d={duration},format=rgba,drawbox=x=0:y='(ih-max(2,ih*0.02))/2':w=iw:h='max(2,ih*0.02)':color='{color}':t=fill"
+            "color=c='{color}':s={width}x{height}:r={frame_rate}:d={duration},format=rgba,{}",
+            qicut_geq_rgb_filter("r(X,Y)", "g(X,Y)", "b(X,Y)")
+                + &format!(
+                    ":a='{}'",
+                    qicut_escape_filter_expression(
+                        "if(between(Y,(H-max(2,H*0.02))/2,(H+max(2,H*0.02))/2),alpha(X,Y),0)"
+                    )
+                )
         ),
         QiCutShape::Ellipse => format!(
             "color=c='{color}':s={width}x{height}:r={frame_rate}:d={duration},format=rgba,{}",
@@ -10377,6 +10388,8 @@ fn qicut_layer_visual_geometry(
         )));
         shadow_padding_inserted = true;
         filters.push(QiCutVisualFilter::CssGlow {
+            inset: false,
+            render_shadow_only: false,
             offset_x_expression: "0".to_owned(),
             offset_y_expression: "0".to_owned(),
             spread_expression: "0".to_owned(),
@@ -10423,6 +10436,8 @@ fn qicut_layer_visual_geometry(
                         shadow_padding_inserted = true;
                     }
                     filters.push(QiCutVisualFilter::CssGlow {
+                        inset: false,
+                        render_shadow_only: false,
                         offset_x_expression: "0".to_owned(),
                         offset_y_expression: "0".to_owned(),
                         spread_expression: "0".to_owned(),
@@ -10443,6 +10458,7 @@ fn qicut_layer_visual_geometry(
                 offset_y_px,
                 sigma_px,
                 spread_px,
+                inset,
                 color,
                 alpha,
             } => {
@@ -10464,12 +10480,16 @@ fn qicut_layer_visual_geometry(
                             frame_rate,
                             object_id: &layer.id,
                             max_commands: filter_command_budget,
+                            inset: *inset,
+                            render_shadow_only: layer.render_shadow_only,
                             width: render_width,
                             height: render_height,
                         },
                     )?);
                 } else {
                     filters.push(QiCutVisualFilter::CssGlow {
+                        inset: *inset,
+                        render_shadow_only: layer.render_shadow_only,
                         offset_x_expression: qicut_decimal(*offset_x_px),
                         offset_y_expression: qicut_decimal(*offset_y_px),
                         spread_expression: qicut_decimal(*spread_px),
@@ -10556,6 +10576,8 @@ fn qicut_layer_visual_geometry(
                 frame_rate,
                 object_id: &layer.id,
                 max_commands: filter_command_budget,
+                inset: false,
+                render_shadow_only: false,
                 width: render_width,
                 height: render_height,
             },
@@ -12258,6 +12280,8 @@ fn qicut_visual_geometry(
                     glow_padding_inserted = true;
                 }
                 filters.push(QiCutVisualFilter::CssGlow {
+                    inset: false,
+                    render_shadow_only: false,
                     offset_x_expression: "0".to_owned(),
                     offset_y_expression: "0".to_owned(),
                     spread_expression: "0".to_owned(),
@@ -12291,6 +12315,7 @@ fn qicut_visual_geometry(
             offset_y_px,
             sigma_px,
             spread_px,
+            inset,
             color,
             alpha,
         } = effect
@@ -12313,11 +12338,15 @@ fn qicut_visual_geometry(
                         frame_rate: filter_timing.frame_rate,
                         object_id: &clip.id,
                         max_commands: filter_command_budget,
+                        inset: *inset,
+                        render_shadow_only: false,
                         width: render_width,
                         height: render_height,
                     },
                 )?,
                 None => QiCutVisualFilter::CssGlow {
+                    inset: *inset,
+                    render_shadow_only: false,
                     offset_x_expression: qicut_decimal(*offset_x_px),
                     offset_y_expression: qicut_decimal(*offset_y_px),
                     spread_expression: qicut_decimal(*spread_px),
@@ -12561,6 +12590,8 @@ fn qicut_visual_geometry(
             )));
         }
         filters.push(QiCutVisualFilter::CssGlow {
+            inset: false,
+            render_shadow_only: false,
             offset_x_expression: "0".to_owned(),
             offset_y_expression: "0".to_owned(),
             spread_expression: "0".to_owned(),
@@ -12598,6 +12629,8 @@ fn qicut_visual_geometry(
                 frame_rate: filter_timing.frame_rate,
                 object_id: &clip.id,
                 max_commands: filter_command_budget,
+                inset: false,
+                render_shadow_only: false,
                 width: render_width,
                 height: render_height,
             },
@@ -13416,6 +13449,8 @@ fn qicut_visual_filter_graph(
                 active_label = Some(output);
             }
             QiCutVisualFilter::CssGlow {
+                inset,
+                render_shadow_only,
                 offset_x_expression,
                 offset_y_expression,
                 spread_expression,
@@ -13429,13 +13464,14 @@ fn qicut_visual_filter_graph(
                 width,
                 height,
             } => {
-                // CSS drop-shadow needs a blurred alpha mask composited behind the untouched image.
+                // CSS box shadows need a blurred alpha mask composited against their source shape.
                 let id = format!("{graph_id}_glow_{step_index}");
                 let source = format!("{id}_source");
                 let alpha_source = format!("{id}_alpha_source");
+                let alpha_clip_source = format!("{id}_alpha_clip_source");
                 let alpha_label = format!("{id}_alpha");
                 let color_source = format!("{id}_color");
-                let shadow = format!("{id}_shadow");
+                let unshifted_shadow = format!("{id}_unshifted_shadow");
                 let output = format!("{id}_out");
                 let animated_blur =
                     qicut_runtime_gblur_filter(&format!("{id}_blur"), *sigma_px, commands);
@@ -13451,35 +13487,85 @@ fn qicut_visual_filter_graph(
                 let offset_y_expression = qicut_escape_filter_expression(offset_y_expression);
                 let spread_expression = qicut_escape_filter_expression(spread_expression);
                 if let Some(label) = active_label.take() {
-                    graph.push_str(&format!(
-                        ";[{label}]format=rgba,split=2[{source}][{alpha_source}]"
-                    ));
+                    if *inset {
+                        if *render_shadow_only {
+                            graph.push_str(&format!(
+                                ";[{label}]format=rgba,split=2[{alpha_source}][{alpha_clip_source}]"
+                            ));
+                        } else {
+                            graph.push_str(&format!(
+                                ";[{label}]format=rgba,split=3[{source}][{alpha_source}][{alpha_clip_source}]"
+                            ));
+                        }
+                    } else {
+                        graph.push_str(&format!(
+                            ";[{label}]format=rgba,split=2[{source}][{alpha_source}]"
+                        ));
+                    }
                 } else {
-                    graph.push_str(&format!(",format=rgba,split=2[{source}][{alpha_source}]"));
+                    if *inset {
+                        if *render_shadow_only {
+                            graph.push_str(&format!(
+                                ",format=rgba,split=2[{alpha_source}][{alpha_clip_source}]"
+                            ));
+                        } else {
+                            graph.push_str(&format!(
+                                ",format=rgba,split=3[{source}][{alpha_source}][{alpha_clip_source}]"
+                            ));
+                        }
+                    } else {
+                        graph.push_str(&format!(",format=rgba,split=2[{source}][{alpha_source}]"));
+                    }
                 }
+                let complement = if *inset { ",negate=components=y" } else { "" };
                 if *max_spread_px > 0 {
                     let kernel_size = max_spread_px.saturating_mul(2).saturating_add(1);
                     let kernel_center = max_spread_px;
-                    let positive_spread =
-                        format!("max(0,min({spread_expression},{max_spread_px}))");
-                    let negative_spread =
-                        format!("max(0,min(-({spread_expression}),{max_spread_px}))");
-                    let positive_spread = qicut_escape_filter_expression(&positive_spread);
-                    let negative_spread = qicut_escape_filter_expression(&negative_spread);
+                    let positive_kernel_expression = format!(
+                        "(lte((X-{kernel_center})*(X-{kernel_center})+(Y-{kernel_center})*(Y-{kernel_center})\\,({spread_expression})*({spread_expression}))*gte(({spread_expression})\\,0)+eq(X\\,{kernel_center})*eq(Y\\,{kernel_center})*lt(({spread_expression})\\,0))*255"
+                    );
+                    let negative_kernel_expression = format!(
+                        "(lte((X-{kernel_center})*(X-{kernel_center})+(Y-{kernel_center})*(Y-{kernel_center})\\,({spread_expression})*({spread_expression}))*lt(({spread_expression})\\,0)+eq(X\\,{kernel_center})*eq(Y\\,{kernel_center})*gte(({spread_expression})\\,0))*255"
+                    );
                     let positive_kernel = format!("{id}_spread_positive_kernel");
                     let negative_kernel = format!("{id}_spread_negative_kernel");
                     let dilated_alpha = format!("{id}_spread_dilated_alpha");
                     graph.push_str(&format!(
-                        ";[{alpha_source}]alphaextract,format=gray[{id}_alpha_unspread];color=c=black:s={kernel_size}x{kernel_size}:r={frame_rate},format=gray,geq=lum='if(hypot(X-{kernel_center},Y-{kernel_center})<={positive_spread},255,0)'[{positive_kernel}];color=c=black:s={kernel_size}x{kernel_size}:r={frame_rate},format=gray,geq=lum='if(hypot(X-{kernel_center},Y-{kernel_center})<={negative_spread},255,0)'[{negative_kernel}];[{id}_alpha_unspread][{positive_kernel}]morpho=mode=dilate:planes=1[{dilated_alpha}];[{dilated_alpha}][{negative_kernel}]morpho=mode=erode:planes=1,{animated_blur}[{alpha_label}]"
+                        ";[{alpha_source}]alphaextract,format=gray{complement}[{id}_alpha_unspread];color=c=black:s={kernel_size}x{kernel_size}:r={frame_rate},format=gray,geq=lum='{positive_kernel_expression}'[{positive_kernel}];color=c=black:s={kernel_size}x{kernel_size}:r={frame_rate},format=gray,geq=lum='{negative_kernel_expression}'[{negative_kernel}];[{id}_alpha_unspread][{positive_kernel}]morpho=mode=dilate:planes=1[{dilated_alpha}];[{dilated_alpha}][{negative_kernel}]morpho=mode=erode:planes=1,{animated_blur}[{alpha_label}]"
                     ));
                 } else {
                     graph.push_str(&format!(
-                        ";[{alpha_source}]alphaextract,format=gray,{animated_blur}[{alpha_label}]"
+                        ";[{alpha_source}]alphaextract,format=gray{complement},{animated_blur}[{alpha_label}]"
                     ));
                 }
                 graph.push_str(&format!(
-                    ";color=c=white:s={width}x{height}:r={frame_rate},format=rgb24,geq=r='{red_expression}':g='{green_expression}':b='{blue_expression}'[{color_source}];[{color_source}][{alpha_label}]alphamerge,geq=r='{shadow_red}':g='{shadow_green}':b='{shadow_blue}':a='{shadow_alpha}*({alpha_expression})'[{shadow}];[{shadow}][{source}]overlay=x='{offset_x_expression}':y='{offset_y_expression}':eval=frame:eof_action=pass:shortest=1:format=auto[{output}]"
+                    ";color=c=white:s={width}x{height}:r={frame_rate},format=rgb24,geq=r='{red_expression}':g='{green_expression}':b='{blue_expression}'[{color_source}];[{color_source}][{alpha_label}]alphamerge,geq=r='{shadow_red}':g='{shadow_green}':b='{shadow_blue}':a='{shadow_alpha}*({alpha_expression})'[{unshifted_shadow}]"
                 ));
+                if *inset {
+                    let transparent = format!("{id}_transparent");
+                    let shifted = format!("{id}_shifted");
+                    let shifted_alpha_input = format!("{id}_shifted_alpha_input");
+                    let shifted_rgb_input = format!("{id}_shifted_rgb_input");
+                    let shifted_alpha = format!("{id}_shifted_alpha");
+                    let source_alpha = format!("{id}_source_alpha");
+                    let shifted_rgb = format!("{id}_shifted_rgb");
+                    let clipped_alpha = format!("{id}_clipped_alpha");
+                    let shadow = format!("{id}_shadow");
+                    graph.push_str(&format!(
+                        ";color=c=black@0:s={width}x{height}:r={frame_rate},format=rgba[{transparent}];[{transparent}][{unshifted_shadow}]overlay=x='{offset_x_expression}':y='{offset_y_expression}':eval=frame:eof_action=pass:shortest=1:format=auto[{shifted}];[{shifted}]split=2[{shifted_alpha_input}][{shifted_rgb_input}];[{shifted_alpha_input}]alphaextract,format=gray[{shifted_alpha}];[{alpha_clip_source}]alphaextract,format=gray[{source_alpha}];[{shifted_alpha}][{source_alpha}]blend=all_expr='A*B/255':shortest=1[{clipped_alpha}];[{shifted_rgb_input}]format=rgb24[{shifted_rgb}];[{shifted_rgb}][{clipped_alpha}]alphamerge,format=rgba[{shadow}]"
+                    ));
+                    if *render_shadow_only {
+                        graph.push_str(&format!(";[{shadow}]null[{output}]"));
+                    } else {
+                        graph.push_str(&format!(
+                            ";[{source}][{shadow}]overlay=x=0:y=0:eof_action=pass:shortest=1:format=auto[{output}]"
+                        ));
+                    }
+                } else {
+                    graph.push_str(&format!(
+                        ";[{unshifted_shadow}][{source}]overlay=x='{offset_x_expression}':y='{offset_y_expression}':eval=frame:eof_action=pass:shortest=1:format=auto[{output}]"
+                    ));
+                }
                 active_label = Some(output);
             }
         }
@@ -13885,6 +13971,8 @@ fn qicut_animated_drop_shadow_filter(
         frame_rate,
         object_id,
         max_commands,
+        inset,
+        render_shadow_only,
         width,
         height,
     } = context;
@@ -13907,6 +13995,8 @@ fn qicut_animated_drop_shadow_filter(
         max_commands,
     )?;
     Ok(QiCutVisualFilter::CssGlow {
+        inset,
+        render_shadow_only,
         offset_x_expression: expression(QiCutAnimationComponent::DropShadowOffsetX),
         offset_y_expression: expression(QiCutAnimationComponent::DropShadowOffsetY),
         spread_expression,
