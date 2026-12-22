@@ -3,6 +3,8 @@
 use qicut_project::QiCutEffect;
 
 const QICUT_PAGE_BOX_SHADOW_LAYER_LIMIT: usize = 8;
+const QICUT_PAGE_BOX_SHADOW_ANIMATION_TRACK_LIMIT: usize = 56;
+pub(super) const QICUT_PAGE_BOX_SHADOW_ANIMATION_PROPERTY_OFFSET: usize = 16;
 
 pub(super) fn qicut_parse_page_box_shadows(
     value: &str,
@@ -34,7 +36,8 @@ pub(super) fn qicut_parse_page_box_shadows(
 /// Return the native track count required to interpolate all declared CSS shadow lists.
 ///
 /// CSS repeatable-list interpolation repeats each list to their least common multiple length.
-/// Keep the expanded native track set within the same eight-layer boundary as static shadows.
+/// Keep the expanded native track set within the 56 slots reserved after sixteen CSS-filter
+/// shadow ordinals in QiCut's 72-slot indexed-shadow model.
 pub(super) fn qicut_page_box_shadow_animation_track_count(
     list_lengths: &[usize],
 ) -> Result<usize, String> {
@@ -54,9 +57,9 @@ pub(super) fn qicut_page_box_shadow_animation_track_count(
                 .and_then(|reduced| reduced.checked_mul(length))
                 .ok_or_else(|| "box-shadow list expansion exceeds the supported range".to_owned())?
         };
-        if target_count > QICUT_PAGE_BOX_SHADOW_LAYER_LIMIT {
+        if target_count > QICUT_PAGE_BOX_SHADOW_ANIMATION_TRACK_LIMIT {
             return Err(format!(
-                "box-shadow keyframe lists require {target_count} repeated layers; the supported animated limit is {QICUT_PAGE_BOX_SHADOW_LAYER_LIMIT}"
+                "box-shadow keyframe lists require {target_count} repeated layers; the supported animated limit is {QICUT_PAGE_BOX_SHADOW_ANIMATION_TRACK_LIMIT}"
             ));
         }
     }

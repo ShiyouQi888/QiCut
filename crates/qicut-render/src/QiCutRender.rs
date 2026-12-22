@@ -13667,7 +13667,7 @@ fn qicut_runtime_gblur_filter(
 fn qicut_static_shadow_padding(
     effects: &[QiCutEffect],
     animated_glow_max: f64,
-    animated_drop_shadow_tracks: &[Option<&QiCutAnimationTrack>; 16],
+    animated_drop_shadow_tracks: &[Option<&QiCutAnimationTrack>; 72],
 ) -> u32 {
     let mut has_glow_effect = false;
     let mut drop_shadow_index = 0_usize;
@@ -13723,7 +13723,7 @@ fn qicut_animated_filter_track(
 
 fn qicut_animated_drop_shadow_tracks(
     animations: &[QiCutAnimationTrack],
-) -> [Option<&QiCutAnimationTrack>; 16] {
+) -> [Option<&QiCutAnimationTrack>; 72] {
     std::array::from_fn(|index| {
         QiCutAnimatedProperty::drop_shadow_at(index)
             .and_then(|property| qicut_animated_filter_track(animations, property))

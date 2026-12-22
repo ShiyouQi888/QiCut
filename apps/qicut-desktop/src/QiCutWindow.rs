@@ -4116,6 +4116,15 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
             perspective_strength_label.as_ptr() as LPARAM,
         )
     };
+    for index in 16..=71 {
+        let label = qicut_wide(&format!(
+            "OpenFilm box shadow track {} (x,y,blur,spread,R,G,B,alpha)",
+            index - 15
+        ));
+        unsafe {
+            SendMessageW(combo, CB_ADDSTRING, 0, label.as_ptr() as LPARAM);
+        }
+    }
     unsafe { SendMessageW(combo, CB_SETCURSEL, 0, 0) };
 
     let easing_combo = unsafe {
@@ -6850,6 +6859,9 @@ unsafe fn qicut_selected_keyframe_property(hwnd: HWND) -> qicut_project::QiCutAn
         index @ 93..=108 => qicut_project::QiCutAnimatedProperty::TextGradientStopColorAt {
             index: (index - 93) as u8,
         },
+        index @ 113..=168 => qicut_project::QiCutAnimatedProperty::FilterDropShadowAt {
+            index: (index - 97) as u8,
+        },
         109 => qicut_project::QiCutAnimatedProperty::AudioGain,
         110 => qicut_project::QiCutAnimatedProperty::AudioPan,
         111 => qicut_project::QiCutAnimatedProperty::TextLetterSpacingPx,
@@ -6893,7 +6905,11 @@ unsafe fn qicut_set_keyframe_property(hwnd: HWND, property: qicut_project::QiCut
         qicut_project::QiCutAnimatedProperty::BorderRadiusPercent => 22,
         qicut_project::QiCutAnimatedProperty::FilterDropShadow => 23,
         qicut_project::QiCutAnimatedProperty::FilterDropShadowAt { index } => {
-            24 + usize::from(index)
+            if index <= 15 {
+                24 + usize::from(index)
+            } else {
+                97 + usize::from(index)
+            }
         }
         qicut_project::QiCutAnimatedProperty::FaceRetouch { parameter } => {
             44 + qicut_project::QiCutFaceRetouchParameter::ALL

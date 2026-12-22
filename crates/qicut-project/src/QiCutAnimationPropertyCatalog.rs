@@ -623,7 +623,7 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
         QiCutAnimatedPropertyDescriptor {
             property: Property::FilterDropShadowAt { index: 1 },
             id: "filter_drop_shadow_at",
-            targets: QICUT_LAYER_TARGET_ONLY,
+            targets: QICUT_BOTH_VISUAL_TARGETS,
             value_kind: "drop_shadow",
             units: "pixels_and_rgba",
             value_rule: Rule::DropShadow {
@@ -639,9 +639,9 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
                 alpha_maximum: 1.0,
             },
             value_example: r#"{"kind":"drop_shadow","offset_x_px":0,"offset_y_px":0,"sigma_px":0,"spread_px":0,"red":0,"green":0,"blue":0,"alpha":1,"inset":false}"#,
-            target_requirements: "Addresses one CSS drop-shadow() entry by zero-based ordinal. Layers only; index 1 is the second shadow and index 15 is the sixteenth.",
+            target_requirements: "Addresses one indexed CSS shadow channel. Indices 1–15 address CSS filter drop-shadow() ordinals 1–15; indices 16–71 address OpenFilm box-shadow repeat tracks 0–55. Video or overlay clip, or any composition layer.",
             interpolation: "Linear and Bezier interpolate the eight numeric channels; inset switches discretely at the eased midpoint. Hold keeps the prior value.",
-            property_index_range: Some([1, 15]),
+            property_index_range: Some([1, 71]),
         },
         descriptor!(
             Property::Text,
@@ -817,7 +817,7 @@ pub fn qicut_animated_property_value_is_valid(
     let Some(descriptor) = qicut_animated_property_catalog().iter().find(|descriptor| {
         match (descriptor.id, property) {
             ("filter_drop_shadow_at", QiCutAnimatedProperty::FilterDropShadowAt { index }) => {
-                (1..=15).contains(&index)
+                (1..=71).contains(&index)
             }
             (
                 "background_gradient_stop_color_at",

@@ -3539,10 +3539,10 @@ pub enum QiCutAnimatedProperty {
     FilterBlurPx,
     FilterGlowPx,
     FilterDropShadow,
-    /// Additional CSS `drop-shadow()` filters, addressed by their zero-based shadow ordinal.
+    /// Additional indexed CSS shadow channels, using zero-based shadow ordinals.
     /// The serialized form is `{"filter_drop_shadow_at":{"index":1}}` for the second shadow;
-    /// valid indices are 1 through 15. Ordinal zero remains `FilterDropShadow` so existing
-    /// manifests stay compatible.
+    /// indices 1–15 address CSS filter `drop-shadow()` and 16–71 address repeated OpenFilm
+    /// `box-shadow` animation tracks. Ordinal zero remains `FilterDropShadow` for compatibility.
     FilterDropShadowAt {
         index: u8,
     },
@@ -3873,7 +3873,7 @@ impl QiCutAnimatedProperty {
     pub const fn drop_shadow_index(self) -> Option<usize> {
         match self {
             Self::FilterDropShadow => Some(0),
-            Self::FilterDropShadowAt { index } if index > 0 && index <= 15 => Some(index as usize),
+            Self::FilterDropShadowAt { index } if index > 0 && index <= 71 => Some(index as usize),
             _ => None,
         }
     }
@@ -3885,7 +3885,7 @@ impl QiCutAnimatedProperty {
     pub const fn drop_shadow_at(index: usize) -> Option<Self> {
         match index {
             0 => Some(Self::FilterDropShadow),
-            1..=15 => Some(Self::FilterDropShadowAt { index: index as u8 }),
+            1..=71 => Some(Self::FilterDropShadowAt { index: index as u8 }),
             _ => None,
         }
     }

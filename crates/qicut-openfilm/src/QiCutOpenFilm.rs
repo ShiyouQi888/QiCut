@@ -10067,7 +10067,13 @@ fn qicut_parse_css_keyframes(
             ) {
                 Ok(track_count) => (
                     (0..track_count)
-                        .filter_map(|index| QiCutAnimatedProperty::drop_shadow_at(8 + index))
+                        .filter_map(|index| {
+                            QiCutAnimatedProperty::drop_shadow_at(
+                                qicut_openfilm_page_shadow::
+                                    QICUT_PAGE_BOX_SHADOW_ANIMATION_PROPERTY_OFFSET
+                                    + index,
+                            )
+                        })
                         .collect::<Vec<_>>(),
                     false,
                 ),
@@ -11032,7 +11038,11 @@ fn qicut_css_box_shadow_keyframe_values(
     let target_count = properties
         .iter()
         .filter_map(|property| property.drop_shadow_index())
-        .filter_map(|index| index.checked_sub(8))
+        .filter_map(|index| {
+            index.checked_sub(
+                qicut_openfilm_page_shadow::QICUT_PAGE_BOX_SHADOW_ANIMATION_PROPERTY_OFFSET,
+            )
+        })
         .max()
         .map_or(0, |index| index + 1);
     let effects = if value.trim().eq_ignore_ascii_case("none") {
@@ -11052,7 +11062,11 @@ fn qicut_css_box_shadow_keyframe_values(
         .map(|property| {
             let index = property
                 .drop_shadow_index()
-                .and_then(|index| index.checked_sub(8))
+                .and_then(|index| {
+                    index.checked_sub(
+                        qicut_openfilm_page_shadow::QICUT_PAGE_BOX_SHADOW_ANIMATION_PROPERTY_OFFSET,
+                    )
+                })
                 .ok_or_else(|| {
                     "box-shadow track index is outside the supported range".to_owned()
                 })?;
@@ -11071,10 +11085,11 @@ fn qicut_css_box_shadow_animation_baseline(
     stage_dimensions: (u32, u32),
     text_font_size_px: f64,
 ) -> QiCutValue {
-    let Some(index) = property
-        .drop_shadow_index()
-        .and_then(|index| index.checked_sub(8))
-    else {
+    let Some(index) = property.drop_shadow_index().and_then(|index| {
+        index.checked_sub(
+            qicut_openfilm_page_shadow::QICUT_PAGE_BOX_SHADOW_ANIMATION_PROPERTY_OFFSET,
+        )
+    }) else {
         return qicut_css_transparent_drop_shadow();
     };
     let value = qicut_page_css_value(declarations, "box-shadow").unwrap_or("none");
@@ -13772,7 +13787,9 @@ fn qicut_is_css_filter_animation(property: QiCutAnimatedProperty) -> bool {
 }
 
 fn qicut_is_css_box_shadow_animation(property: QiCutAnimatedProperty) -> bool {
-    property.drop_shadow_index().is_some_and(|index| index >= 8)
+    property.drop_shadow_index().is_some_and(|index| {
+        index >= qicut_openfilm_page_shadow::QICUT_PAGE_BOX_SHADOW_ANIMATION_PROPERTY_OFFSET
+    })
 }
 
 fn qicut_is_css_filter_custom_property(property: &str) -> bool {
@@ -14318,10 +14335,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                             .iter()
                             .filter(|track| {
                                 !qicut_is_css_filter_animation(track.property)
-                                    || track
-                                        .property
-                                        .drop_shadow_index()
-                                        .is_some_and(|index| index >= 8)
+                                    || qicut_is_css_box_shadow_animation(track.property)
                             })
                             .cloned()
                             .collect(),
@@ -14998,11 +15012,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
             );
             continue;
         }
-        let baseline = if css_track
-            .property
-            .drop_shadow_index()
-            .is_some_and(|index| index >= 8)
-        {
+        let baseline = if qicut_is_css_box_shadow_animation(css_track.property) {
             qicut_css_box_shadow_animation_baseline(
                 css_track.property,
                 declarations,
