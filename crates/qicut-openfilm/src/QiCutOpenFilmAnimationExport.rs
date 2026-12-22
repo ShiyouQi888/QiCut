@@ -15,6 +15,7 @@ use super::qicut_openfilm_mask_export::{
 
 pub(super) const QICUT_OPENFILM_PAGE_3D_TRANSFORM_CSS: &str =
     "translateZ(var(--fx-z, 0px)) rotateX(var(--fx-rx, 0deg)) rotateY(var(--fx-ry, 0deg))";
+pub(super) const QICUT_OPENFILM_LOCAL_PERSPECTIVE_TRANSFORM_CSS: &str = "matrix3d(1,0,0,0,0,1,0,0,0,0,1,var(--fx-perspective-strength,0),0,0,0,1) rotateX(var(--fx-rx,0deg)) rotateY(var(--fx-ry,0deg)) translateZ(var(--fx-z,0px))";
 
 pub(super) fn qicut_openfilm_page_3d_transform_css_is_supported(value: &str) -> bool {
     let compact = value
@@ -23,6 +24,8 @@ pub(super) fn qicut_openfilm_page_3d_transform_css_is_supported(value: &str) -> 
         .collect::<String>();
     compact.eq_ignore_ascii_case(
         "translatez(var(--fx-z,0px))rotatex(var(--fx-rx,0deg))rotatey(var(--fx-ry,0deg))",
+    ) || compact.eq_ignore_ascii_case(
+        "matrix3d(1,0,0,0,0,1,0,0,0,0,1,var(--fx-perspective-strength,0),0,0,0,1)rotatex(var(--fx-rx,0deg))rotatey(var(--fx-ry,0deg))translatez(var(--fx-z,0px))",
     )
 }
 
@@ -115,6 +118,10 @@ pub fn qicut_serialize_openfilm_clip_animations(
         .any(|track| track.property == QiCutAnimatedProperty::RotationDeg);
     let orthographic_rotation_collision = clip.visual.transform_3d.projection
         == QiCutTransformProjection::Orthographic
+        && !clip
+            .animations
+            .iter()
+            .any(|track| track.property == QiCutAnimatedProperty::PerspectiveStrength)
         && ((has_orthographic_x_rotation && has_orthographic_y_rotation)
             || ((has_orthographic_x_rotation || has_orthographic_y_rotation)
                 && (has_orthographic_2d_rotation
@@ -218,6 +225,12 @@ pub fn qicut_serialize_openfilm_clip_animations(
         }
 
         let name = format!("qicut_clip_{clip_index:04}_{property_name}");
+        if track.property == QiCutAnimatedProperty::PerspectiveStrength {
+            keyframes.push(
+                "@property --fx-perspective-strength { syntax: '<number>'; inherits: false; initial-value: 0; }\n"
+                    .to_owned(),
+            );
+        }
         let mut definition = format!("@keyframes {name} {{\n");
         let mut valid = true;
         for point in &points {
@@ -230,6 +243,9 @@ pub fn qicut_serialize_openfilm_clip_animations(
                     clip.visual.x_px,
                     clip.visual.y_px,
                     clip.visual.transform_3d.projection,
+                    clip.animations.iter().any(|animation| {
+                        animation.property == QiCutAnimatedProperty::PerspectiveStrength
+                    }),
                 )
             };
             let Some(declaration) = declaration else {
@@ -378,6 +394,7 @@ pub(super) fn qicut_serialize_openfilm_svg_trim_animation(
             0.0,
             0.0,
             QiCutTransformProjection::Perspective,
+            false,
         ) else {
             return QiCutOpenFilmAnimationCss {
                 diagnostics: vec![format!(
@@ -446,6 +463,7 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
                     | QiCutAnimatedProperty::Scale
                     | QiCutAnimatedProperty::RotationDeg
                     | QiCutAnimatedProperty::DepthPx
+                    | QiCutAnimatedProperty::PerspectiveStrength
                     | QiCutAnimatedProperty::RotationXDeg
                     | QiCutAnimatedProperty::RotationYDeg
                     | QiCutAnimatedProperty::Opacity
@@ -502,6 +520,9 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
     let has_rotation_2d = supported_tracks
         .iter()
         .any(|track| track.property == QiCutAnimatedProperty::RotationDeg);
+    let has_local_perspective = supported_tracks
+        .iter()
+        .any(|track| track.property == QiCutAnimatedProperty::PerspectiveStrength);
     let orthographic_rotation_collision = projection == QiCutTransformProjection::Orthographic
         && ((has_rotation_x && has_rotation_y)
             || ((has_rotation_x || has_rotation_y) && has_rotation_2d));
@@ -659,6 +680,9 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
             QiCutAnimatedProperty::DepthPx => Some(("--fx-z", "<length>", "0px")),
             QiCutAnimatedProperty::RotationXDeg => Some(("--fx-rx", "<angle>", "0deg")),
             QiCutAnimatedProperty::RotationYDeg => Some(("--fx-ry", "<angle>", "0deg")),
+            QiCutAnimatedProperty::PerspectiveStrength => {
+                Some(("--fx-perspective-strength", "<number>", "0"))
+            }
             _ => None,
         };
         if let Some((property, syntax, initial_value)) = transform_registration {
@@ -677,6 +701,7 @@ pub(super) fn qicut_serialize_openfilm_css_property_animations_with_base(
                     base_x_px,
                     base_y_px,
                     projection,
+                    has_local_perspective,
                 )
             };
             let Some(declaration) = declaration else {
@@ -1412,6 +1437,7 @@ fn qicut_openfilm_animation_property_name(property: QiCutAnimatedProperty) -> Op
         QiCutAnimatedProperty::StrokeTrimPercent => "trim",
         QiCutAnimatedProperty::RotationDeg => "rotation",
         QiCutAnimatedProperty::DepthPx => "depth",
+        QiCutAnimatedProperty::PerspectiveStrength => "perspective_strength",
         QiCutAnimatedProperty::RotationXDeg => "rotation_x",
         QiCutAnimatedProperty::RotationYDeg => "rotation_y",
         QiCutAnimatedProperty::Opacity => "opacity",
@@ -1536,6 +1562,7 @@ fn qicut_openfilm_animation_declaration(
     base_x_px: f64,
     base_y_px: f64,
     projection: QiCutTransformProjection,
+    has_local_perspective: bool,
 ) -> Option<String> {
     let value_is_finite = match value {
         QiCutValue::Vector2 { x, y } => x.is_finite() && y.is_finite(),
@@ -1628,9 +1655,13 @@ fn qicut_openfilm_animation_declaration(
         QiCutAnimatedProperty::DepthPx => {
             format!("--fx-z: {}px;", qicut_openfilm_animation_number(scalar?))
         }
+        QiCutAnimatedProperty::PerspectiveStrength => format!(
+            "--fx-perspective-strength: {};",
+            qicut_openfilm_animation_number(-scalar?)
+        ),
         QiCutAnimatedProperty::RotationXDeg => {
             let degrees = qicut_openfilm_animation_number(scalar?);
-            if projection == QiCutTransformProjection::Orthographic {
+            if projection == QiCutTransformProjection::Orthographic && !has_local_perspective {
                 format!("rotate: x {degrees}deg;")
             } else {
                 format!("--fx-rx: {degrees}deg;")
@@ -1638,7 +1669,7 @@ fn qicut_openfilm_animation_declaration(
         }
         QiCutAnimatedProperty::RotationYDeg => {
             let degrees = qicut_openfilm_animation_number(scalar?);
-            if projection == QiCutTransformProjection::Orthographic {
+            if projection == QiCutTransformProjection::Orthographic && !has_local_perspective {
                 format!("rotate: y {degrees}deg;")
             } else {
                 format!("--fx-ry: {degrees}deg;")

@@ -137,3 +137,5 @@
 3. 绘制、鼠标命中和原生子控件使用一致的滚动偏移。
 4. 切换检查器模式、选择片段及调整窗口尺寸后，偏移限制保持有效。
 5. 在 960 × 720 和 1440 × 900 下验证更多参数与撤销，并确认滚动不会误操作时间线。
+
+- 2026-12-22 Release 构建复核：使用 `target\release\qicut-desktop.exe` 打开独立 12 项审阅工程并在 1440 × 900 原生窗口重捕获为 `target\QiCut-Workspace-User-Reference-Current-Release.png`。截图确认当前 Release 仍保留参考图对应的 Media / Program / Inspector 三栏比例、五轨时间线、素材缩略图、节目画布与 Video 检查器；素材名称和内容来自审阅工程。此截图只验证桌面外观，不代表分享协作或全部编辑交互验收。

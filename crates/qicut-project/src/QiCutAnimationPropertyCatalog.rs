@@ -235,6 +235,20 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
             "Linear and Bezier interpolate; Hold keeps the prior value."
         ),
         descriptor!(
+            Property::PerspectiveStrength,
+            "perspective_strength",
+            QICUT_BOTH_VISUAL_TARGETS,
+            "scalar",
+            "inverse_pixels",
+            Rule::Scalar {
+                minimum: Some(0.0),
+                maximum: Some(1.0)
+            },
+            r#"{"kind":"scalar","value":0.0016666667}"#,
+            "Video or overlay clip, or any composition layer. A value of zero removes local perspective; positive values are inverse camera distance in stage pixels.",
+            "Linear and Bezier interpolate the CSS perspective matrix coefficient; Hold keeps the prior value."
+        ),
+        descriptor!(
             Property::RotationXDeg,
             "rotation_x_deg",
             QICUT_BOTH_VISUAL_TARGETS,

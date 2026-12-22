@@ -2247,6 +2247,8 @@ impl QiCutTransformProjection {
 #[serde(default)]
 pub struct QiCutTransform3d {
     pub translate_z_px: f64,
+    /// Local CSS perspective coefficient in inverse stage pixels; zero uses no local projection.
+    pub perspective_strength: f64,
     pub rotate_x_deg: f64,
     pub rotate_y_deg: f64,
     #[serde(
@@ -3468,6 +3470,8 @@ pub enum QiCutAnimatedProperty {
     AnchorY,
     RotationDeg,
     DepthPx,
+    /// CSS 3D perspective coefficient in inverse stage pixels; zero is orthographic.
+    PerspectiveStrength,
     RotationXDeg,
     RotationYDeg,
     Opacity,
@@ -6975,6 +6979,8 @@ fn qicut_transform_anchor_is_valid(anchor: QiCutTransformAnchor) -> bool {
 fn qicut_transform_3d_is_valid(transform: QiCutTransform3d) -> bool {
     transform.translate_z_px.is_finite()
         && transform.translate_z_px.abs() <= 65_536.0
+        && transform.perspective_strength.is_finite()
+        && (0.0..=1.0).contains(&transform.perspective_strength)
         && transform.rotate_x_deg.is_finite()
         && transform.rotate_x_deg.abs() <= 36_000.0
         && transform.rotate_y_deg.is_finite()
@@ -7410,6 +7416,7 @@ fn validate_clip_animations(
                             | QiCutAnimatedProperty::AnchorY
                             | QiCutAnimatedProperty::RotationDeg
                             | QiCutAnimatedProperty::DepthPx
+                            | QiCutAnimatedProperty::PerspectiveStrength
                             | QiCutAnimatedProperty::RotationXDeg
                             | QiCutAnimatedProperty::RotationYDeg
                             | QiCutAnimatedProperty::Opacity

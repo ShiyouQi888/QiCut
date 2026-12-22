@@ -4107,6 +4107,15 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
             text_letter_spacing_label.as_ptr() as LPARAM,
         )
     };
+    let perspective_strength_label = qicut_wide("Perspective strength (1/px, 0–1)");
+    unsafe {
+        SendMessageW(
+            combo,
+            CB_ADDSTRING,
+            0,
+            perspective_strength_label.as_ptr() as LPARAM,
+        )
+    };
     unsafe { SendMessageW(combo, CB_SETCURSEL, 0, 0) };
 
     let easing_combo = unsafe {
@@ -6844,6 +6853,7 @@ unsafe fn qicut_selected_keyframe_property(hwnd: HWND) -> qicut_project::QiCutAn
         109 => qicut_project::QiCutAnimatedProperty::AudioGain,
         110 => qicut_project::QiCutAnimatedProperty::AudioPan,
         111 => qicut_project::QiCutAnimatedProperty::TextLetterSpacingPx,
+        112 => qicut_project::QiCutAnimatedProperty::PerspectiveStrength,
         _ => qicut_project::QiCutAnimatedProperty::Position,
     }
 }
@@ -6864,6 +6874,7 @@ unsafe fn qicut_set_keyframe_property(hwnd: HWND, property: qicut_project::QiCut
         qicut_project::QiCutAnimatedProperty::AudioGain => 109,
         qicut_project::QiCutAnimatedProperty::AudioPan => 110,
         qicut_project::QiCutAnimatedProperty::TextLetterSpacingPx => 111,
+        qicut_project::QiCutAnimatedProperty::PerspectiveStrength => 112,
         qicut_project::QiCutAnimatedProperty::FilterBrightness => 8,
         qicut_project::QiCutAnimatedProperty::FilterContrast => 9,
         qicut_project::QiCutAnimatedProperty::FilterSaturation => 10,

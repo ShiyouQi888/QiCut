@@ -10606,6 +10606,7 @@ fn qicut_timeline_keyframe_color(property: QiCutAnimatedProperty) -> COLORREF {
         | QiCutAnimatedProperty::AnchorY
         | QiCutAnimatedProperty::RotationDeg
         | QiCutAnimatedProperty::DepthPx
+        | QiCutAnimatedProperty::PerspectiveStrength
         | QiCutAnimatedProperty::RotationXDeg
         | QiCutAnimatedProperty::RotationYDeg => QICUT_ACCENT,
         QiCutAnimatedProperty::Opacity
@@ -10658,6 +10659,7 @@ fn qicut_timeline_motion_property_label(property: QiCutAnimatedProperty) -> &'st
         QiCutAnimatedProperty::StrokeTrimPercent => "Stroke trim",
         QiCutAnimatedProperty::RotationDeg => "Rotation",
         QiCutAnimatedProperty::DepthPx => "Depth",
+        QiCutAnimatedProperty::PerspectiveStrength => "Perspective strength",
         QiCutAnimatedProperty::RotationXDeg => "Rotate X",
         QiCutAnimatedProperty::RotationYDeg => "Rotate Y",
         QiCutAnimatedProperty::Opacity => "Opacity",

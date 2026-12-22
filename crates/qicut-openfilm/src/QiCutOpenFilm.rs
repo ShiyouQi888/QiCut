@@ -179,7 +179,8 @@ use qicut_openfilm_svg::{
 use qicut_openfilm_transform::{
     QiCutOpenFilmTransform,
     qicut_parse_css_animation_transform_with_reference_dimensions_and_font_size,
-    qicut_parse_css_transform, qicut_parse_css_transform_with_reference_dimensions_and_font_size,
+    qicut_parse_css_perspective_transform, qicut_parse_css_transform,
+    qicut_parse_css_transform_with_reference_dimensions_and_font_size,
     qicut_parse_css_transform_with_reference_dimensions_and_limits_and_font_size,
 };
 use qicut_project::{
@@ -1821,7 +1822,11 @@ impl QiCutOpenFilmImporter {
                 .flat_map(|track| &track.clips)
                 .any(|clip| {
                     let transform = clip.visual.transform_3d;
-                    transform.projection == QiCutTransformProjection::Perspective
+                    transform.perspective_strength <= f64::EPSILON
+                        && !clip.animations.iter().any(|animation| {
+                            animation.property == QiCutAnimatedProperty::PerspectiveStrength
+                        })
+                        && transform.projection == QiCutTransformProjection::Perspective
                         && (transform.translate_z_px.abs() > f64::EPSILON
                             || transform.rotate_x_deg.abs() > f64::EPSILON
                             || transform.rotate_y_deg.abs() > f64::EPSILON
@@ -1840,7 +1845,12 @@ impl QiCutOpenFilmImporter {
                 .iter_mut()
                 .flat_map(|track| &mut track.clips)
             {
-                if clip.visual.transform_3d.projection == QiCutTransformProjection::Orthographic {
+                if clip.visual.transform_3d.projection == QiCutTransformProjection::Orthographic
+                    && clip.visual.transform_3d.perspective_strength <= f64::EPSILON
+                    && !clip.animations.iter().any(|animation| {
+                        animation.property == QiCutAnimatedProperty::PerspectiveStrength
+                    })
+                {
                     clip.visual.transform_3d.projection = QiCutTransformProjection::Perspective;
                 }
             }
@@ -7007,6 +7017,41 @@ fn qicut_parse_page_layer_visual(
             }
         }
     }
+    if let Some(value) = qicut_page_css_value(declarations, "--fx-perspective-strength") {
+        let strength = -value.trim().parse::<f64>().map_err(|_| {
+            "--fx-perspective-strength must be a numeric matrix coefficient".to_owned()
+        })?;
+        if !strength.is_finite() || !(0.0..=1.0).contains(&strength) {
+            return Err("--fx-perspective-strength must be within 0..=1".to_owned());
+        }
+        visual.transform_3d.perspective_strength = strength;
+        if strength > f64::EPSILON {
+            visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
+        }
+    }
+    let has_static_individual_transform = ["translate", "rotate", "scale"]
+        .into_iter()
+        .any(|property| qicut_page_css_value(declarations, property).is_some());
+    let has_openfilm_stage_transform_channels = declarations
+        .iter()
+        .any(|(property, _)| matches!(property.as_str(), "--fx-z" | "--fx-rx" | "--fx-ry"));
+    let css_local_perspective_transform = qicut_page_css_value(declarations, "transform")
+        .and_then(|value| {
+            qicut_parse_css_perspective_transform(value, viewport_dimensions)
+                .ok()
+                .flatten()
+        })
+        .filter(|_| {
+            !has_static_individual_transform
+                && !has_openfilm_stage_transform_channels
+                && qicut_page_css_value(declarations, "--fx-perspective-strength").is_none()
+        });
+    if let Some(transform) = css_local_perspective_transform {
+        visual.transform_3d.perspective_strength = transform.perspective_strength;
+        visual.transform_3d.rotate_x_deg = transform.rotation_x_deg;
+        visual.transform_3d.rotate_y_deg = transform.rotation_y_deg;
+        visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
+    }
     let orthographic_rotation = qicut_page_css_value(declarations, "rotate")
         .and_then(qicut_parse_css_individual_orthographic_rotation);
     if let Some((axis, degrees)) = orthographic_rotation {
@@ -7015,16 +7060,20 @@ fn qicut_parse_page_layer_visual(
         {
             qicut_css_warning(diagnostics, element, "rotate", &message);
         }
-        let stage_camera_declared = declarations
+        let local_perspective_declared = declarations
             .iter()
-            .any(|(property, _)| matches!(property.as_str(), "--fx-z" | "--fx-rx" | "--fx-ry"));
+            .any(|(property, _)| property == "--fx-perspective-strength");
+        let stage_camera_declared = !local_perspective_declared
+            && declarations
+                .iter()
+                .any(|(property, _)| matches!(property.as_str(), "--fx-z" | "--fx-rx" | "--fx-ry"));
         if !stage_camera_declared {
             visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
         }
     }
     let mut applied_static_transform = None;
-    let qicut_3d_transform_is_supported = qicut_page_css_value(declarations, "transform")
-        .is_some_and(|value| {
+    let qicut_3d_transform_is_supported = css_local_perspective_transform.is_some()
+        || qicut_page_css_value(declarations, "transform").is_some_and(|value| {
             qicut_openfilm_animation_export::qicut_openfilm_page_3d_transform_css_is_supported(
                 value,
             )
@@ -7412,7 +7461,8 @@ fn qicut_parse_page_layer_visual(
             | "--fx-ay"
             | "--fx-z"
             | "--fx-rx"
-            | "--fx-ry" => false,
+            | "--fx-ry"
+            | "--fx-perspective-strength" => false,
             "object-position" => qicut_parse_css_object_position(value).is_none(),
             _ if qicut_openfilm_video_vision_property_is_known(property) => false,
             _ => true,
@@ -9745,9 +9795,13 @@ fn qicut_parse_css_keyframes(
                 let mut declarations = root_custom_properties.to_vec();
                 declarations.extend(qicut_parse_css_declarations(text));
                 qicut_resolve_css_custom_properties(&mut declarations);
-                has_openfilm_stage_camera_channels |= declarations.iter().any(|(property, _)| {
-                    matches!(property.as_str(), "--fx-z" | "--fx-rx" | "--fx-ry")
-                });
+                let local_perspective_keyframe = declarations
+                    .iter()
+                    .any(|(property, _)| property == "--fx-perspective-strength");
+                has_openfilm_stage_camera_channels |= !local_perspective_keyframe
+                    && declarations.iter().any(|(property, _)| {
+                        matches!(property.as_str(), "--fx-z" | "--fx-rx" | "--fx-ry")
+                    });
                 let transform_value = declarations
                     .iter()
                     .rev()
@@ -9762,7 +9816,31 @@ fn qicut_parse_css_keyframes(
                     if transform_value.trim().eq_ignore_ascii_case("none") {
                         continue;
                     }
-                    qicut_parse_css_3d_axis_rotation(transform_value).and_then(Result::ok)
+                    qicut_parse_css_3d_axis_rotation(transform_value)
+                        .and_then(Result::ok)
+                        .or_else(|| {
+                            qicut_parse_css_perspective_transform(
+                                transform_value,
+                                (stage_width, stage_height),
+                            )
+                            .ok()
+                            .flatten()
+                            .and_then(|transform| {
+                                if transform.rotation_x_deg.abs() > f64::EPSILON {
+                                    Some((
+                                        QiCutAnimatedProperty::RotationXDeg,
+                                        transform.rotation_x_deg,
+                                    ))
+                                } else if transform.rotation_y_deg.abs() > f64::EPSILON {
+                                    Some((
+                                        QiCutAnimatedProperty::RotationYDeg,
+                                        transform.rotation_y_deg,
+                                    ))
+                                } else {
+                                    None
+                                }
+                            })
+                        })
                 } else {
                     rotate_value
                         .and_then(qicut_parse_css_individual_3d_rotation)
@@ -9935,6 +10013,7 @@ fn qicut_parse_css_keyframes(
                         | "--fx-z"
                         | "--fx-rx"
                         | "--fx-ry"
+                        | "--fx-perspective-strength"
                         | "--fx-brightness"
                         | "--fx-contrast"
                         | "--fx-saturate"
@@ -10105,6 +10184,7 @@ fn qicut_parse_css_keyframes(
                                 | QiCutAnimatedProperty::Scale
                                 | QiCutAnimatedProperty::RotationDeg
                                 | QiCutAnimatedProperty::DepthPx
+                                | QiCutAnimatedProperty::PerspectiveStrength
                                 | QiCutAnimatedProperty::RotationXDeg
                                 | QiCutAnimatedProperty::RotationYDeg
                         );
@@ -11830,6 +11910,11 @@ fn qicut_parse_css_keyframe_values(
         } else {
             qicut_parse_css_3d_axis_rotation(value).and_then(Result::ok)
         };
+        let css_perspective_transform = if include_3d_transform_channels {
+            qicut_parse_css_perspective_transform(value, stage_dimensions)
+        } else {
+            Ok(None)
+        };
         let identity_transform = value.trim().eq_ignore_ascii_case("none")
             || simple_3d_rotation.is_some_and(|(_, degrees)| degrees.abs() <= f64::EPSILON);
         let has_incompatible_3d_transform = include_3d_transform_channels
@@ -11839,6 +11924,8 @@ fn qicut_parse_css_keyframe_values(
             Err("transform depends on a custom property changed by CSS keyframes".to_owned())
         } else if has_unresolved_transform_variable {
             qicut_parse_css_transform("none", stage_dimensions)
+        } else if let Err(message) = &css_perspective_transform {
+            Err(message.clone())
         } else if has_font_relative_transform_length && has_keyframed_font_size {
             Err(
                 "font-relative transform cannot be resolved alongside font-size keyframes"
@@ -11846,7 +11933,8 @@ fn qicut_parse_css_keyframe_values(
             )
         } else if has_incompatible_3d_transform {
             Err("CSS 3D keyframes must use one standalone X or Y rotation axis".to_owned())
-        } else if simple_3d_rotation.is_some() {
+        } else if simple_3d_rotation.is_some() || matches!(&css_perspective_transform, Ok(Some(_)))
+        {
             qicut_parse_css_transform("none", stage_dimensions)
         } else if has_individual_transform {
             qicut_parse_static_css_transform(declarations, stage_dimensions, reference_dimensions)
@@ -11915,6 +12003,10 @@ fn qicut_parse_css_keyframe_values(
                     ),
                 ]);
                 if include_3d_transform_channels {
+                    let css_perspective_transform = css_perspective_transform
+                        .as_ref()
+                        .ok()
+                        .and_then(|transform| *transform);
                     values.extend([
                         (
                             QiCutAnimatedProperty::DepthPx,
@@ -11925,29 +12017,48 @@ fn qicut_parse_css_keyframe_values(
                             QiCutAnimatedProperty::RotationXDeg,
                             false,
                             QiCutValue::Scalar {
-                                value: simple_3d_rotation.map_or(0.0, |(property, value)| {
-                                    if property == QiCutAnimatedProperty::RotationXDeg {
-                                        value
-                                    } else {
-                                        0.0
-                                    }
-                                }),
+                                value: css_perspective_transform.map_or_else(
+                                    || {
+                                        simple_3d_rotation.map_or(0.0, |(property, value)| {
+                                            if property == QiCutAnimatedProperty::RotationXDeg {
+                                                value
+                                            } else {
+                                                0.0
+                                            }
+                                        })
+                                    },
+                                    |transform| transform.rotation_x_deg,
+                                ),
                             },
                         ),
                         (
                             QiCutAnimatedProperty::RotationYDeg,
                             false,
                             QiCutValue::Scalar {
-                                value: simple_3d_rotation.map_or(0.0, |(property, value)| {
-                                    if property == QiCutAnimatedProperty::RotationYDeg {
-                                        value
-                                    } else {
-                                        0.0
-                                    }
-                                }),
+                                value: css_perspective_transform.map_or_else(
+                                    || {
+                                        simple_3d_rotation.map_or(0.0, |(property, value)| {
+                                            if property == QiCutAnimatedProperty::RotationYDeg {
+                                                value
+                                            } else {
+                                                0.0
+                                            }
+                                        })
+                                    },
+                                    |transform| transform.rotation_y_deg,
+                                ),
                             },
                         ),
                     ]);
+                    if let Some(transform) = css_perspective_transform {
+                        values.push((
+                            QiCutAnimatedProperty::PerspectiveStrength,
+                            false,
+                            QiCutValue::Scalar {
+                                value: transform.perspective_strength,
+                            },
+                        ));
+                    }
                 }
             }
             Err(message) => {
@@ -11959,6 +12070,7 @@ fn qicut_parse_css_keyframe_values(
                 if include_3d_transform_channels {
                     invalid.extend([
                         QiCutAnimatedProperty::DepthPx,
+                        QiCutAnimatedProperty::PerspectiveStrength,
                         QiCutAnimatedProperty::RotationXDeg,
                         QiCutAnimatedProperty::RotationYDeg,
                     ]);
@@ -11976,6 +12088,10 @@ fn qicut_parse_css_keyframe_values(
     }
     for (css_property, property) in [
         ("--fx-z", QiCutAnimatedProperty::DepthPx),
+        (
+            "--fx-perspective-strength",
+            QiCutAnimatedProperty::PerspectiveStrength,
+        ),
         ("--fx-rx", QiCutAnimatedProperty::RotationXDeg),
         ("--fx-ry", QiCutAnimatedProperty::RotationYDeg),
     ] {
@@ -11984,6 +12100,12 @@ fn qicut_parse_css_keyframe_values(
         };
         let parsed = if property == QiCutAnimatedProperty::DepthPx {
             qicut_parse_css_length(value)
+        } else if property == QiCutAnimatedProperty::PerspectiveStrength {
+            value
+                .trim()
+                .parse::<f64>()
+                .map(|coefficient| -coefficient)
+                .map_err(|_| "perspective matrix coefficient must be numeric".to_owned())
         } else {
             qicut_parse_css_rotation(value)
         };
@@ -11992,6 +12114,8 @@ fn qicut_parse_css_keyframe_values(
                 if value.abs()
                     <= if property == QiCutAnimatedProperty::DepthPx {
                         65_536.0
+                    } else if property == QiCutAnimatedProperty::PerspectiveStrength {
+                        1.0
                     } else {
                         36_000.0
                     } =>
@@ -14361,12 +14485,14 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 | QiCutAnimatedProperty::Scale
                 | QiCutAnimatedProperty::RotationDeg
                 | QiCutAnimatedProperty::DepthPx
+                | QiCutAnimatedProperty::PerspectiveStrength
                 | QiCutAnimatedProperty::RotationXDeg
                 | QiCutAnimatedProperty::RotationYDeg
         );
         let is_3d_transform_component = matches!(
             css_track.property,
             QiCutAnimatedProperty::DepthPx
+                | QiCutAnimatedProperty::PerspectiveStrength
                 | QiCutAnimatedProperty::RotationXDeg
                 | QiCutAnimatedProperty::RotationYDeg
         );
@@ -16048,6 +16174,9 @@ fn qicut_css_visual_animation_baseline(
         },
         QiCutAnimatedProperty::RotationYDeg => QiCutValue::Scalar {
             value: visual.transform_3d.rotate_y_deg,
+        },
+        QiCutAnimatedProperty::PerspectiveStrength => QiCutValue::Scalar {
+            value: visual.transform_3d.perspective_strength,
         },
         QiCutAnimatedProperty::Opacity if relative_to_base => QiCutValue::Scalar { value: 1.0 },
         QiCutAnimatedProperty::Opacity => QiCutValue::Scalar {

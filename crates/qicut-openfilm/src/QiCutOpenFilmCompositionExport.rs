@@ -12,7 +12,8 @@ use qicut_project::{
 };
 
 use super::qicut_openfilm_animation_export::{
-    QICUT_OPENFILM_PAGE_3D_TRANSFORM_CSS, qicut_openfilm_gradient_stop_css_property,
+    QICUT_OPENFILM_LOCAL_PERSPECTIVE_TRANSFORM_CSS, QICUT_OPENFILM_PAGE_3D_TRANSFORM_CSS,
+    qicut_openfilm_gradient_stop_css_property,
     qicut_serialize_openfilm_css_property_animations_with_base,
     qicut_serialize_openfilm_svg_trim_animation,
 };
@@ -46,6 +47,7 @@ fn qicut_openfilm_composition_transform_animation_is_supported(
             | QiCutAnimatedProperty::Scale
             | QiCutAnimatedProperty::RotationDeg
             | QiCutAnimatedProperty::DepthPx
+            | QiCutAnimatedProperty::PerspectiveStrength
             | QiCutAnimatedProperty::RotationXDeg
             | QiCutAnimatedProperty::RotationYDeg
             | QiCutAnimatedProperty::Opacity
@@ -55,8 +57,13 @@ fn qicut_openfilm_composition_transform_animation_is_supported(
 fn qicut_openfilm_composition_layer_uses_3d_transform(layer: &QiCutLayer) -> bool {
     let transform = layer.visual.transform_3d;
     transform.translate_z_px.abs() > f64::EPSILON
+        || transform.perspective_strength > f64::EPSILON
         || transform.rotate_x_deg.abs() > f64::EPSILON
         || transform.rotate_y_deg.abs() > f64::EPSILON
+        || layer.animations.iter().any(|track| {
+            !track.keyframes.is_empty()
+                && track.property == QiCutAnimatedProperty::PerspectiveStrength
+        })
         || layer.animations.iter().any(|track| {
             !track.keyframes.is_empty()
                 && matches!(
@@ -74,6 +81,14 @@ fn qicut_openfilm_composition_3d_projection(
 ) -> Option<QiCutOpenFilmCompositionProjection> {
     let mut projection = None;
     for layer in &composition.layers {
+        if layer.visual.transform_3d.perspective_strength > f64::EPSILON
+            || layer.animations.iter().any(|track| {
+                !track.keyframes.is_empty()
+                    && track.property == QiCutAnimatedProperty::PerspectiveStrength
+            })
+        {
+            continue;
+        }
         if !qicut_openfilm_composition_layer_uses_3d_transform(layer) {
             continue;
         }
@@ -918,39 +933,74 @@ pub(super) fn qicut_openfilm_static_composition_page(
             ));
         }
         if has_3d_transform {
-            match visual.transform_3d.projection {
-                QiCutTransformProjection::Perspective => {
-                    if visual.transform_3d.translate_z_px.abs() > f64::EPSILON {
-                        styles.push(format!(
-                            "--fx-z:{}px",
-                            qicut_openfilm_page_number(visual.transform_3d.translate_z_px)
-                        ));
-                    }
-                    if visual.transform_3d.rotate_x_deg.abs() > f64::EPSILON {
-                        styles.push(format!(
-                            "--fx-rx:{}deg",
-                            qicut_openfilm_page_number(visual.transform_3d.rotate_x_deg)
-                        ));
-                    }
-                    if visual.transform_3d.rotate_y_deg.abs() > f64::EPSILON {
-                        styles.push(format!(
-                            "--fx-ry:{}deg",
-                            qicut_openfilm_page_number(visual.transform_3d.rotate_y_deg)
-                        ));
-                    }
-                    styles.push(format!("transform:{QICUT_OPENFILM_PAGE_3D_TRANSFORM_CSS}"));
+            let has_local_perspective = visual.transform_3d.perspective_strength > f64::EPSILON
+                || layer.animations.iter().any(|track| {
+                    !track.keyframes.is_empty()
+                        && track.property == QiCutAnimatedProperty::PerspectiveStrength
+                });
+            if has_local_perspective {
+                if visual.transform_3d.perspective_strength > f64::EPSILON {
+                    styles.push(format!(
+                        "--fx-perspective-strength:{}",
+                        qicut_openfilm_page_number(-visual.transform_3d.perspective_strength)
+                    ));
                 }
-                QiCutTransformProjection::Orthographic => {
-                    if visual.transform_3d.rotate_x_deg.abs() > f64::EPSILON {
-                        styles.push(format!(
-                            "rotate:x {}deg",
-                            qicut_openfilm_page_number(visual.transform_3d.rotate_x_deg)
-                        ));
-                    } else if visual.transform_3d.rotate_y_deg.abs() > f64::EPSILON {
-                        styles.push(format!(
-                            "rotate:y {}deg",
-                            qicut_openfilm_page_number(visual.transform_3d.rotate_y_deg)
-                        ));
+                if visual.transform_3d.translate_z_px.abs() > f64::EPSILON {
+                    styles.push(format!(
+                        "--fx-z:{}px",
+                        qicut_openfilm_page_number(visual.transform_3d.translate_z_px)
+                    ));
+                }
+                if visual.transform_3d.rotate_x_deg.abs() > f64::EPSILON {
+                    styles.push(format!(
+                        "--fx-rx:{}deg",
+                        qicut_openfilm_page_number(visual.transform_3d.rotate_x_deg)
+                    ));
+                }
+                if visual.transform_3d.rotate_y_deg.abs() > f64::EPSILON {
+                    styles.push(format!(
+                        "--fx-ry:{}deg",
+                        qicut_openfilm_page_number(visual.transform_3d.rotate_y_deg)
+                    ));
+                }
+                styles.push(format!(
+                    "transform:{QICUT_OPENFILM_LOCAL_PERSPECTIVE_TRANSFORM_CSS}"
+                ));
+            } else {
+                match visual.transform_3d.projection {
+                    QiCutTransformProjection::Perspective => {
+                        if visual.transform_3d.translate_z_px.abs() > f64::EPSILON {
+                            styles.push(format!(
+                                "--fx-z:{}px",
+                                qicut_openfilm_page_number(visual.transform_3d.translate_z_px)
+                            ));
+                        }
+                        if visual.transform_3d.rotate_x_deg.abs() > f64::EPSILON {
+                            styles.push(format!(
+                                "--fx-rx:{}deg",
+                                qicut_openfilm_page_number(visual.transform_3d.rotate_x_deg)
+                            ));
+                        }
+                        if visual.transform_3d.rotate_y_deg.abs() > f64::EPSILON {
+                            styles.push(format!(
+                                "--fx-ry:{}deg",
+                                qicut_openfilm_page_number(visual.transform_3d.rotate_y_deg)
+                            ));
+                        }
+                        styles.push(format!("transform:{QICUT_OPENFILM_PAGE_3D_TRANSFORM_CSS}"));
+                    }
+                    QiCutTransformProjection::Orthographic => {
+                        if visual.transform_3d.rotate_x_deg.abs() > f64::EPSILON {
+                            styles.push(format!(
+                                "rotate:x {}deg",
+                                qicut_openfilm_page_number(visual.transform_3d.rotate_x_deg)
+                            ));
+                        } else if visual.transform_3d.rotate_y_deg.abs() > f64::EPSILON {
+                            styles.push(format!(
+                                "rotate:y {}deg",
+                                qicut_openfilm_page_number(visual.transform_3d.rotate_y_deg)
+                            ));
+                        }
                     }
                 }
             }

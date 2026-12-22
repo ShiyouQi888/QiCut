@@ -9,6 +9,14 @@ pub(super) struct QiCutOpenFilmTransform {
     pub(super) rotation_deg: f64,
 }
 
+/// The CSS transform subset whose perspective matrix can be represented by QiCut's 3D layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct QiCutOpenFilmCssPerspectiveTransform {
+    pub(super) perspective_strength: f64,
+    pub(super) rotation_x_deg: f64,
+    pub(super) rotation_y_deg: f64,
+}
+
 #[derive(Clone, Copy)]
 struct QiCutOpenFilmTransformMatrix {
     a: f64,
@@ -104,6 +112,78 @@ pub(super) fn qicut_parse_css_animation_transform_with_reference_dimensions_and_
         true,
         font_size_px,
     )
+}
+
+/// Parse CSS's local perspective followed by a single X or Y rotation.
+///
+/// Keeping the accepted order explicit preserves CSS matrix multiplication semantics. The
+/// perspective coefficient is `1 / distance`, so keyframes can interpolate to zero (no
+/// perspective) without inventing an infinite camera distance.
+pub(super) fn qicut_parse_css_perspective_transform(
+    value: &str,
+    stage_dimensions: (u32, u32),
+) -> Result<Option<QiCutOpenFilmCssPerspectiveTransform>, String> {
+    let value = value.trim();
+    if value.len() > 4096 {
+        return Err("perspective transforms are limited to 4096 CSS bytes".to_owned());
+    }
+    if !value.to_ascii_lowercase().contains("perspective(") {
+        return Ok(None);
+    }
+
+    let mut functions = Vec::with_capacity(2);
+    let mut remaining = value;
+    while !remaining.trim().is_empty() {
+        if functions.len() >= 2 {
+            return Err(
+                "local perspective currently supports perspective() followed by one rotateX() or rotateY() function"
+                    .to_owned(),
+            );
+        }
+        remaining = remaining.trim_start();
+        let open = remaining
+            .find('(')
+            .ok_or_else(|| "transform functions need parentheses".to_owned())?;
+        let name = remaining[..open].trim().to_ascii_lowercase();
+        if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+            return Err("transform function names must use ASCII letters".to_owned());
+        }
+        let close = qicut_transform_function_close(remaining, open)?;
+        functions.push((name, remaining[open + 1..close].trim().to_owned()));
+        remaining = &remaining[close + 1..];
+    }
+    let [
+        (perspective_name, perspective_value),
+        (rotation_name, rotation_value),
+    ] = functions.as_slice()
+    else {
+        return Err(
+            "local perspective must be followed by one rotateX() or rotateY() function".to_owned(),
+        );
+    };
+    if perspective_name != "perspective" {
+        return Err("perspective() must precede the 3D rotation in transform order".to_owned());
+    }
+    let distance = super::qicut_parse_css_stage_length(perspective_value, stage_dimensions)?;
+    if !(1.0..=65_536.0).contains(&distance) {
+        return Err("perspective distance must be between 1 and 65536 stage pixels".to_owned());
+    }
+    let rotation = super::qicut_parse_css_angle(rotation_value)?;
+    let (rotation_x_deg, rotation_y_deg) = match rotation_name.as_str() {
+        "rotatex" => (rotation, 0.0),
+        "rotatey" => (0.0, rotation),
+        _ => {
+            return Err(
+                "local perspective must be followed by one rotateX() or rotateY() function"
+                    .to_owned(),
+            );
+        }
+    };
+    Ok(Some(QiCutOpenFilmCssPerspectiveTransform {
+        perspective_strength: 1.0 / distance,
+        rotation_x_deg,
+        rotation_y_deg,
+    }))
 }
 
 fn qicut_parse_css_transform_with_reference_dimensions_and_limits_inner(

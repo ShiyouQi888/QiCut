@@ -12837,6 +12837,7 @@ fn qicut_visual_geometry(
 
 fn qicut_has_3d_transform(transform: QiCutTransform3d, animations: &[QiCutAnimationTrack]) -> bool {
     transform.translate_z_px.abs() > f64::EPSILON
+        || transform.perspective_strength > f64::EPSILON
         || transform.rotate_x_deg.abs() > f64::EPSILON
         || transform.rotate_y_deg.abs() > f64::EPSILON
         || animations.iter().any(|track| {
@@ -12844,6 +12845,7 @@ fn qicut_has_3d_transform(transform: QiCutTransform3d, animations: &[QiCutAnimat
                 && matches!(
                     track.property,
                     QiCutAnimatedProperty::DepthPx
+                        | QiCutAnimatedProperty::PerspectiveStrength
                         | QiCutAnimatedProperty::RotationXDeg
                         | QiCutAnimatedProperty::RotationYDeg
                 )
@@ -12957,15 +12959,59 @@ fn qicut_perspective_filter(
     let depth_track = animations
         .iter()
         .find(|track| track.property == QiCutAnimatedProperty::DepthPx);
+    let perspective_strength_track = animations
+        .iter()
+        .find(|track| track.property == QiCutAnimatedProperty::PerspectiveStrength);
     let depth_bound = depth_track.map_or(transform_3d.translate_z_px.abs(), |track| {
         qicut_scalar_track_abs_max(track)
     });
-    let uses_perspective = transform_3d.projection == QiCutTransformProjection::Perspective;
-    let camera_distance = f64::from(stage_width) * 1.38889;
-    let nearest_camera_plane = camera_distance - depth_bound - stage_radius;
+    let stage_camera_distance = f64::from(stage_width) * 1.38889;
+    let local_perspective_strength = perspective_strength_track
+        .map(qicut_scalar_track_abs_max)
+        .unwrap_or(transform_3d.perspective_strength);
+    let uses_local_perspective = local_perspective_strength > f64::EPSILON;
+    let uses_stage_perspective = transform_3d.projection == QiCutTransformProjection::Perspective;
+    let uses_perspective = uses_local_perspective || uses_stage_perspective;
+    let local_camera_distance = if local_perspective_strength > f64::EPSILON {
+        1.0 / local_perspective_strength
+    } else {
+        f64::INFINITY
+    };
+    let rotation_x_track = animations
+        .iter()
+        .find(|track| track.property == QiCutAnimatedProperty::RotationXDeg);
+    let rotation_y_track = animations
+        .iter()
+        .find(|track| track.property == QiCutAnimatedProperty::RotationYDeg);
+    let rotates_x = rotation_x_track.is_some() || transform_3d.rotate_x_deg.abs() > f64::EPSILON;
+    let rotates_y = rotation_y_track.is_some() || transform_3d.rotate_y_deg.abs() > f64::EPSILON;
+    let local_x_extent =
+        f64::from(width) / 2.0 + anchor_x_bounds.0.abs().max(anchor_x_bounds.1.abs());
+    let local_y_extent =
+        f64::from(height) / 2.0 + anchor_y_bounds.0.abs().max(anchor_y_bounds.1.abs());
+    let local_rotated_depth_bound = match (rotates_x, rotates_y) {
+        (true, true) => local_x_extent + local_y_extent,
+        (true, false) => local_y_extent,
+        (false, true) => local_x_extent,
+        (false, false) => 0.0,
+    };
+    let (camera_distance, nearest_camera_plane, near_plane_margin) = if uses_local_perspective {
+        (
+            local_camera_distance,
+            local_camera_distance - depth_bound - local_rotated_depth_bound,
+            0.01,
+        )
+    } else {
+        (
+            stage_camera_distance,
+            stage_camera_distance - depth_bound - stage_radius,
+            0.1,
+        )
+    };
     let stage_pixels = u64::from(stage_width) * u64::from(stage_height);
     let near_plane_violation = uses_perspective
-        && (!nearest_camera_plane.is_finite() || nearest_camera_plane <= camera_distance * 0.1);
+        && (!nearest_camera_plane.is_finite()
+            || nearest_camera_plane <= camera_distance * near_plane_margin);
     let stage_size_violation = stage_pixels > QICUT_RENDER_MAX_3D_STAGE_PIXELS;
     if near_plane_violation || stage_size_violation {
         return Err(QiCutRenderError::InvalidEffect {
@@ -12978,12 +13024,11 @@ fn qicut_perspective_filter(
         });
     }
 
-    let rotation_x_track = animations
-        .iter()
-        .find(|track| track.property == QiCutAnimatedProperty::RotationXDeg);
-    let rotation_y_track = animations
-        .iter()
-        .find(|track| track.property == QiCutAnimatedProperty::RotationYDeg);
+    let perspective_strength = perspective_strength_track
+        .and_then(|track| {
+            qicut_animation_expression(track, transform_time, QiCutAnimationComponent::Scalar)
+        })
+        .unwrap_or_else(|| qicut_decimal(transform_3d.perspective_strength));
     let depth = depth_track
         .and_then(|track| {
             qicut_animation_expression(track, transform_time, QiCutAnimationComponent::Scalar)
@@ -13005,9 +13050,17 @@ fn qicut_perspective_filter(
     let cos_x = format!("cos({rx})");
     let sin_y = format!("sin({ry})");
     let cos_y = format!("cos({ry})");
-    let camera_x = qicut_decimal(f64::from(stage_width) / 2.0);
-    let camera_y = qicut_decimal(f64::from(stage_height) / 2.0);
-    let camera = qicut_decimal(camera_distance);
+    let camera_x = if uses_local_perspective {
+        pivot_x.clone()
+    } else {
+        qicut_decimal(f64::from(stage_width) / 2.0)
+    };
+    let camera_y = if uses_local_perspective {
+        pivot_y.clone()
+    } else {
+        qicut_decimal(f64::from(stage_height) / 2.0)
+    };
+    let camera = qicut_decimal(stage_camera_distance);
 
     let destination = |x: u32, y: u32, horizontal: bool| {
         let dx = format!("({x}-({pivot_x}))");
@@ -13022,10 +13075,15 @@ fn qicut_perspective_filter(
         };
         let point = format!("(({pivot})+({offset})-({center}))");
         if uses_perspective {
-            let denominator = format!("({camera}-({depth})-({rotated_z}))");
-            qicut_escape_filter_expression(&format!(
-                "({center})+({camera})*({point})/({denominator})"
-            ))
+            if uses_local_perspective {
+                let denominator = format!("(1-({perspective_strength})*(({depth})+({rotated_z})))");
+                qicut_escape_filter_expression(&format!("({center})+({point})/({denominator})"))
+            } else {
+                let denominator = format!("({camera}-({depth})-({rotated_z}))");
+                qicut_escape_filter_expression(&format!(
+                    "({center})+({camera})*({point})/({denominator})"
+                ))
+            }
         } else {
             qicut_escape_filter_expression(&format!("({center})+({point})"))
         }

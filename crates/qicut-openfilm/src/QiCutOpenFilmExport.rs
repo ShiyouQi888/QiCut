@@ -14,7 +14,9 @@ use super::qicut_openfilm_adjust_export::{
     qicut_openfilm_insert_clip_adjust, qicut_openfilm_shared_color_grade_ctf,
     qicut_openfilm_shared_color_grade_path,
 };
-use super::qicut_openfilm_animation_export::qicut_serialize_openfilm_clip_animations;
+use super::qicut_openfilm_animation_export::{
+    QICUT_OPENFILM_LOCAL_PERSPECTIVE_TRANSFORM_CSS, qicut_serialize_openfilm_clip_animations,
+};
 use super::qicut_openfilm_composition_export::{
     qicut_openfilm_static_composition_asset_ids, qicut_openfilm_static_composition_page,
     qicut_openfilm_static_composition_page_estimated_bytes,
@@ -1330,6 +1332,41 @@ fn qicut_openfilm_clip_style(
         declarations.push(format!(
             "rotate: {}deg",
             qicut_openfilm_number(visual.rotation_deg)
+        ));
+    }
+    if visual.transform_3d.perspective_strength > f64::EPSILON
+        || clip
+            .animations
+            .iter()
+            .any(|track| track.property == QiCutAnimatedProperty::PerspectiveStrength)
+    {
+        let transform = visual.transform_3d;
+        if transform.perspective_strength > f64::EPSILON {
+            declarations.push(format!(
+                "--fx-perspective-strength: {}",
+                qicut_openfilm_number(-transform.perspective_strength)
+            ));
+        }
+        if transform.translate_z_px.abs() > f64::EPSILON {
+            declarations.push(format!(
+                "--fx-z: {}px",
+                qicut_openfilm_number(transform.translate_z_px)
+            ));
+        }
+        if transform.rotate_x_deg.abs() > f64::EPSILON {
+            declarations.push(format!(
+                "--fx-rx: {}deg",
+                qicut_openfilm_number(transform.rotate_x_deg)
+            ));
+        }
+        if transform.rotate_y_deg.abs() > f64::EPSILON {
+            declarations.push(format!(
+                "--fx-ry: {}deg",
+                qicut_openfilm_number(transform.rotate_y_deg)
+            ));
+        }
+        declarations.push(format!(
+            "transform: {QICUT_OPENFILM_LOCAL_PERSPECTIVE_TRANSFORM_CSS}"
         ));
     }
     if visual.opacity < 1.0 {

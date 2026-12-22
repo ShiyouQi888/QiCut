@@ -20633,6 +20633,9 @@ pub(super) fn qicut_selected_clip_animation_value(
             QiCutAnimatedProperty::DepthPx => Some(QiCutValue::Scalar {
                 value: clip.visual.transform_3d.translate_z_px,
             }),
+            QiCutAnimatedProperty::PerspectiveStrength => Some(QiCutValue::Scalar {
+                value: clip.visual.transform_3d.perspective_strength,
+            }),
             QiCutAnimatedProperty::RotationXDeg => Some(QiCutValue::Scalar {
                 value: clip.visual.transform_3d.rotate_x_deg,
             }),
@@ -20822,6 +20825,10 @@ pub(super) fn qicut_selected_clip_static_transform_value(
         QiCutAnimatedProperty::DepthPx => {
             Some(format!("{:.3}", clip.visual.transform_3d.translate_z_px))
         }
+        QiCutAnimatedProperty::PerspectiveStrength => Some(format!(
+            "{:.6}",
+            clip.visual.transform_3d.perspective_strength
+        )),
         QiCutAnimatedProperty::RotationXDeg => {
             Some(format!("{:.3}", clip.visual.transform_3d.rotate_x_deg))
         }
@@ -22026,6 +22033,13 @@ fn qicut_parse_clip_keyframe_value(
             let value = parse_number(value_text)?;
             if value.abs() > 65_536.0 {
                 return Err("3D depth keyframes must be within ±65536 pixels".to_owned());
+            }
+            Ok(QiCutValue::Scalar { value })
+        }
+        QiCutAnimatedProperty::PerspectiveStrength => {
+            let value = parse_number(value_text)?;
+            if !(0.0..=1.0).contains(&value) {
+                return Err("Perspective strength must be between 0 and 1 px⁻¹".to_owned());
             }
             Ok(QiCutValue::Scalar { value })
         }
@@ -28248,6 +28262,9 @@ fn qicut_composition_layer_animation_baseline(
         QiCutAnimatedProperty::DepthPx => Some(QiCutValue::Scalar {
             value: visual.transform_3d.translate_z_px,
         }),
+        QiCutAnimatedProperty::PerspectiveStrength => Some(QiCutValue::Scalar {
+            value: visual.transform_3d.perspective_strength,
+        }),
         QiCutAnimatedProperty::RotationXDeg => Some(QiCutValue::Scalar {
             value: visual.transform_3d.rotate_x_deg,
         }),
@@ -28474,6 +28491,9 @@ fn qicut_composition_layer_static_transform_value(
         QiCutAnimatedProperty::RotationDeg => Some(format!("{:.3}", visual.rotation_deg)),
         QiCutAnimatedProperty::DepthPx => {
             Some(format!("{:.3}", visual.transform_3d.translate_z_px))
+        }
+        QiCutAnimatedProperty::PerspectiveStrength => {
+            Some(format!("{:.6}", visual.transform_3d.perspective_strength))
         }
         QiCutAnimatedProperty::RotationXDeg => {
             Some(format!("{:.3}", visual.transform_3d.rotate_x_deg))
