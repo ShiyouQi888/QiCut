@@ -120,9 +120,10 @@ use qicut_core::{
     QiCutClipMoveTarget, QiCutClipTrimEdge, QiCutClipTrimTarget, QiCutEditCommand,
     QiCutFreezeFrameMode, QiCutFreezeFrameRequest, QiCutLinkedAssetRelink, QiCutMediaAssetInfo,
     QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions, QiCutMediaImportRequest,
-    QiCutMutationResult, QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipboard,
-    QiCutTimelineDeleteMode, QiCutTimelineKeyframeRef, QiCutTimelinePasteMode,
-    QiCutTimelineRiderTrackPreview, QiCutTrackCaptionDeleteBatch, QiCutUserMediaLocationStore,
+    QiCutMutationResult, QiCutProjectPresenceParticipant, QiCutProjectPresenceSession,
+    QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipboard, QiCutTimelineDeleteMode,
+    QiCutTimelineKeyframeRef, QiCutTimelinePasteMode, QiCutTimelineRiderTrackPreview,
+    QiCutTrackCaptionDeleteBatch, QiCutUserMediaLocationStore,
     qicut_capture_clip_attribute_snapshot, qicut_clip_asset_replacement_available,
     qicut_plan_media_import_timeline, qicut_plan_timeline_linkage_move,
     qicut_plan_timeline_magnet_move, qicut_plan_timeline_rider_track_preview,
@@ -1054,6 +1055,8 @@ pub(super) struct QiCutDesktopVoiceRecording {
 pub(super) struct QiCutDesktopState {
     pub(super) store: Option<QiCutProjectStore>,
     pub(super) project: Option<QiCutProject>,
+    pub(super) project_presence: Option<QiCutProjectPresenceSession>,
+    pub(super) project_presence_participants: Vec<QiCutProjectPresenceParticipant>,
     pub(super) manifest_path: Option<PathBuf>,
     pub(super) hub_recent_projects: Vec<QiCutRecentProject>,
     pub(super) hub_recent_scroll_rows: usize,
@@ -5426,6 +5429,8 @@ pub(super) fn qicut_open_project_state(path: PathBuf) -> Result<QiCutDesktopStat
     let store = QiCutProjectStore::open(&path).map_err(|error| error.to_string())?;
     let project = store.snapshot().map_err(|error| error.to_string())?;
     let manifest_path = store.manifest_path().to_path_buf();
+    let (project_presence, project_presence_participants) =
+        qicut_join_project_presence(&store, &project);
     let selected_sequence_id = project
         .sequences
         .first()
@@ -5470,6 +5475,8 @@ pub(super) fn qicut_open_project_state(path: PathBuf) -> Result<QiCutDesktopStat
     Ok(QiCutDesktopState {
         store: Some(store),
         project: Some(project),
+        project_presence,
+        project_presence_participants,
         manifest_path: Some(manifest_path),
         selected_sequence_id,
         selected_clip_id: selected_clip_id.clone(),
@@ -5485,6 +5492,74 @@ pub(super) fn qicut_open_project_state(path: PathBuf) -> Result<QiCutDesktopStat
         status: "Project opened".to_owned(),
         ..QiCutDesktopState::default()
     })
+}
+
+fn qicut_join_project_presence(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+) -> (
+    Option<QiCutProjectPresenceSession>,
+    Vec<QiCutProjectPresenceParticipant>,
+) {
+    let raw_name = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| "QiCut Editor".to_owned());
+    let display_name = raw_name
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(48)
+        .collect::<String>();
+    let display_name = if display_name.trim().is_empty() {
+        "QiCut Editor"
+    } else {
+        display_name.trim()
+    };
+    let Ok(mut session) =
+        QiCutProjectPresenceSession::join(store.manifest_path(), &project.project_id, display_name)
+    else {
+        return (None, Vec::new());
+    };
+    match session.heartbeat() {
+        Ok(participants) => (Some(session), participants),
+        Err(_) => (None, Vec::new()),
+    }
+}
+
+pub(super) fn qicut_refresh_project_presence() -> bool {
+    let Some(mut state) = qicut_lock_state() else {
+        return false;
+    };
+    let Some(session) = state.project_presence.as_mut() else {
+        return false;
+    };
+    let Ok(participants) = session.heartbeat() else {
+        return false;
+    };
+    if state.project_presence_participants == participants {
+        return false;
+    }
+    state.project_presence_participants = participants;
+    true
+}
+
+pub(super) fn qicut_project_presence_summary() -> Option<String> {
+    let state = qicut_lock_state()?;
+    if state.project_presence_participants.is_empty() {
+        return None;
+    }
+    let names = state
+        .project_presence_participants
+        .iter()
+        .map(|participant| participant.display_name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "Active editors in this shared project folder ({}): {names}",
+        state.project_presence_participants.len()
+    ))
 }
 
 fn qicut_workspace_default_track(
@@ -5571,6 +5646,8 @@ pub(super) fn qicut_create_project(path: PathBuf) -> Result<(), String> {
     let store = QiCutProjectStore::create(&path, project).map_err(|error| error.to_string())?;
     let project = store.snapshot().map_err(|error| error.to_string())?;
     let manifest_path = store.manifest_path().to_path_buf();
+    let (project_presence, project_presence_participants) =
+        qicut_join_project_presence(&store, &project);
     let recent_error = qicut_record_recent_project(&manifest_path, &project).err();
     let selected_sequence_id = project
         .sequences
@@ -5592,6 +5669,8 @@ pub(super) fn qicut_create_project(path: PathBuf) -> Result<(), String> {
     *state = QiCutDesktopState {
         store: Some(store),
         project: Some(project),
+        project_presence,
+        project_presence_participants,
         manifest_path: Some(manifest_path),
         selected_sequence_id,
         selected_track_id,

@@ -50,6 +50,8 @@ mod qicut_media_links;
 mod qicut_project_create;
 #[path = "QiCutProjectPackage.rs"]
 mod qicut_project_package;
+#[path = "QiCutProjectPresence.rs"]
+mod qicut_project_presence;
 #[path = "QiCutProjectVersions.rs"]
 mod qicut_project_versions;
 #[path = "QiCutSavedTimeline.rs"]
@@ -95,6 +97,10 @@ pub use qicut_media_links::{
 };
 pub use qicut_project_package::{
     QiCutProjectPackageError, QiCutProjectPackageExport, QiCutProjectPackageImport,
+};
+pub use qicut_project_presence::{
+    QiCutProjectPresenceError, QiCutProjectPresenceParticipant, QiCutProjectPresenceSession,
+    qicut_list_project_presence,
 };
 pub use qicut_project_versions::{
     QiCutProjectVersionBranchCatalog, QiCutProjectVersionBranchInfo,

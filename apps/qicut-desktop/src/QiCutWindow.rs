@@ -393,6 +393,7 @@ pub(super) const QICUT_LOCAL_MEDIA_GRID_GAP: i32 = 3;
 const QICUT_PLAYBACK_TIMER: usize = 1;
 const QICUT_INSPECTOR_PREVIEW_TIMER: usize = 2;
 const QICUT_AUDIO_RECORDING_TIMER: usize = 3;
+const QICUT_PROJECT_PRESENCE_TIMER: usize = 4;
 const QICUT_CONTROL_CAPTION_TEXT: u16 = 14201;
 const QICUT_CONTROL_CAPTION_START: u16 = 14202;
 const QICUT_CONTROL_CAPTION_END: u16 = 14203;
@@ -771,6 +772,7 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_update_workspace_width(hwnd);
                 DragAcceptFiles(hwnd, 1);
                 SetTimer(hwnd, QICUT_PLAYBACK_TIMER, 33, None);
+                SetTimer(hwnd, QICUT_PROJECT_PRESENCE_TIMER, 3_000, None);
                 if let Err(error) = qicut_editor::qicut_start_playback_control_server(hwnd) {
                     qicut_set_status(format!("MCP playback control unavailable: {error}"));
                 }
@@ -923,6 +925,12 @@ unsafe extern "system" fn qicut_window_proc(
                     bottom: 206,
                 };
                 InvalidateRect(hwnd, &area, 0);
+                0
+            }
+            WM_TIMER if wparam == QICUT_PROJECT_PRESENCE_TIMER => {
+                if qicut_editor::qicut_refresh_project_presence() {
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 0
             }
             WM_TIMER if wparam == QICUT_PLAYBACK_TIMER => {
@@ -1293,6 +1301,16 @@ unsafe extern "system" fn qicut_window_proc(
                     return 0;
                 }
                 let y = (lparam >> 16) as i16 as i32;
+                let x = lparam as i16 as i32;
+                let mut client = RECT::default();
+                GetClientRect(hwnd, &mut client);
+                if (client.right - 338..client.right - 230).contains(&x)
+                    && (4..44).contains(&y)
+                    && let Some(summary) = qicut_editor::qicut_project_presence_summary()
+                {
+                    qicut_set_status(summary);
+                    return 0;
+                }
                 if qicut_window_chrome::qicut_is_chrome_drag_point(y) {
                     ReleaseCapture();
                     SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
@@ -3306,6 +3324,7 @@ unsafe extern "system" fn qicut_window_proc(
                 KillTimer(hwnd, QICUT_PLAYBACK_TIMER);
                 KillTimer(hwnd, QICUT_INSPECTOR_PREVIEW_TIMER);
                 KillTimer(hwnd, QICUT_AUDIO_RECORDING_TIMER);
+                KillTimer(hwnd, QICUT_PROJECT_PRESENCE_TIMER);
                 PostQuitMessage(0);
                 0
             }

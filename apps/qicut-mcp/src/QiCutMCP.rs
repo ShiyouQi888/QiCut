@@ -161,7 +161,7 @@ use qicut_core::{
     QiCutTimelinePasteMode, QiCutTrackCaptionBatch, QiCutTrackCaptionDeleteBatch,
     QiCutTrackClipBatch, QiCutTrackTransitionBatch, QiCutUserMediaLocationStore,
     qicut_capture_clip_attribute_snapshot, qicut_create_project_directory,
-    qicut_plan_media_import_timeline, qicut_remap_saved_timeline,
+    qicut_list_project_presence, qicut_plan_media_import_timeline, qicut_remap_saved_timeline,
     qicut_timeline_clipboard_with_captions,
 };
 use qicut_elevenlabs_voice_clones::{
@@ -7552,6 +7552,7 @@ impl QiCutMcpServer {
                 "project_plugin": "qicut://projects/{project_id}/plugins/{plugin_id}",
                 "project_plugin_skill": "qicut://projects/{project_id}/plugins/{plugin_id}/skills/{skill_name}",
                 "desktop_selection_context": "qicut://projects/{project_id}/desktop-context",
+                "project_presence": "qicut://projects/{project_id}/presence",
                 "sequence_timeline": "qicut://projects/{project_id}/sequences/{sequence_id}/timeline",
                 "review_annotations": "qicut://projects/{project_id}/review",
                 "composition": "qicut://projects/{project_id}/compositions/{composition_id}",
@@ -7837,6 +7838,7 @@ impl QiCutMcpServer {
                 "project.version_delete",
                 "project.version_recover",
                 "desktop.selection_context",
+                "project.presence",
                 "project.validate",
                 "canvas.inspect",
                 "canvas.material_library.list",
@@ -9846,6 +9848,35 @@ impl QiCutMcpServer {
         match self.desktop_context_snapshot(&input.project_id) {
             Ok(context) => Self::response_ok(context),
             Err((code, message)) => Self::response_error(code, message),
+        }
+    }
+
+    #[tool(
+        name = "project.presence",
+        description = "Read recent QiCut desktop sessions that can access the same project directory. Sessions heartbeat every three seconds and expire after fifteen seconds. This is advisory presence for local or shared-folder users; it does not relay edits or provide remote collaboration. Project writes still use the normal revision-checked transaction path.",
+        annotations(read_only_hint = true)
+    )]
+    fn project_presence(
+        &self,
+        Parameters(input): Parameters<QiCutProjectInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        match qicut_list_project_presence(self.store.manifest_path(), &self.project_id) {
+            Ok(participants) => Self::response_ok(json!({
+                "project_id": self.project_id,
+                "active_editors": participants.iter().map(|participant| json!({
+                    "display_name": participant.display_name,
+                    "color_index": participant.color_index,
+                    "last_seen_unix_ms": participant.last_seen_unix_ms
+                })).collect::<Vec<_>>(),
+                "active_count": participants.len(),
+                "lease_ms": 15_000,
+                "sharing_scope": "QiCut instances with access to this project's directory",
+                "live_edit_relay": false
+            })),
+            Err(error) => Self::response_error("PROJECT_PRESENCE_ERROR", error.to_string()),
         }
     }
 
@@ -39495,6 +39526,9 @@ impl ServerHandler for QiCutMcpServer {
             Resource::new(format!("{base}desktop-context"), "QiCut desktop selection context")
                 .with_description("Read-only live native desktop workspace, playhead, and current edit selection; available only while the desktop context heartbeat is fresh.")
                 .with_mime_type("application/json"),
+            Resource::new(format!("{base}presence"), "QiCut project presence")
+                .with_description("Recent desktop sessions with access to this project directory. Presence is advisory and does not relay project edits.")
+                .with_mime_type("application/json"),
             Resource::new(format!("{base}review"), "QiCut review annotations")
                 .with_description("Project review notes and frame regions, including resolved state.")
                 .with_mime_type("application/json"),
@@ -39917,6 +39951,7 @@ impl ServerHandler for QiCutMcpServer {
         }
         let summary_uri = format!("{base}summary");
         let desktop_context_uri = format!("{base}desktop-context");
+        let presence_uri = format!("{base}presence");
         let review_uri = format!("{base}review");
         let value = if uri == desktop_context_uri {
             Some(
@@ -39925,6 +39960,26 @@ impl ServerHandler for QiCutMcpServer {
                         McpError::internal_error(format!("{code}: {message}"), None)
                     })?,
             )
+        } else if uri == presence_uri {
+            let manifest_path = self.store.manifest_path().to_path_buf();
+            let project_id = self.project_id.clone();
+            let participants = tokio::task::spawn_blocking(move || {
+                qicut_list_project_presence(manifest_path, &project_id)
+            })
+            .await
+            .map_err(|error| McpError::internal_error(error.to_string(), None))?
+            .map_err(|error| McpError::internal_error(error.to_string(), None))?;
+            Some(json!({
+                "project_id": self.project_id,
+                "active_editors": participants.iter().map(|participant| json!({
+                    "display_name": participant.display_name,
+                    "color_index": participant.color_index,
+                    "last_seen_unix_ms": participant.last_seen_unix_ms
+                })).collect::<Vec<_>>(),
+                "active_count": participants.len(),
+                "lease_ms": 15_000,
+                "live_edit_relay": false
+            }))
         } else if uri == summary_uri {
             Some(json!({
                 "product": QICUT_PRODUCT_MARKER,

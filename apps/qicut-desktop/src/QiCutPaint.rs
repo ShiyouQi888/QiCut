@@ -343,7 +343,7 @@ unsafe fn qicut_draw_workspace_contents(
                 .map(|character| if character.is_ascii() { 8 } else { 15 })
                 .sum::<i32>();
             let status_x = title_x + title_width + 16;
-            if status_x + 96 < width - 208 {
+            if status_x + 96 < width - 340 {
                 let status_color = if state.busy {
                     QICUT_ACCENT
                 } else {
@@ -376,6 +376,7 @@ unsafe fn qicut_draw_workspace_contents(
                     QICUT_TEXT_MUTED,
                 );
             }
+            qicut_draw_project_presence(hdc, width, &state.project_presence_participants);
         }
         qicut_fill_rect(
             hdc,
@@ -488,6 +489,87 @@ unsafe fn qicut_draw_workspace_contents(
         }
         if state.busy {
             qicut_draw_text(hdc, width - 150, height - 19, "WORKING…", QICUT_ACCENT);
+        }
+    }
+}
+
+fn qicut_draw_project_presence(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    width: i32,
+    participants: &[qicut_core::QiCutProjectPresenceParticipant],
+) {
+    if participants.is_empty() {
+        return;
+    }
+    const AVATAR_SIZE: i32 = 28;
+    const AVATAR_STEP: i32 = 22;
+    const AVATAR_TOP: i32 = 9;
+    const AVATAR_COLORS: [COLORREF; 6] = [
+        0x0000_9FF5,
+        0x0091_41E6,
+        0x00E1_BE1E,
+        0x00F0_738C,
+        0x0078_B432,
+        0x00E6_8C50,
+    ];
+    let overflow = participants.len().saturating_sub(3);
+    let visible = participants.len().min(3);
+    let count = visible + usize::from(overflow > 0);
+    let start_x = width - 330;
+    for index in 0..count {
+        let left = start_x + index as i32 * AVATAR_STEP;
+        let right = left + AVATAR_SIZE;
+        let color_index = participants
+            .get(index.min(visible.saturating_sub(1)))
+            .map_or(0, |participant| usize::from(participant.color_index));
+        let color = if overflow > 0 && index == count - 1 {
+            QICUT_ACCENT
+        } else {
+            AVATAR_COLORS[color_index.min(AVATAR_COLORS.len() - 1)]
+        };
+        let brush = unsafe { CreateSolidBrush(color) };
+        let pen = unsafe { CreatePen(PS_SOLID, 2, QICUT_PANEL) };
+        if brush.is_null() || pen.is_null() {
+            if !brush.is_null() {
+                unsafe { DeleteObject(brush.cast()) };
+            }
+            if !pen.is_null() {
+                unsafe { DeleteObject(pen.cast()) };
+            }
+            continue;
+        }
+        let old_brush = unsafe { SelectObject(hdc, brush.cast()) };
+        let old_pen = unsafe { SelectObject(hdc, pen.cast()) };
+        unsafe { Ellipse(hdc, left, AVATAR_TOP, right, AVATAR_TOP + AVATAR_SIZE) };
+        unsafe {
+            SelectObject(hdc, old_pen);
+            SelectObject(hdc, old_brush);
+            DeleteObject(pen.cast());
+            DeleteObject(brush.cast());
+        }
+        let label = if overflow > 0 && index == count - 1 {
+            format!("+{overflow}")
+        } else {
+            participants[index]
+                .display_name
+                .trim()
+                .chars()
+                .next()
+                .map(|character| character.to_uppercase().collect::<String>())
+                .unwrap_or_else(|| "?".to_owned())
+        };
+        let label_width = label
+            .chars()
+            .map(|character| if character.is_ascii() { 8 } else { 15 })
+            .sum::<i32>();
+        unsafe {
+            qicut_draw_text(
+                hdc,
+                left + (AVATAR_SIZE - label_width) / 2,
+                AVATAR_TOP + 6,
+                &label,
+                QICUT_TEXT,
+            );
         }
     }
 }
