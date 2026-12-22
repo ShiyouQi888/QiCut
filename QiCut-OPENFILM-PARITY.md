@@ -1,3 +1,5 @@
+2026-12-22 原生素材库文件夹逻辑模块化：将项目素材 bin 的层级路径/递归计数、当前文件夹导航、创建/改名/重挂/删除，以及批量素材移动编排从 `QiCutEditor.rs` 提取到 `QiCutMediaBinFolders.rs`。Win32 Paint/Window 继续调用编辑器窄包装，持久修改仍统一通过共享 `QiCutEditCommand` 事务。锁定离线 desktop 编译、严格 Clippy、格式、QiCut 源码命名和 diff 检查通过；未运行测试或桌面交互。
+
 2026-12-22 QiCut 原生语音录制模块化：将桌面端麦克风枚举、语音录制开始/停止/取消和录音落入时间线的编排从 `QiCutEditor.rs` 提取到 `QiCutAudioRecording.rs`，由编辑器保留窄包装接口；录制事务、revision 重试、取消与失败后保留 WAV 的行为不变。底层 Windows DirectShow/WAV 捕获仍归 `qicut-media::QiCutAudioRecording.rs` 管理。锁定离线桌面编译、严格 Clippy、格式、QiCut 源码命名和 diff 检查通过；未运行测试或录音设备交互。
 
 2026-12-22 OpenFilm caption CSS text alignment: static cue-level `text-align` declarations now accept left/center/right/start/end, including alignment inside WebVTT position/size boxes and caption regions. The renderer keeps cue geometry and vertical placement separate from text alignment, and uses the same ASS position for preview and export. MCP `engine.capabilities.caption_css_animations`, the caption API guide, and README describe the supported values and static-only boundary; `justify` and animated alignment remain unsupported.
