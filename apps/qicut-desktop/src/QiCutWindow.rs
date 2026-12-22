@@ -54,6 +54,8 @@ mod qicut_openfilm_project_import;
 mod qicut_paint;
 #[path = "QiCutProjectHub.rs"]
 mod qicut_project_hub;
+#[path = "QiCutProjectPresence.rs"]
+mod qicut_project_presence;
 #[path = "QiCutProjectVersionHistoryDialog.rs"]
 mod qicut_project_version_history_dialog;
 #[path = "QiCutSavedMediaNameDialog.rs"]

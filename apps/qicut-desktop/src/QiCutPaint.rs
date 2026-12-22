@@ -376,7 +376,7 @@ unsafe fn qicut_draw_workspace_contents(
                     QICUT_TEXT_MUTED,
                 );
             }
-            qicut_draw_project_presence(hdc, width, &state.project_presence_participants);
+            qicut_draw_project_presence(hdc, width, &state.project_presence.participants);
         }
         qicut_fill_rect(
             hdc,
