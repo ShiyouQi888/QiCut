@@ -7461,6 +7461,7 @@ fn qicut_parse_page_layer_visual(
             "background-size" => !qicut_page_background_size_list_is_supported(value),
             "background-position" => !qicut_page_background_position_list_is_supported(value),
             "box-shadow" => box_shadow_error.is_some(),
+            "filter" => false,
             "right"
             | "bottom"
             | "left"
