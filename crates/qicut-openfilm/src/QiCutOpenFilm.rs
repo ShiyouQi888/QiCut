@@ -20,6 +20,8 @@ mod qicut_openfilm_css_layout;
 mod qicut_openfilm_effect_library;
 #[path = "QiCutOpenFilmFilterAnimation.rs"]
 mod qicut_openfilm_filter_animation;
+#[path = "QiCutOpenFilmLettersText.rs"]
+mod qicut_openfilm_letters_text;
 #[path = "QiCutOpenFilmPageBorder.rs"]
 mod qicut_openfilm_page_border;
 #[path = "QiCutOpenFilmPageBox.rs"]
@@ -2006,6 +2008,11 @@ impl QiCutOpenFilmImporter {
             &mut page.nodes,
             page_duration_us,
         );
+        let letters_text = qicut_openfilm_letters_text::qicut_parse_letters_text(
+            &page.script_text,
+            &page.nodes,
+            page_duration_us,
+        );
         let spaced_text = qicut_openfilm_staggered_text::qicut_parse_spaced_text(
             &page.script_text,
             page_duration_us,
@@ -3946,6 +3953,13 @@ impl QiCutOpenFilmImporter {
             layers,
             spaced_text.as_ref(),
             page_duration_us,
+            used_ids,
+        );
+        let layers = qicut_openfilm_letters_text::qicut_expand_letters_text(
+            layers,
+            &letters_text,
+            page_duration_us,
+            page_height,
             used_ids,
         );
         if layers.is_empty() {

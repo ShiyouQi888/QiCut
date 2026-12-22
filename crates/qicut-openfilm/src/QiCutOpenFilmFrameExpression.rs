@@ -22,6 +22,28 @@ impl Parser<'_> {
     }
 
     fn expression(&mut self) -> Option<f64> {
+        let condition = self.sum()?;
+        if !self.consume(b"?") {
+            return Some(condition);
+        }
+        if self.depth >= 32 {
+            return None;
+        }
+        self.depth += 1;
+        let when_true = self.expression()?;
+        if !self.consume(b":") {
+            return None;
+        }
+        let when_false = self.expression()?;
+        self.depth -= 1;
+        Some(if condition == 0.0 {
+            when_false
+        } else {
+            when_true
+        })
+    }
+
+    fn sum(&mut self) -> Option<f64> {
         let mut value = self.term()?;
         loop {
             if self.consume(b"+") {

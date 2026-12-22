@@ -232,7 +232,7 @@ fn qicut_variables(
     Some(vars)
 }
 
-fn qicut_advances(text: &str, family: &str, weight: f64, size: f64) -> Vec<f64> {
+pub(super) fn qicut_advances(text: &str, family: &str, weight: f64, size: f64) -> Vec<f64> {
     use fontdb::{Family, Query, Weight};
     static FONTS: std::sync::OnceLock<fontdb::Database> = std::sync::OnceLock::new();
     let db = FONTS.get_or_init(|| {
