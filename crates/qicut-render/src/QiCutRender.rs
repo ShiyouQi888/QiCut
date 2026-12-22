@@ -10371,19 +10371,6 @@ fn qicut_layer_visual_geometry(
     let filter_command_budget =
         QICUT_RENDER_MAX_ANIMATED_FILTER_COMMANDS / filter_stage_count.max(1);
     let mut shadow_padding_inserted = false;
-    if let Some(blur_track) = blur_track.filter(|track| qicut_scalar_track_max(track) > 0.0) {
-        filters.push(QiCutVisualFilter::AnimatedGaussianBlur {
-            sigma_px: qicut_scalar_track_initial(blur_track, 0),
-            commands: qicut_filter_animation_commands(
-                blur_track,
-                0,
-                duration_us,
-                frame_rate,
-                &layer.id,
-                filter_command_budget,
-            )?,
-        });
-    }
     if let Some(glow_track) = glow_track.filter(|track| qicut_scalar_track_max(track) > 0.0) {
         filters.push(QiCutVisualFilter::Chain(format!(
             "format=rgba,pad={render_width}:{render_height}:{glow_padding}:{glow_padding}:color=black@0"
@@ -10419,16 +10406,34 @@ fn qicut_layer_visual_geometry(
             .into_iter()
             .map(QiCutVisualFilter::Chain),
     );
+    let mut blur_effect_seen = false;
     let mut drop_shadow_index = 0_usize;
     for effect in &visual.effects {
         match effect {
             QiCutEffect::GaussianBlur { sigma_px } => {
-                if blur_track.is_none() && *sigma_px > 0.0 {
+                if let Some(blur_track) =
+                    blur_track.filter(|track| qicut_scalar_track_max(track) > 0.0)
+                {
+                    if !blur_effect_seen {
+                        filters.push(QiCutVisualFilter::AnimatedGaussianBlur {
+                            sigma_px: qicut_scalar_track_initial(blur_track, 0),
+                            commands: qicut_filter_animation_commands(
+                                blur_track,
+                                0,
+                                duration_us,
+                                frame_rate,
+                                &layer.id,
+                                filter_command_budget,
+                            )?,
+                        });
+                    }
+                } else if blur_track.is_none() && *sigma_px > 0.0 {
                     filters.push(QiCutVisualFilter::Chain(format!(
                         "gblur=sigma={}",
                         qicut_decimal(*sigma_px)
                     )));
                 }
+                blur_effect_seen = true;
             }
             QiCutEffect::CssGlow { sigma_px } => {
                 if glow_track.is_none() && *sigma_px > 0.0 {
@@ -10564,6 +10569,21 @@ fn qicut_layer_visual_geometry(
                 }
             }
         }
+    }
+    if !blur_effect_seen
+        && let Some(blur_track) = blur_track.filter(|track| qicut_scalar_track_max(track) > 0.0)
+    {
+        filters.push(QiCutVisualFilter::AnimatedGaussianBlur {
+            sigma_px: qicut_scalar_track_initial(blur_track, 0),
+            commands: qicut_filter_animation_commands(
+                blur_track,
+                0,
+                duration_us,
+                frame_rate,
+                &layer.id,
+                filter_command_budget,
+            )?,
+        });
     }
     for track in drop_shadow_tracks.iter().skip(drop_shadow_index).flatten() {
         if !shadow_padding_inserted {

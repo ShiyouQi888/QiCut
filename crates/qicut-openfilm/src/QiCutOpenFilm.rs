@@ -18,6 +18,8 @@ mod qicut_openfilm_counters;
 mod qicut_openfilm_css_layout;
 #[path = "QiCutOpenFilmEffectLibrary.rs"]
 mod qicut_openfilm_effect_library;
+#[path = "QiCutOpenFilmFilterAnimation.rs"]
+mod qicut_openfilm_filter_animation;
 #[path = "QiCutOpenFilmPageBorder.rs"]
 mod qicut_openfilm_page_border;
 #[path = "QiCutOpenFilmPageBox.rs"]
@@ -125,6 +127,10 @@ pub use qicut_openfilm_export::{
     qicut_openfilm_export_composition_ids, qicut_openfilm_export_editable_composition_ids,
     qicut_openfilm_export_lut_ids, qicut_openfilm_export_role_lut_ctf,
     qicut_openfilm_export_role_lut_ctf_with_interpolation,
+};
+use qicut_openfilm_filter_animation::{
+    qicut_css_filter_effect_order, qicut_css_filter_effect_stack,
+    qicut_css_filter_merge_function_order,
 };
 use qicut_openfilm_fonts::{
     QiCutOpenFilmFontBudget, QiCutOpenFilmFontFiles, QiCutOpenFilmFontImport,
@@ -415,6 +421,12 @@ struct QiCutCssFilterKeyframe {
     timing: Option<QiCutCssAnimationTiming>,
 }
 
+#[derive(Default)]
+struct QiCutCssFilterAnimationTracks {
+    tracks: Vec<QiCutCssPropertyKeyframes>,
+    chain_order: Vec<QiCutAnimatedProperty>,
+}
+
 #[derive(Clone)]
 struct QiCutCssKeyframeMetadata {
     source_is_stroke_dashoffset: bool,
@@ -572,6 +584,7 @@ struct QiCutCssAnimationEffectTrack {
     track: QiCutAnimationTrack,
     relative_to_base: bool,
     from_filter_list: bool,
+    filter_chain_order: Vec<QiCutAnimatedProperty>,
 }
 
 impl QiCutCssAnimationEffect {
@@ -658,6 +671,7 @@ struct QiCutCssKeyframeOptions {
 struct QiCutCssVisualAnimations {
     tracks: Vec<QiCutAnimationTrack>,
     filter_list_properties: Vec<QiCutAnimatedProperty>,
+    filter_effect_stack: Option<Vec<QiCutEffect>>,
     orthographic_rotation: bool,
 }
 
@@ -1137,6 +1151,9 @@ impl QiCutOpenFilmImporter {
                     },
                     &mut scan.diagnostics,
                 );
+                if let Some(effects) = animation_result.filter_effect_stack.clone() {
+                    visual.effects = effects;
+                }
                 if animation_result.orthographic_rotation {
                     visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
                 }
@@ -1502,6 +1519,9 @@ impl QiCutOpenFilmImporter {
                     &mut scan.diagnostics,
                 )
             };
+            if let Some(effects) = animation_result.filter_effect_stack.clone() {
+                visual.effects = effects;
+            }
             if animation_result.orthographic_rotation {
                 visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
             }
@@ -2581,6 +2601,10 @@ impl QiCutOpenFilmImporter {
                 animation_context,
                 &mut page.diagnostics,
             );
+            if let Some(effects) = layer_animation_result.filter_effect_stack.clone() {
+                layer_visual.effects = effects.clone();
+                clip_visual.effects = effects;
+            }
             let background_gradient_animations = qicut_page_parse_background_gradient_animations(
                 element,
                 animation_declarations,
@@ -11306,12 +11330,11 @@ fn qicut_css_filter_lists_interpolate(
     left: &[(QiCutAnimatedProperty, QiCutValue)],
     right: &[(QiCutAnimatedProperty, QiCutValue)],
 ) -> bool {
-    let left = qicut_css_filter_function_signature(left);
-    let right = qicut_css_filter_function_signature(right);
-    if left == right {
-        return true;
-    }
-    left.len().max(right.len()) <= 1 && (left.is_empty() || right.is_empty())
+    let shared_length = left.len().min(right.len());
+    left.iter()
+        .zip(right)
+        .take(shared_length)
+        .all(|((left_property, _), (right_property, _))| left_property == right_property)
 }
 
 fn qicut_css_filter_discrete_switch_fraction(timing: QiCutCssAnimationTiming) -> f64 {
@@ -11362,14 +11385,14 @@ fn qicut_css_filter_animation_keyframe_tracks(
     stage_dimensions: (u32, u32),
     text_font_size_px: f64,
     default_timing: QiCutCssAnimationTiming,
-) -> Result<Vec<QiCutCssPropertyKeyframes>, String> {
+) -> Result<QiCutCssFilterAnimationTracks, String> {
     if definition.filter_keyframes_invalid {
         return Err(
             "the CSS filter keyframe list is invalid or mixes filter animation sources".to_owned(),
         );
     }
     if definition.filter_keyframes.is_empty() {
-        return Ok(Vec::new());
+        return Ok(QiCutCssFilterAnimationTracks::default());
     }
     let static_filter = declarations
         .iter()
@@ -11404,35 +11427,26 @@ fn qicut_css_filter_animation_keyframe_tracks(
     {
         states.push(QiCutCssFilterKeyframe {
             progress: 1.0,
-            functions: static_functions,
+            functions: static_functions.clone(),
             timing: None,
         });
     }
     if states.is_empty() {
-        return Ok(Vec::new());
+        return Ok(QiCutCssFilterAnimationTracks::default());
     }
 
-    let signatures = states
-        .iter()
-        .map(|state| qicut_css_filter_function_signature(&state.functions))
-        .collect::<Vec<_>>();
-    let same_signature = signatures.windows(2).all(|pair| pair[0] == pair[1]);
-    let only_single_function_lists = signatures.iter().all(|signature| signature.len() <= 1);
-    if !same_signature && !only_single_function_lists {
-        return Err(
-            "filter-list replacement is currently represented exactly only for unchanged function order or single-function list switches"
-                .to_owned(),
-        );
+    let mut order_sequences = Vec::with_capacity(states.len() + 1);
+    if !static_functions.is_empty() {
+        order_sequences.push(qicut_css_filter_function_signature(&static_functions));
     }
-
-    let mut properties = Vec::new();
-    for state in &states {
-        for (property, _) in &state.functions {
-            if !properties.contains(property) {
-                properties.push(*property);
-            }
-        }
-    }
+    order_sequences.extend(
+        states
+            .iter()
+            .filter(|state| !state.functions.is_empty())
+            .map(|state| qicut_css_filter_function_signature(&state.functions)),
+    );
+    let chain_order = qicut_css_filter_merge_function_order(&order_sequences)?;
+    let properties = chain_order.clone();
     let mut tracks = Vec::with_capacity(properties.len());
     for property in properties {
         let mut frames = Vec::<QiCutCssPropertyKeyframe>::new();
@@ -11522,7 +11536,10 @@ fn qicut_css_filter_animation_keyframe_tracks(
             });
         }
     }
-    Ok(tracks)
+    Ok(QiCutCssFilterAnimationTracks {
+        tracks,
+        chain_order,
+    })
 }
 
 fn qicut_css_filter_push_property_keyframe(
@@ -13287,6 +13304,43 @@ fn qicut_parse_css_visual_animations(
             diagnostics,
         ));
     }
+    let mut filter_effect_stack = None;
+    if animation_tracks
+        .iter()
+        .any(|animation_track| animation_track.from_filter_list)
+    {
+        let mut filter_order_sequences = Vec::new();
+        let static_filter_order = qicut_css_filter_effect_order(&context.base_visual.effects);
+        if !static_filter_order.is_empty() {
+            filter_order_sequences.push(static_filter_order);
+        }
+        let mut collected_animation_indexes = HashSet::new();
+        for animation_track in &animation_tracks {
+            if animation_track.from_filter_list
+                && !animation_track.filter_chain_order.is_empty()
+                && collected_animation_indexes.insert(animation_track.effect.animation_index)
+            {
+                filter_order_sequences.push(animation_track.filter_chain_order.clone());
+            }
+        }
+        let ordered_filter_properties =
+            qicut_css_filter_merge_function_order(&filter_order_sequences);
+        let effect_stack = ordered_filter_properties
+            .and_then(|order| qicut_css_filter_effect_stack(&context.base_visual.effects, &order));
+        match effect_stack {
+            Ok(effects) => filter_effect_stack = Some(effects),
+            Err(message) => {
+                qicut_css_animation_warning(
+                    element,
+                    diagnostics,
+                    &format!(
+                        "CSS filter-list animation was not converted because the native filter chain is incompatible: {message}"
+                    ),
+                );
+                animation_tracks.retain(|animation_track| !animation_track.from_filter_list);
+            }
+        }
+    }
     let mut properties = Vec::new();
     for animation_track in &animation_tracks {
         if !properties.contains(&animation_track.track.property) {
@@ -13396,6 +13450,7 @@ fn qicut_parse_css_visual_animations(
             )
         });
     parsed.filter_list_properties = filter_list_properties;
+    parsed.filter_effect_stack = filter_effect_stack;
     parsed
 }
 
@@ -14205,6 +14260,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
         );
     }
     *orthographic_rotation |= definition.orthographic_rotation;
+    let mut filter_chain_order = Vec::new();
     let (animation_property_tracks, filter_list_properties) =
         if !definition.filter_keyframes.is_empty() || definition.filter_keyframes_invalid {
             match qicut_css_filter_animation_keyframe_tracks(
@@ -14214,8 +14270,10 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 context.text_font_size_px,
                 timing,
             ) {
-                Ok(filter_tracks) => {
-                    let filter_list_properties = filter_tracks
+                Ok(filter_animation_tracks) => {
+                    filter_chain_order = filter_animation_tracks.chain_order;
+                    let filter_list_properties = filter_animation_tracks
+                        .tracks
                         .iter()
                         .map(|track| track.property)
                         .collect::<Vec<_>>();
@@ -14225,7 +14283,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                         .filter(|track| !filter_list_properties.contains(&track.property))
                         .cloned()
                         .collect::<Vec<_>>();
-                    tracks.extend(filter_tracks);
+                    tracks.extend(filter_animation_tracks.tracks);
                     (tracks, filter_list_properties)
                 }
                 Err(message) => {
@@ -14532,6 +14590,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                     },
                     relative_to_base: false,
                     from_filter_list: false,
+                    filter_chain_order: Vec::new(),
                 });
             }
             Some(_) => {}
@@ -15404,6 +15463,11 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 },
                 relative_to_base: css_track.relative_to_base,
                 from_filter_list: filter_list_properties.contains(&css_track.property),
+                filter_chain_order: if filter_list_properties.contains(&css_track.property) {
+                    filter_chain_order.clone()
+                } else {
+                    Vec::new()
+                },
             });
         }
     }
@@ -19437,6 +19501,10 @@ async fn qicut_append_static_page_pseudo_layers(
                 &background_paints,
                 diagnostics,
             );
+            if let Some(effects) = animation_result.filter_effect_stack.clone() {
+                visual.effects = effects.clone();
+                clip_visual.effects = effects;
+            }
             if animation_result.orthographic_rotation {
                 visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
                 clip_visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
