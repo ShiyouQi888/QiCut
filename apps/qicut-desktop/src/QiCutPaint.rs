@@ -8965,13 +8965,7 @@ unsafe fn qicut_draw_timeline(
         if right >= 1000 {
             let summary_duration_us =
                 super::qicut_timeline::qicut_timeline_display_duration_us(sequence);
-            let summary_duration = super::qicut_workspace_layout::qicut_timecode(
-                summary_duration_us,
-                (
-                    sequence.frame_rate.numerator,
-                    sequence.frame_rate.denominator,
-                ),
-            );
+            let summary_duration = qicut_format_duration(summary_duration_us);
             let summary = format!(
                 "{}  ·  {}  ·  {summary_duration}",
                 sequence_name, track_summary
@@ -9696,9 +9690,21 @@ fn qicut_format_timecode(time_us: u64) -> String {
     let minutes = (total_seconds / 60) % 60;
     let hours = total_seconds / 3_600;
     if hours > 0 {
-        format!("{hours:02}:{minutes:02}:{seconds:02}")
+        format!("{hours}:{minutes:02}:{seconds:02}")
     } else {
-        format!("{minutes:02}:{seconds:02}")
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+fn qicut_format_duration(time_us: u64) -> String {
+    let total_seconds = time_us / 1_000_000;
+    let seconds = total_seconds % 60;
+    let minutes = (total_seconds / 60) % 60;
+    let hours = total_seconds / 3_600;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{}:{seconds:02}", total_seconds / 60)
     }
 }
 
