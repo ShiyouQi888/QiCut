@@ -10011,7 +10011,7 @@ fn qicut_parse_css_keyframes(
         let mut filter_keyframes_invalid = false;
         let mut has_filter_list_keyframes = false;
         let mut has_custom_filter_keyframes = false;
-        let mut box_shadow_properties = Vec::new();
+        let mut box_shadow_list_lengths = Vec::new();
         for (_, declaration_text) in qicut_css_blocks(&body_without_mask_metadata) {
             let keyframe_declarations = qicut_parse_css_declarations(declaration_text);
             let mut declarations = root_custom_properties.to_vec();
@@ -10037,14 +10037,10 @@ fn qicut_parse_css_keyframes(
                 let shadow_count = if shadow_value.trim().eq_ignore_ascii_case("none") {
                     0
                 } else {
-                    layers.len().min(8)
+                    layers.len()
                 };
-                for index in 0..shadow_count {
-                    if let Some(property) = QiCutAnimatedProperty::drop_shadow_at(8 + index)
-                        && !box_shadow_properties.contains(&property)
-                    {
-                        box_shadow_properties.push(property);
-                    }
+                if !box_shadow_list_lengths.contains(&shadow_count) {
+                    box_shadow_list_lengths.push(shadow_count);
                 }
             }
             if let Some((_, filter_value)) = declarations
@@ -10065,6 +10061,26 @@ fn qicut_parse_css_keyframes(
                 }
             }
         }
+        let (box_shadow_properties, box_shadow_keyframes_invalid) =
+            match qicut_openfilm_page_shadow::qicut_page_box_shadow_animation_track_count(
+                &box_shadow_list_lengths,
+            ) {
+                Ok(track_count) => (
+                    (0..track_count)
+                        .filter_map(|index| QiCutAnimatedProperty::drop_shadow_at(8 + index))
+                        .collect::<Vec<_>>(),
+                    false,
+                ),
+                Err(message) => {
+                    qicut_push_diagnostic(
+                        diagnostics,
+                        "unsupported_css_box_shadow_keyframe",
+                        1,
+                        format!("@keyframes {name} box-shadow was not converted: {message}."),
+                    );
+                    (Vec::new(), true)
+                }
+            };
         if has_filter_list_keyframes && has_custom_filter_keyframes {
             filter_keyframes_invalid = true;
         }
@@ -10289,6 +10305,7 @@ fn qicut_parse_css_keyframes(
                     .iter()
                     .any(|(property, _)| property == "box-shadow")
                     && !box_shadow_properties.is_empty()
+                    && !box_shadow_keyframes_invalid
                 {
                     let shadow_value = declarations
                         .iter()
@@ -11071,17 +11088,7 @@ fn qicut_css_box_shadow_animation_baseline(
         qicut_page_css_value(declarations, "color").unwrap_or("black"),
     )
     .ok()
-    .and_then(|effects| {
-        let aligned_index = if effects.len() <= index
-            && !effects.is_empty()
-            && (index + 1).is_multiple_of(effects.len())
-        {
-            index % effects.len()
-        } else {
-            index
-        };
-        effects.get(aligned_index).cloned()
-    })
+    .and_then(|effects| (!effects.is_empty()).then(|| effects[index % effects.len()].clone()))
     .and_then(|effect| qicut_css_drop_shadow_effect_value(effect).ok())
     .unwrap_or_else(qicut_css_transparent_drop_shadow)
 }
