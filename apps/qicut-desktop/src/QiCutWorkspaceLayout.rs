@@ -91,6 +91,9 @@ pub(super) const QICUT_MEDIA_CARD_RADIUS_PX: i32 = 10;
 pub(super) const QICUT_MEDIA_DURATION_BADGE_RADIUS_PX: i32 = 5;
 pub(super) const QICUT_WORKSPACE_PANEL_CORNER_DIAMETER_PX: i32 = 16;
 pub(super) const QICUT_WORKSPACE_TAB_BOTTOM: i32 = 92;
+pub(super) const QICUT_CLIP_MOTION_SLOT_TOP: i32 = 432;
+pub(super) const QICUT_CLIP_MOTION_SLOT_HEIGHT: i32 = 22;
+pub(super) const QICUT_CLIP_MOTION_SLOT_GAP: i32 = 4;
 pub(super) const QICUT_TRANSFORM_COLOR_SLIDER_TOP: i32 = 326;
 pub(super) const QICUT_TRANSFORM_COLOR_SLIDER_ROW_HEIGHT: i32 = 31;
 pub(super) const QICUT_LAYER_PROJECTION_TOP: i32 = 552;
@@ -211,6 +214,26 @@ pub(super) fn qicut_speed_preset_bounds(left: i32, right: i32, index: usize) -> 
         right: (button_left + button_width).min(inner_right),
         bottom: QICUT_SPEED_PRESET_TOP + QICUT_SPEED_PRESET_HEIGHT,
     }
+}
+
+pub(super) fn qicut_clip_motion_slot_bounds(left: i32, right: i32, index: usize) -> RECT {
+    let index = index.min(2) as i32;
+    let available_width = (right - left - 24).max(3);
+    let slot_width = ((available_width - 2 * QICUT_CLIP_MOTION_SLOT_GAP) / 3).max(1);
+    let slot_left = left + 12 + index * (slot_width + QICUT_CLIP_MOTION_SLOT_GAP);
+    RECT {
+        left: slot_left,
+        top: QICUT_CLIP_MOTION_SLOT_TOP,
+        right: (slot_left + slot_width).min(right - 12),
+        bottom: QICUT_CLIP_MOTION_SLOT_TOP + QICUT_CLIP_MOTION_SLOT_HEIGHT,
+    }
+}
+
+pub(super) fn qicut_clip_motion_slot_at(left: i32, right: i32, x: i32, y: i32) -> Option<usize> {
+    (0..3).find(|index| {
+        let bounds = qicut_clip_motion_slot_bounds(left, right, *index);
+        (bounds.left..bounds.right).contains(&x) && (bounds.top..bounds.bottom).contains(&y)
+    })
 }
 
 pub(super) fn qicut_transform_field_bounds(left: i32, right: i32, index: usize) -> RECT {

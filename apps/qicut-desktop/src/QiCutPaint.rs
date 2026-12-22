@@ -2,10 +2,10 @@ use std::{collections::HashMap, ffi::c_void, mem::size_of, path::Path, sync::Onc
 
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutAudioRole, QiCutCanvasBoard, QiCutCanvasNode,
-    QiCutCanvasNodeKind, QiCutClip, QiCutClipSource, QiCutEffect, QiCutFaceRetouchParameter,
-    QiCutProject, QiCutRational, QiCutReviewRegion, QiCutSequence, QiCutTimelineMarkerColor,
-    QiCutTimelineMovePreset, QiCutTrack, QiCutTrackKind, QiCutTransformProjection,
-    qicut_timeline_marker_position_us,
+    QiCutCanvasNodeKind, QiCutClip, QiCutClipMotionSlot, QiCutClipSource, QiCutEffect,
+    QiCutFaceRetouchParameter, QiCutProject, QiCutRational, QiCutReviewRegion, QiCutSequence,
+    QiCutTimelineMarkerColor, QiCutTimelineMovePreset, QiCutTrack, QiCutTrackKind,
+    QiCutTransformProjection, qicut_clip_motion_preset_catalog, qicut_timeline_marker_position_us,
 };
 use windows_sys::Win32::{
     Foundation::{COLORREF, POINT, RECT},
@@ -4370,13 +4370,17 @@ unsafe fn qicut_draw_inspector_content(
                 super::qicut_editor::QiCutDesktopInspectorMode::Audio
                 | super::qicut_editor::QiCutDesktopInspectorMode::Speed => {}
                 super::qicut_editor::QiCutDesktopInspectorMode::Animation => {
-                    qicut_draw_text(
-                        hdc,
-                        left + 16,
-                        440,
-                        "ANIMATION · Set adds a playhead keyframe",
-                        QICUT_TEXT_MUTED,
-                    );
+                    if supports_visual && !state.composition_layer_animation_target {
+                        qicut_draw_clip_motion_slots(hdc, clip, left, right);
+                    } else {
+                        qicut_draw_text(
+                            hdc,
+                            left + 16,
+                            440,
+                            "ANIMATION · Set adds a playhead keyframe",
+                            QICUT_TEXT_MUTED,
+                        );
+                    }
                     if state.composition_layer_animation_target
                         && let Some(projection) = qicut_editor::
                             qicut_selected_composition_layer_transform_projection_in_state(state)
@@ -4589,6 +4593,54 @@ unsafe fn qicut_draw_inspector_content(
             }
         }
     }
+}
+
+unsafe fn qicut_draw_clip_motion_slots(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    clip: &QiCutClip,
+    left: i32,
+    right: i32,
+) {
+    for (index, (slot, label)) in [
+        (QiCutClipMotionSlot::In, "In"),
+        (QiCutClipMotionSlot::Out, "Out"),
+        (QiCutClipMotionSlot::Loop, "Loop"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bounds =
+            super::qicut_workspace_layout::qicut_clip_motion_slot_bounds(left, right, index);
+        let active = clip.motion_presets.iter().find(|state| state.slot == slot);
+        let value = active.map_or_else(
+            || format!("{label} +"),
+            |state| {
+                let name = qicut_clip_motion_preset_name(&state.preset_id).unwrap_or("Preset");
+                format!("{label}: {}", qicut_canvas_truncate(name, 8))
+            },
+        );
+        unsafe {
+            qicut_draw_inspector_button(
+                hdc,
+                bounds,
+                &value,
+                if active.is_some() {
+                    QICUT_ACCENT
+                } else {
+                    QICUT_TEXT_MUTED
+                },
+            );
+        }
+    }
+}
+
+fn qicut_clip_motion_preset_name(preset_id: &str) -> Option<&'static str> {
+    static PRESETS: OnceLock<Vec<qicut_project::QiCutClipMotionPresetDescriptor>> = OnceLock::new();
+    PRESETS
+        .get_or_init(qicut_clip_motion_preset_catalog)
+        .iter()
+        .find(|preset| preset.id == preset_id)
+        .map(|preset| preset.name)
 }
 
 unsafe fn qicut_draw_canvas_inspector(

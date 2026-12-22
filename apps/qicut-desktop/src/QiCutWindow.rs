@@ -18,6 +18,8 @@ mod qicut_canvas_viewport;
 mod qicut_caption_browser;
 #[path = "QiCutCaptionTranslationDialog.rs"]
 mod qicut_caption_translation_dialog;
+#[path = "QiCutClipMotionInspector.rs"]
+mod qicut_clip_motion_inspector;
 #[path = "QiCutColorBalanceView.rs"]
 mod qicut_color_balance_view;
 #[path = "QiCutColorMatchView.rs"]
@@ -16236,6 +16238,31 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             unsafe { InvalidateRect(hwnd, null(), 0) };
             return true;
         }
+    }
+    if inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Animation
+        && visual_properties
+        && !qicut_editor::qicut_selected_composition_layer_animation_target()
+        && let Some(slot_index) =
+            qicut_workspace_layout::qicut_clip_motion_slot_at(left, right, x, y)
+    {
+        let slot = match slot_index {
+            0 => QiCutClipMotionSlot::In,
+            1 => QiCutClipMotionSlot::Out,
+            2 => QiCutClipMotionSlot::Loop,
+            _ => return true,
+        };
+        let bounds = qicut_workspace_layout::qicut_clip_motion_slot_bounds(left, right, slot_index);
+        let point = POINT {
+            x: bounds.left,
+            y: bounds.bottom,
+        };
+        if let Err(error) =
+            qicut_clip_motion_inspector::qicut_show_clip_motion_slot_menu(hwnd, point, slot)
+        {
+            qicut_set_status(format!("Clip motion menu failed: {error}"));
+        }
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return true;
     }
     let reset_section_top = match inspector_mode {
         qicut_editor::QiCutDesktopInspectorMode::Color => Some(96),
