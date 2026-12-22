@@ -68,7 +68,10 @@ impl Parser<'_> {
         }
         if self.consume(b"(") {
             let value = self.expression()?;
-            return self.consume(b")").then_some(value);
+            if !self.consume(b")") {
+                return None;
+            }
+            return self.power_suffix(value);
         }
         self.input = self.input.trim_ascii_start();
         let mut length = 0;
@@ -88,7 +91,7 @@ impl Parser<'_> {
         let name = std::str::from_utf8(&self.input[..length]).ok()?;
         self.input = &self.input[length..];
         if let Ok(value) = name.parse::<f64>() {
-            return Some(value);
+            return self.power_suffix(value);
         }
         if self.consume(b"(") {
             let mut arguments = Vec::with_capacity(4);
@@ -105,9 +108,9 @@ impl Parser<'_> {
                 }
                 break;
             }
-            return qicut_math_function(name, &arguments);
+            return self.power_suffix(qicut_math_function(name, &arguments)?);
         }
-        match name {
+        let value = match name {
             "Math.E" => Some(std::f64::consts::E),
             "Math.LN10" => Some(std::f64::consts::LN_10),
             "Math.LN2" => Some(std::f64::consts::LN_2),
@@ -117,6 +120,15 @@ impl Parser<'_> {
             "Math.SQRT1_2" => Some(std::f64::consts::FRAC_1_SQRT_2),
             "Math.SQRT2" => Some(std::f64::consts::SQRT_2),
             _ => self.variables.get(name).copied(),
+        }?;
+        self.power_suffix(value)
+    }
+
+    fn power_suffix(&mut self, base: f64) -> Option<f64> {
+        if self.consume(b"**") {
+            Some(base.powf(self.factor()?))
+        } else {
+            Some(base)
         }
     }
 }
