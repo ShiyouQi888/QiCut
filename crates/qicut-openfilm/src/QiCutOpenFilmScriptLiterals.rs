@@ -2,7 +2,7 @@
 use super::QiCutOpenFilmNode;
 use qicut_project::{QiCutAnimatedProperty, QiCutAnimationTrack, QiCutValue};
 
-/// Convert recognized opacity and translation expressions inside frame(t).
+/// Convert recognized opacity and transform expressions inside frame(t).
 /// Other JavaScript remains unexecuted and retains the import diagnostic.
 pub(super) fn qicut_apply_frame_assignments(
     script: &str,
@@ -201,7 +201,7 @@ pub(super) fn qicut_apply_frame_assignments(
         } else {
             return;
         };
-        let track = match property.trim() {
+        let tracks = match property.trim() {
             "textContent" => {
                 if !qicut_helpers_supported(value, &declarations, &compact_script) {
                     return;
@@ -213,7 +213,7 @@ pub(super) fn qicut_apply_frame_assignments(
                 ) else {
                     return;
                 };
-                track
+                vec![track]
             }
             "strokeDashoffset" => {
                 let Some(expression) = value
@@ -241,7 +241,7 @@ pub(super) fn qicut_apply_frame_assignments(
                 ) else {
                     return;
                 };
-                track
+                vec![track]
             }
             "opacity" => {
                 let Some(expression) = value
@@ -254,10 +254,10 @@ pub(super) fn qicut_apply_frame_assignments(
                 if let Some(envelope) =
                     super::qicut_openfilm_opacity::QiCutOpacityEnvelope::parse(expression)
                 {
-                    QiCutAnimationTrack {
+                    vec![QiCutAnimationTrack {
                         property: QiCutAnimatedProperty::Opacity,
                         keyframes: envelope.keyframes(duration_us),
-                    }
+                    }]
                 } else {
                     if !qicut_helpers_supported(expression, &declarations, &compact_script) {
                         return;
@@ -270,41 +270,55 @@ pub(super) fn qicut_apply_frame_assignments(
                     ) else {
                         return;
                     };
-                    track
+                    vec![track]
                 }
             }
             "transform" => {
                 if let Some(track) =
                     super::qicut_openfilm_motion::qicut_translation(value, duration_us)
                 {
-                    track
+                    vec![track]
                 } else {
                     if !qicut_helpers_supported(value, &declarations, &compact_script) {
                         return;
                     }
-                    let Some(track) = super::qicut_openfilm_frame_expression::qicut_sample(
-                        value,
-                        &declarations,
-                        QiCutAnimatedProperty::Position,
-                        duration_us,
-                    ) else {
-                        return;
-                    };
-                    track
+                    if let Some(tracks) =
+                        super::qicut_openfilm_frame_expression::qicut_sample_transform(
+                            value,
+                            &declarations,
+                            duration_us,
+                        )
+                    {
+                        tracks
+                    } else {
+                        let Some(track) = super::qicut_openfilm_frame_expression::qicut_sample(
+                            value,
+                            &declarations,
+                            QiCutAnimatedProperty::Position,
+                            duration_us,
+                        ) else {
+                            return;
+                        };
+                        vec![track]
+                    }
                 }
             }
             _ => return,
         };
-        if duration_us == 0
-            || assignments
+        if duration_us == 0 {
+            return;
+        }
+        for track in tracks {
+            if assignments
                 .iter()
                 .any(|(previous, existing): &(String, QiCutAnimationTrack)| {
                     previous == &id && existing.property == track.property
                 })
-        {
-            return;
+            {
+                return;
+            }
+            assignments.push((id.clone(), track));
         }
-        assignments.push((id, track));
     }
     let mut motion = Vec::new();
     for (id, (x, y)) in point_axes {
