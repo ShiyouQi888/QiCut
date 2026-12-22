@@ -912,11 +912,11 @@ impl QiCutTrack {
             QICUT_TRACK_HEIGHT_MIN_PX
         } else {
             self.timeline_height_px.unwrap_or(match self.kind {
-                QiCutTrackKind::Video if track_index == 0 => 52,
-                QiCutTrackKind::Video => 52,
-                QiCutTrackKind::Audio => 52,
-                QiCutTrackKind::Overlay => 52,
-                QiCutTrackKind::Captions => 52,
+                QiCutTrackKind::Video if track_index == 0 => 56,
+                QiCutTrackKind::Video => 56,
+                QiCutTrackKind::Audio => 56,
+                QiCutTrackKind::Overlay => 56,
+                QiCutTrackKind::Captions => 56,
             })
         }
     }
@@ -924,16 +924,16 @@ impl QiCutTrack {
     pub fn height_for_preset(&self, track_index: usize, preset: QiCutTrackHeightPreset) -> u16 {
         let height = match (self.kind, preset) {
             (QiCutTrackKind::Video, QiCutTrackHeightPreset::Small) => 36,
-            (QiCutTrackKind::Video, QiCutTrackHeightPreset::Medium) => 52,
+            (QiCutTrackKind::Video, QiCutTrackHeightPreset::Medium) => 56,
             (QiCutTrackKind::Video, QiCutTrackHeightPreset::Large) => 96,
             (QiCutTrackKind::Audio, QiCutTrackHeightPreset::Small) => 30,
-            (QiCutTrackKind::Audio, QiCutTrackHeightPreset::Medium) => 52,
+            (QiCutTrackKind::Audio, QiCutTrackHeightPreset::Medium) => 56,
             (QiCutTrackKind::Audio, QiCutTrackHeightPreset::Large) => 80,
             (QiCutTrackKind::Overlay, QiCutTrackHeightPreset::Small) => 28,
-            (QiCutTrackKind::Overlay, QiCutTrackHeightPreset::Medium) => 52,
+            (QiCutTrackKind::Overlay, QiCutTrackHeightPreset::Medium) => 56,
             (QiCutTrackKind::Overlay, QiCutTrackHeightPreset::Large) => 96,
             (QiCutTrackKind::Captions, QiCutTrackHeightPreset::Small) => 30,
-            (QiCutTrackKind::Captions, QiCutTrackHeightPreset::Medium) => 52,
+            (QiCutTrackKind::Captions, QiCutTrackHeightPreset::Medium) => 56,
             (QiCutTrackKind::Captions, QiCutTrackHeightPreset::Large) => 80,
         };
         if self.kind == QiCutTrackKind::Video && track_index == 0 {
