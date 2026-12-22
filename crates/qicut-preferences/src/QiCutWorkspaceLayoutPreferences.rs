@@ -23,6 +23,9 @@ pub struct QiCutWorkspaceLayoutPreferences {
     pub media_panel_percent_tenths: u16,
     pub inspector_panel_percent_tenths: u16,
     pub wide_inspector_panel_percent_tenths: u16,
+    /// Optional custom timeline panel height in physical client pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline_panel_height_px: Option<u16>,
 }
 
 impl Default for QiCutWorkspaceLayoutPreferences {
@@ -31,6 +34,7 @@ impl Default for QiCutWorkspaceLayoutPreferences {
             media_panel_percent_tenths: 280,
             inspector_panel_percent_tenths: 220,
             wide_inspector_panel_percent_tenths: 340,
+            timeline_panel_height_px: None,
         }
     }
 }
@@ -141,9 +145,12 @@ fn qicut_validate_workspace_layout_preferences(
     if !(50..=450).contains(&preferences.media_panel_percent_tenths)
         || !(50..=420).contains(&preferences.inspector_panel_percent_tenths)
         || !(50..=500).contains(&preferences.wide_inspector_panel_percent_tenths)
+        || preferences
+            .timeline_panel_height_px
+            .is_some_and(|height| !(150..=16_384).contains(&height))
     {
         return Err(QiCutPreferencesError::InvalidWorkspaceLayout(
-            "panel proportions are outside their supported ranges".to_owned(),
+            "panel proportions or timeline height are outside their supported ranges".to_owned(),
         ));
     }
     Ok(())

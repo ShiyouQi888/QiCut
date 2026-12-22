@@ -33,6 +33,13 @@ static QICUT_TIMELINE_PANEL_HEIGHT_PX: AtomicI32 =
 static QICUT_TIMELINE_CLIENT_HEIGHT_PX: AtomicI32 = AtomicI32::new(900);
 static QICUT_TIMELINE_HEIGHT_CUSTOM: AtomicBool = AtomicBool::new(false);
 
+pub(super) fn qicut_load_saved_timeline_panel_height(height_px: Option<i32>) {
+    if let Some(height_px) = height_px {
+        QICUT_TIMELINE_PANEL_HEIGHT_PX.store(height_px, Ordering::Relaxed);
+        QICUT_TIMELINE_HEIGHT_CUSTOM.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Keep the initial workspace proportions while retaining a user's splitter adjustment.
 pub(super) fn qicut_resize_timeline_for_window(client_height: i32) {
     QICUT_TIMELINE_CLIENT_HEIGHT_PX.store(client_height.max(0), Ordering::Relaxed);
@@ -72,7 +79,7 @@ pub(super) fn qicut_timeline_panel_height_px() -> i32 {
 
 pub(super) fn qicut_set_timeline_panel_height_px(height_px: i32) {
     QICUT_TIMELINE_HEIGHT_CUSTOM.store(true, Ordering::Relaxed);
-    QICUT_TIMELINE_PANEL_HEIGHT_PX.store(height_px.max(150), Ordering::Relaxed);
+    QICUT_TIMELINE_PANEL_HEIGHT_PX.store(height_px.clamp(150, 16_384), Ordering::Relaxed);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

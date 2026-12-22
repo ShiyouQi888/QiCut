@@ -24,6 +24,7 @@ static QICUT_WORKSPACE_INSPECTOR_PANEL_PERCENT_TENTHS: AtomicI32 =
     AtomicI32::new(QICUT_WORKSPACE_INSPECTOR_PANEL_PERCENT_TENTHS_DEFAULT);
 static QICUT_WORKSPACE_WIDE_INSPECTOR_PANEL_PERCENT_TENTHS: AtomicI32 =
     AtomicI32::new(QICUT_WORKSPACE_WIDE_INSPECTOR_PANEL_PERCENT_TENTHS_DEFAULT);
+static QICUT_WORKSPACE_TIMELINE_PANEL_HEIGHT_PX: AtomicI32 = AtomicI32::new(0);
 static QICUT_WORKSPACE_SPLITTER_DRAG: AtomicU8 = AtomicU8::new(QICUT_WORKSPACE_SPLITTER_IDLE);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,6 +42,9 @@ pub(super) fn qicut_workspace_splitter_initialize() -> Result<(), String> {
                 format!("workspace layout preferences could not be loaded: {error}")
             })?;
             qicut_workspace_splitter_store_percentages(preferences);
+            super::qicut_timeline::qicut_load_saved_timeline_panel_height(
+                preferences.timeline_panel_height_px.map(i32::from),
+            );
             Ok(())
         })
         .clone()
@@ -165,6 +169,13 @@ pub(super) fn qicut_workspace_splitter_finish() -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn qicut_workspace_splitter_save_timeline_panel_height(
+    height_px: i32,
+) -> Result<(), String> {
+    QICUT_WORKSPACE_TIMELINE_PANEL_HEIGHT_PX.store(height_px.clamp(150, 16_384), Ordering::Relaxed);
+    qicut_workspace_splitter_save()
+}
+
 fn qicut_workspace_splitter_save() -> Result<(), String> {
     let store = QiCutWorkspaceLayoutStore::for_current_user()
         .map_err(|error| format!("workspace layout preferences unavailable: {error}"))?;
@@ -176,6 +187,12 @@ fn qicut_workspace_splitter_save() -> Result<(), String> {
                 .load(Ordering::Relaxed) as u16,
             wide_inspector_panel_percent_tenths: QICUT_WORKSPACE_WIDE_INSPECTOR_PANEL_PERCENT_TENTHS
                 .load(Ordering::Relaxed) as u16,
+            timeline_panel_height_px: match QICUT_WORKSPACE_TIMELINE_PANEL_HEIGHT_PX
+                .load(Ordering::Relaxed)
+            {
+                0 => None,
+                height => Some(height as u16),
+            },
         })
         .map_err(|error| format!("workspace layout preferences could not be saved: {error}"))
 }
@@ -191,6 +208,10 @@ fn qicut_workspace_splitter_store_percentages(preferences: QiCutWorkspaceLayoutP
     );
     QICUT_WORKSPACE_WIDE_INSPECTOR_PANEL_PERCENT_TENTHS.store(
         i32::from(preferences.wide_inspector_panel_percent_tenths),
+        Ordering::Relaxed,
+    );
+    QICUT_WORKSPACE_TIMELINE_PANEL_HEIGHT_PX.store(
+        i32::from(preferences.timeline_panel_height_px.unwrap_or_default()),
         Ordering::Relaxed,
     );
 }

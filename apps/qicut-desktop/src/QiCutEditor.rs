@@ -14379,7 +14379,7 @@ pub(super) fn qicut_update_timeline_panel_resize(cursor_y: i32, client_height: i
     let Some(resize) = state.timeline_panel_resize.as_mut() else {
         return;
     };
-    let maximum_height_px = (client_height - 156).max(150);
+    let maximum_height_px = (client_height - 156).clamp(150, 16_384);
     let delta = resize.start_y.saturating_sub(cursor_y);
     resize.current_height_px = resize
         .original_height_px
@@ -14389,11 +14389,16 @@ pub(super) fn qicut_update_timeline_panel_resize(cursor_y: i32, client_height: i
     qicut_clamp_timeline_track_scroll(&mut state);
 }
 
-pub(super) fn qicut_finish_timeline_panel_resize(cursor_y: i32, client_height: i32) {
+pub(super) fn qicut_finish_timeline_panel_resize(
+    cursor_y: i32,
+    client_height: i32,
+) -> Result<(), String> {
     qicut_update_timeline_panel_resize(cursor_y, client_height);
+    let height_px = super::qicut_timeline::qicut_timeline_panel_height_px();
     if let Some(mut state) = qicut_lock_state() {
         state.timeline_panel_resize = None;
     }
+    super::qicut_workspace_splitters::qicut_workspace_splitter_save_timeline_panel_height(height_px)
 }
 
 pub(super) fn qicut_cancel_timeline_panel_resize() {

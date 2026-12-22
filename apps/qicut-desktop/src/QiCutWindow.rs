@@ -2408,11 +2408,16 @@ unsafe extern "system" fn qicut_window_proc(
                 if qicut_editor::qicut_timeline_panel_resize_active() {
                     let mut client = RECT::default();
                     GetClientRect(hwnd, &mut client);
-                    qicut_editor::qicut_finish_timeline_panel_resize(
+                    let result = qicut_editor::qicut_finish_timeline_panel_resize(
                         ((lparam >> 16) as i16) as i32,
                         client.bottom,
                     );
                     ReleaseCapture();
+                    if let Err(error) = result {
+                        qicut_set_status(format!(
+                            "Timeline panel size changed but could not be saved: {error}"
+                        ));
+                    }
                     qicut_layout_timeline_dependent_controls(hwnd);
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
