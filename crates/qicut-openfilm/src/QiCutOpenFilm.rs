@@ -2370,6 +2370,7 @@ impl QiCutOpenFilmImporter {
                 &layout_font_database,
                 &layer_visual,
             );
+            let child_static_opacity = layer_visual.opacity;
             if let Some(group) = flattened_group {
                 if group.full_size_svg {
                     layer_visual.x_px = group.position.0;
@@ -2517,6 +2518,10 @@ impl QiCutOpenFilmImporter {
             .ok()
             .flatten()
             .unwrap_or(0.0);
+            let mut animation_base_visual = clip_visual.clone();
+            if flattened_group.is_some() {
+                animation_base_visual.opacity = child_static_opacity;
+            }
             let animation_context = QiCutCssAnimationContext {
                 keyframes: node_css_keyframes,
                 clip_duration_us: page_duration_us,
@@ -2525,7 +2530,7 @@ impl QiCutOpenFilmImporter {
                 stage_dimensions: (page_width, page_height),
                 base_dimensions: clip_path_base_dimensions,
                 transform_reference_dimensions,
-                base_visual: &clip_visual,
+                base_visual: &animation_base_visual,
                 clip_path_base_geometry,
                 static_transform,
                 allow_text_color: has_text && !is_svg && !is_image,
@@ -2585,6 +2590,17 @@ impl QiCutOpenFilmImporter {
                 );
             }
             let mut layer_animations = layer_animation_result.tracks;
+            if let Some(group) = flattened_group {
+                for track in &mut layer_animations {
+                    if track.property == QiCutAnimatedProperty::Opacity {
+                        for keyframe in &mut track.keyframes {
+                            if let QiCutValue::Scalar { value } = &mut keyframe.value {
+                                *value *= group.opacity;
+                            }
+                        }
+                    }
+                }
+            }
             let mut script_tracks = qicut_openfilm_motion::qicut_script_tracks(
                 &page.nodes,
                 node_index,
@@ -2647,6 +2663,7 @@ impl QiCutOpenFilmImporter {
                 };
                 let mut group_base_visual = clip_visual.clone();
                 group_base_visual.anchor = group_anchor;
+                group_base_visual.opacity = group.opacity;
                 let diagnostics_before_group_animation = page.diagnostics.len();
                 let group_animation_result = qicut_parse_css_visual_animations(
                     &group_node.element,
@@ -2724,7 +2741,18 @@ impl QiCutOpenFilmImporter {
                         layer_visual.anchor = group_anchor;
                         clip_visual.anchor = group_anchor;
                     }
-                    layer_animations.extend(group_animation_result.tracks);
+                    layer_animations.extend(group_animation_result.tracks.into_iter().map(
+                        |mut track| {
+                            if track.property == QiCutAnimatedProperty::Opacity {
+                                for keyframe in &mut track.keyframes {
+                                    if let QiCutValue::Scalar { value } = &mut keyframe.value {
+                                        *value *= child_static_opacity;
+                                    }
+                                }
+                            }
+                            track
+                        },
+                    ));
                 }
             }
             for track in script_tracks {
