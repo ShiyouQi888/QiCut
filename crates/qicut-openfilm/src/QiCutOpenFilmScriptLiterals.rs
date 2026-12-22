@@ -475,6 +475,12 @@ fn qicut_helpers_supported(
         && (!expressions.contains("outCubic(") || script.contains("constoutCubic=(x)=>1-(1-x)**3"))
         && (!expressions.contains("inOut(")
             || script.contains("constinOut=(x)=>(x<0.5?4*x*x*x:1-(-2*x+2)**3/2)"))
+        && (!expressions.contains("inOutQuart(")
+            || script.contains("constinOutQuart=(x)=>(x<0.5?8*x**4:1-(-2*x+2)**4/2)"))
+        && (!expressions.contains("inExpo(")
+            || script.contains("constinExpo=(x)=>(x<=0?0:2**(10*x-10))"))
+        && (!expressions.contains("outBack(")
+            || script.contains("constoutBack=(x)=>1+2.70158*(x-1)**3+1.70158*(x-1)**2"))
 }
 
 fn qicut_frame_body(input: &str) -> Option<&str> {

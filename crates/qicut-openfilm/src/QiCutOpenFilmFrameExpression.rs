@@ -178,6 +178,20 @@ fn qicut_math_function(name: &str, arguments: &[f64]) -> Option<f64> {
         } else {
             1.0 - (-2.0 * value + 2.0).powi(3) / 2.0
         }),
+        ("inOutQuart", [value]) => Some(if *value < 0.5 {
+            8.0 * value.powi(4)
+        } else {
+            1.0 - (-2.0 * value + 2.0).powi(4) / 2.0
+        }),
+        ("inExpo", [value]) => Some(if *value <= 0.0 {
+            0.0
+        } else {
+            2.0_f64.powf(10.0 * value - 10.0)
+        }),
+        ("outBack", [value]) => {
+            let shifted = value - 1.0;
+            Some(1.0 + 2.70158 * shifted.powi(3) + 1.70158 * shifted.powi(2))
+        }
         ("Math.atan2", [y, x]) => Some(y.atan2(*x)),
         ("Math.pow", [base, exponent]) => Some(base.powf(*exponent)),
         ("Math.imul", [left, right]) => {
