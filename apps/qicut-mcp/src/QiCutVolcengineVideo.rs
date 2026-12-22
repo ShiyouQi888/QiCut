@@ -9,6 +9,10 @@ use qicut_services::{QiCutServiceRequest, QiCutServiceStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::qicut_public_video_url::{
+    qicut_normalize_public_video_reference_urls, qicut_public_video_reference_url_sha256s,
+};
+
 pub const QICUT_VOLCENGINE_VIDEO_ORIGIN: &str = "https://ark.cn-beijing.volces.com";
 pub const QICUT_VOLCENGINE_VIDEO_OUTPUT_LIMIT: u64 = 200 << 20;
 const QICUT_VOLCENGINE_VIDEO_JSON_LIMIT: u64 = 8 << 20;
@@ -201,8 +205,8 @@ pub fn qicut_volcengine_video_models() -> Value {
             },
             "reference_video_urls": {
                 "maximum_count": model.reference_video_limit,
-                "maximum_url_bytes": super::qicut_openrouter_video::QICUT_OPENROUTER_REFERENCE_VIDEO_URL_BYTES_LIMIT,
-                "maximum_total_bytes": super::qicut_openrouter_video::QICUT_OPENROUTER_REFERENCE_VIDEO_URL_TOTAL_BYTES_LIMIT,
+                "maximum_url_bytes": super::qicut_public_video_url::QICUT_PUBLIC_VIDEO_REFERENCE_URL_BYTES_LIMIT,
+                "maximum_total_bytes": super::qicut_public_video_url::QICUT_PUBLIC_VIDEO_REFERENCE_URL_TOTAL_BYTES_LIMIT,
                 "persistent_storage": "SHA-256 fingerprints only"
             },
             "resolutions": model.resolutions,
@@ -269,14 +273,9 @@ pub fn qicut_volcengine_video_plan(
     if reference_video_ark_asset_ids.len() > 10 {
         return Err("reference_video_ark_asset_ids accepts at most 10 Ark asset IDs".to_owned());
     }
-    let reference_video_urls =
-        super::qicut_openrouter_video::qicut_openrouter_normalize_reference_video_urls(
-            reference_video_urls,
-        )?;
+    let reference_video_urls = qicut_normalize_public_video_reference_urls(reference_video_urls)?;
     let reference_video_url_sha256s =
-        super::qicut_openrouter_video::qicut_openrouter_reference_video_url_sha256s(
-            &reference_video_urls,
-        )?;
+        qicut_public_video_reference_url_sha256s(&reference_video_urls)?;
     if reference_video_ark_asset_ids.iter().any(|id| {
         id.trim() != id || id.starts_with("asset://") || id.chars().any(char::is_whitespace)
     }) {
@@ -430,14 +429,9 @@ pub fn qicut_volcengine_video_submit(
     plan: &QiCutVolcengineVideoPlan,
     reference_video_urls: &[String],
 ) -> Result<String, String> {
-    let reference_video_urls =
-        super::qicut_openrouter_video::qicut_openrouter_normalize_reference_video_urls(
-            reference_video_urls,
-        )?;
+    let reference_video_urls = qicut_normalize_public_video_reference_urls(reference_video_urls)?;
     let reference_video_url_sha256s =
-        super::qicut_openrouter_video::qicut_openrouter_reference_video_url_sha256s(
-            &reference_video_urls,
-        )?;
+        qicut_public_video_reference_url_sha256s(&reference_video_urls)?;
     if reference_video_url_sha256s != plan.reference_video_url_sha256s {
         return Err("reference video URLs do not match the reserved Seedance request".to_owned());
     }

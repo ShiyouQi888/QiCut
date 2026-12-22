@@ -113,6 +113,8 @@ mod qicut_openrouter_video;
 mod qicut_project_skills;
 #[path = "QiCutProviderMediaImport.rs"]
 mod qicut_provider_media_import;
+#[path = "QiCutPublicVideoUrl.rs"]
+mod qicut_public_video_url;
 #[path = "QiCutPublicWebFetch.rs"]
 mod qicut_public_web_fetch;
 #[path = "QiCutRemoteMedia.rs"]
@@ -231,9 +233,8 @@ use qicut_openrouter_video::{
     QiCutOpenRouterVideoCanvasTarget, QiCutOpenRouterVideoInputProfile, QiCutOpenRouterVideoJobs,
     QiCutOpenRouterVideoNewJob, qicut_openrouter_apply_status, qicut_openrouter_build_video_body,
     qicut_openrouter_download_video, qicut_openrouter_job_status, qicut_openrouter_mark_imported,
-    qicut_openrouter_new_job, qicut_openrouter_normalize_reference_video_urls,
-    qicut_openrouter_prepare_image, qicut_openrouter_prepare_reference_video,
-    qicut_openrouter_reference_video_url_sha256s, qicut_openrouter_submit_video,
+    qicut_openrouter_new_job, qicut_openrouter_prepare_image,
+    qicut_openrouter_prepare_reference_video, qicut_openrouter_submit_video,
     qicut_openrouter_task_id, qicut_openrouter_validate_video_request,
     qicut_openrouter_video_input_mode, qicut_openrouter_video_models,
 };
@@ -273,6 +274,9 @@ use qicut_project::{
     qicut_update_caption_look_styles, qicut_update_caption_visual_styles_for_cue,
     qicut_update_caption_visual_styles_for_cues, qicut_update_caption_visual_styles_for_track,
     qicut_update_caption_word_effect_styles, qicut_validate_vector_svg,
+};
+use qicut_public_video_url::{
+    qicut_normalize_public_video_reference_urls, qicut_public_video_reference_url_sha256s,
 };
 use qicut_render::{
     QICUT_CSS_MASK_MAX_EXPRESSION_BYTES, QICUT_CSS_MASK_MAX_LAYERS, QICUT_CSS_MASK_MAX_STOPS,
@@ -21057,12 +21061,12 @@ impl QiCutMcpServer {
         };
         let reference_image_asset_ids = input.reference_image_asset_ids.clone().unwrap_or_default();
         let reference_video_urls =
-            match qicut_openrouter_normalize_reference_video_urls(&input.reference_video_urls) {
+            match qicut_normalize_public_video_reference_urls(&input.reference_video_urls) {
                 Ok(urls) => urls,
                 Err(message) => return Self::response_error("INVALID_GENERATION_REQUEST", message),
             };
         let reference_video_url_sha256s =
-            match qicut_openrouter_reference_video_url_sha256s(&reference_video_urls) {
+            match qicut_public_video_reference_url_sha256s(&reference_video_urls) {
                 Ok(hashes) => hashes,
                 Err(message) => {
                     return Self::response_error("INVALID_GENERATION_REQUEST", message);

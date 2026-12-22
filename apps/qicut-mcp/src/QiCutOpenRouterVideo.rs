@@ -16,8 +16,11 @@ use qicut_project::{QiCutAssetKind, QiCutProject};
 use qicut_services::{QiCutServiceCallResponse, QiCutServiceRequest, QiCutServiceStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use url::{Host, Url};
+use url::Url;
+
+use super::qicut_public_video_url::{
+    qicut_normalize_public_video_reference_urls, qicut_public_video_reference_url_hashes_are_valid,
+};
 
 const QICUT_OPENROUTER_API_ORIGIN: &str = "https://openrouter.ai";
 const QICUT_OPENROUTER_VIDEO_RESPONSE_LIMIT: u64 = 8 << 20;
@@ -26,9 +29,6 @@ const QICUT_OPENROUTER_INLINE_VIDEO_LIMIT: u64 = 48 << 20;
 const QICUT_OPENROUTER_INLINE_IMAGE_LIMIT: u64 = 24 << 20;
 const QICUT_OPENROUTER_HEYGEN_INLINE_IMAGE_LIMIT: u64 = 5_000_000;
 pub const QICUT_OPENROUTER_INLINE_REFERENCE_BUDGET_BYTES: usize = 66 << 20;
-pub const QICUT_OPENROUTER_REFERENCE_VIDEO_URL_LIMIT: usize = 10;
-pub(super) const QICUT_OPENROUTER_REFERENCE_VIDEO_URL_BYTES_LIMIT: usize = 8 << 10;
-pub(super) const QICUT_OPENROUTER_REFERENCE_VIDEO_URL_TOTAL_BYTES_LIMIT: usize = 64 << 10;
 const QICUT_OPENROUTER_VIDEO_JOB_LIMIT: usize = 200;
 const QICUT_OPENROUTER_VIDEO_JOURNAL_LIMIT_BYTES: u64 = 16 << 20;
 const QICUT_OPENROUTER_VIDEO_JOURNAL: &str = "QiCut-OpenRouter-Video-Jobs.json";
@@ -1145,102 +1145,11 @@ pub fn qicut_openrouter_validate_video_request(
     .map(|_| ())
 }
 
-pub fn qicut_openrouter_normalize_reference_video_urls(
-    urls: &[String],
-) -> Result<Vec<String>, String> {
-    if urls.len() > QICUT_OPENROUTER_REFERENCE_VIDEO_URL_LIMIT {
-        return Err(format!(
-            "at most {QICUT_OPENROUTER_REFERENCE_VIDEO_URL_LIMIT} public video URLs are allowed"
-        ));
-    }
-    let mut normalized = Vec::with_capacity(urls.len());
-    let mut total_input_bytes = 0usize;
-    let mut total_bytes = 0usize;
-    for raw in urls {
-        if raw.len() > QICUT_OPENROUTER_REFERENCE_VIDEO_URL_BYTES_LIMIT
-            || raw.chars().any(char::is_control)
-        {
-            return Err("each reference video URL must be at most 8192 printable bytes".to_owned());
-        }
-        total_input_bytes = total_input_bytes
-            .checked_add(raw.len())
-            .ok_or_else(|| "reference video URLs exceed the aggregate byte limit".to_owned())?;
-        if total_input_bytes > QICUT_OPENROUTER_REFERENCE_VIDEO_URL_TOTAL_BYTES_LIMIT {
-            return Err("reference video URLs exceed the 64 KiB aggregate limit".to_owned());
-        }
-        let url = Url::parse(raw)
-            .map_err(|_| "reference video URLs must be absolute public HTTPS URLs".to_owned())?;
-        let host = url
-            .host_str()
-            .ok_or_else(|| "reference video URLs must have a public DNS host".to_owned())?;
-        let domain = host.trim_end_matches('.');
-        let lower_domain = domain.to_ascii_lowercase();
-        if url.scheme() != "https"
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.fragment().is_some()
-            || url.port_or_known_default() != Some(443)
-            || !matches!(url.host(), Some(Host::Domain(_)))
-            || !lower_domain.contains('.')
-            || [
-                "localhost",
-                "localdomain",
-                "local",
-                "internal",
-                "intranet",
-                "test",
-                "example",
-                "invalid",
-                "lan",
-                "home",
-                "corp",
-                "private",
-                "home.arpa",
-                "onion",
-            ]
-            .iter()
-            .any(|suffix| lower_domain == *suffix || lower_domain.ends_with(&format!(".{suffix}")))
-        {
-            return Err(
-                "reference video URLs must use public HTTPS DNS hosts without credentials, fragments, or nonstandard ports"
-                    .to_owned(),
-            );
-        }
-        let value = url.to_string();
-        if value.len() > QICUT_OPENROUTER_REFERENCE_VIDEO_URL_BYTES_LIMIT {
-            return Err(
-                "each normalized reference video URL must be at most 8192 bytes".to_owned(),
-            );
-        }
-        total_bytes = total_bytes
-            .checked_add(value.len())
-            .ok_or_else(|| "reference video URLs exceed the aggregate byte limit".to_owned())?;
-        if total_bytes > QICUT_OPENROUTER_REFERENCE_VIDEO_URL_TOTAL_BYTES_LIMIT {
-            return Err("reference video URLs exceed the 64 KiB aggregate limit".to_owned());
-        }
-        normalized.push(value);
-    }
-    if normalized.iter().collect::<HashSet<_>>().len() != normalized.len() {
-        return Err("reference video URLs must be unique after URL normalization".to_owned());
-    }
-    Ok(normalized)
-}
-
-pub fn qicut_openrouter_reference_video_url_sha256s(
-    urls: &[String],
-) -> Result<Vec<String>, String> {
-    qicut_openrouter_normalize_reference_video_urls(urls).map(|urls| {
-        urls.iter()
-            .map(|url| format!("{:x}", Sha256::digest(url.as_bytes())))
-            .collect()
-    })
-}
-
 pub fn qicut_openrouter_build_video_body(
     input: QiCutOpenRouterVideoBodyInput<'_>,
 ) -> Result<Value, String> {
     let reference_video_urls =
-        qicut_openrouter_normalize_reference_video_urls(input.reference_video_urls)?;
+        qicut_normalize_public_video_reference_urls(input.reference_video_urls)?;
     let profile = QiCutOpenRouterVideoInputProfile {
         has_first_frame: input.first_frame_data_uri.is_some(),
         has_last_frame: input.last_frame_data_uri.is_some(),
@@ -1826,7 +1735,7 @@ fn qicut_openrouter_job_is_valid(job: &QiCutOpenRouterVideoJob) -> bool {
             job.reference_video_asset_id.as_deref(),
             &job.additional_reference_video_asset_ids,
         )
-        && qicut_openrouter_reference_video_url_hashes_are_valid(&job.reference_video_url_sha256s)
+        && qicut_public_video_reference_url_hashes_are_valid(&job.reference_video_url_sha256s)
         && job
             .reference_video_asset_id
             .as_ref()
@@ -1904,9 +1813,7 @@ fn qicut_openrouter_canvas_request_is_valid(request: &QiCutOpenRouterVideoCanvas
             request.reference_video_asset_id.as_deref(),
             &request.additional_reference_video_asset_ids,
         )
-        && qicut_openrouter_reference_video_url_hashes_are_valid(
-            &request.reference_video_url_sha256s,
-        )
+        && qicut_public_video_reference_url_hashes_are_valid(&request.reference_video_url_sha256s)
         && request
             .reference_video_asset_id
             .as_ref()
@@ -1946,17 +1853,6 @@ fn qicut_openrouter_reference_ids_are_valid(asset_ids: &[String]) -> bool {
             .iter()
             .all(|asset_id| qicut_openrouter_asset_id_is_valid(asset_id))
         && asset_ids.iter().collect::<HashSet<_>>().len() == asset_ids.len()
-}
-
-fn qicut_openrouter_reference_video_url_hashes_are_valid(hashes: &[String]) -> bool {
-    hashes.len() <= QICUT_OPENROUTER_REFERENCE_VIDEO_URL_LIMIT
-        && hashes.iter().all(|hash| {
-            hash.len() == 64
-                && hash
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        })
-        && hashes.iter().collect::<HashSet<_>>().len() == hashes.len()
 }
 
 fn qicut_openrouter_asset_id_is_valid(asset_id: &str) -> bool {

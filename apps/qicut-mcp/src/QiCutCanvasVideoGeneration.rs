@@ -16,11 +16,14 @@ use super::qicut_openrouter_video::{
     QICUT_OPENROUTER_INLINE_REFERENCE_BUDGET_BYTES, QiCutOpenRouterVideoBodyInput,
     QiCutOpenRouterVideoCanvasRequest, QiCutOpenRouterVideoCanvasTarget, QiCutOpenRouterVideoJob,
     QiCutOpenRouterVideoJobs, QiCutOpenRouterVideoNewJob, qicut_openrouter_apply_status,
-    qicut_openrouter_build_video_body, qicut_openrouter_new_job,
-    qicut_openrouter_normalize_reference_video_urls, qicut_openrouter_prepare_image,
-    qicut_openrouter_prepare_reference_video, qicut_openrouter_reference_video_url_sha256s,
-    qicut_openrouter_submit_video, qicut_openrouter_task_id,
-    qicut_openrouter_validate_video_request, qicut_openrouter_video_input_mode,
+    qicut_openrouter_build_video_body, qicut_openrouter_new_job, qicut_openrouter_prepare_image,
+    qicut_openrouter_prepare_reference_video, qicut_openrouter_submit_video,
+    qicut_openrouter_task_id, qicut_openrouter_validate_video_request,
+    qicut_openrouter_video_input_mode,
+};
+use super::qicut_public_video_url::{
+    QICUT_PUBLIC_VIDEO_REFERENCE_URL_LIMIT, qicut_normalize_public_video_reference_urls,
+    qicut_public_video_reference_url_sha256s,
 };
 use super::qicut_volcengine_video::QiCutVolcengineVideoPlan;
 
@@ -123,11 +126,10 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
                 format!("`{model}` is not in the supported OpenRouter video model catalog"),
             )
         })?;
-    let reference_video_urls =
-        qicut_openrouter_normalize_reference_video_urls(reference_video_urls)
-            .map_err(|message| qicut_error("INVALID_CANVAS_INPUT", message))?;
+    let reference_video_urls = qicut_normalize_public_video_reference_urls(reference_video_urls)
+        .map_err(|message| qicut_error("INVALID_CANVAS_INPUT", message))?;
     let reference_video_url_sha256s =
-        qicut_openrouter_reference_video_url_sha256s(&reference_video_urls)
+        qicut_public_video_reference_url_sha256s(&reference_video_urls)
             .map_err(|message| qicut_error("INVALID_CANVAS_INPUT", message))?;
 
     let mut image_asset_ids = Vec::new();
@@ -718,14 +720,12 @@ pub(super) fn qicut_canvas_openrouter_video_asset_matches(
         })
         && parameters.get("reference_video_url_count")
             == Some(&plan.reference_video_url_sha256s.len().to_string())
-        && (0..super::qicut_openrouter_video::QICUT_OPENROUTER_REFERENCE_VIDEO_URL_LIMIT).all(
-            |index| {
-                parameters
-                    .get(&format!("reference_video_url_sha256_{}", index + 1))
-                    .cloned()
-                    == plan.reference_video_url_sha256s.get(index).cloned()
-            },
-        )
+        && (0..QICUT_PUBLIC_VIDEO_REFERENCE_URL_LIMIT).all(|index| {
+            parameters
+                .get(&format!("reference_video_url_sha256_{}", index + 1))
+                .cloned()
+                == plan.reference_video_url_sha256s.get(index).cloned()
+        })
         && plan
             .reference_image_asset_ids
             .iter()
