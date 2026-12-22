@@ -10828,6 +10828,18 @@ fn qicut_css_filter_keyframe_value(
     stage_dimensions: (u32, u32),
 ) -> Result<QiCutValue, String> {
     if property.is_drop_shadow() {
+        if qicut_css_whitespace_tokens(arguments).iter().any(|token| {
+            let token = token.to_ascii_lowercase();
+            token.ends_with("vw") || token.ends_with("vh")
+        }) {
+            return qicut_parse_page_css_drop_shadow(
+                arguments,
+                declarations,
+                16.0,
+                stage_dimensions,
+            )
+            .and_then(qicut_css_drop_shadow_effect_value);
+        }
         return qicut_parse_css_drop_shadow_value(arguments, declarations);
     }
     let (variable, fallback) = match property {
@@ -16053,6 +16065,34 @@ fn qicut_interpolate_css_animation_value(
                 },
             })
         }
+        (
+            QiCutValue::DropShadow {
+                offset_x_px: start_x,
+                offset_y_px: start_y,
+                sigma_px: start_sigma,
+                red: start_red,
+                green: start_green,
+                blue: start_blue,
+                alpha: start_alpha,
+            },
+            QiCutValue::DropShadow {
+                offset_x_px: end_x,
+                offset_y_px: end_y,
+                sigma_px: end_sigma,
+                red: end_red,
+                green: end_green,
+                blue: end_blue,
+                alpha: end_alpha,
+            },
+        ) => Some(QiCutValue::DropShadow {
+            offset_x_px: interpolate(*start_x, *end_x),
+            offset_y_px: interpolate(*start_y, *end_y),
+            sigma_px: interpolate(*start_sigma, *end_sigma),
+            red: interpolate(*start_red, *end_red),
+            green: interpolate(*start_green, *end_green),
+            blue: interpolate(*start_blue, *end_blue),
+            alpha: interpolate(*start_alpha, *end_alpha),
+        }),
         (QiCutValue::CustomMaskCss { value: start }, QiCutValue::CustomMaskCss { value: end }) => {
             Some(QiCutValue::CustomMaskCss {
                 value: if progress < 0.5 {
