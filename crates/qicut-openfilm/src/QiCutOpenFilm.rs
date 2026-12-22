@@ -48,7 +48,10 @@ use qicut_openfilm_page_border::{
     QiCutOpenFilmPageBorder, qicut_page_border_svg, qicut_page_has_border_declaration,
     qicut_page_parse_border,
 };
-use qicut_openfilm_page_box::{qicut_page_containing_dimensions, qicut_page_resolve_box};
+use qicut_openfilm_page_box::{
+    qicut_page_containing_dimensions, qicut_page_css_length, qicut_page_position_value,
+    qicut_page_resolve_box,
+};
 use qicut_openfilm_page_gradient::{
     qicut_page_background_gradient_svg, qicut_page_gradient_is_opaque,
 };
@@ -2301,6 +2304,7 @@ impl QiCutOpenFilmImporter {
                     .unwrap_or_else(|| "black".to_owned()),
                     flex_item_box,
                     stage_dimensions: (page_width, page_height),
+                    is_pseudo_element: false,
                 },
                 &mut page.diagnostics,
             ) {
@@ -3839,6 +3843,7 @@ impl QiCutOpenFilmImporter {
                 frame_rate,
                 timeline_start_us,
                 viewport_dimensions: (page_width, page_height),
+                font_database: &layout_font_database,
             },
             QiCutStaticPageImageAssetContext {
                 root,
@@ -5663,84 +5668,107 @@ fn qicut_page_apply_ancestor_static_transforms(
         let node = nodes
             .get(index)
             .ok_or_else(|| "ancestor element is missing".to_owned())?;
-        let declarations = css_node_styles
-            .get(index)
-            .ok_or_else(|| "ancestor styles are missing".to_owned())?;
-        let has_transform = ["transform", "translate", "rotate", "scale"]
-            .into_iter()
-            .any(|property| {
-                qicut_page_css_value(declarations, property)
-                    .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"))
-            });
-        if has_transform {
-            let (ancestor_x, ancestor_y, ancestor_width, ancestor_height) =
-                qicut_page_resolve_layout_box(
-                    index,
-                    nodes,
-                    css_node_styles,
-                    viewport,
-                    None,
-                    Some(font_database),
-                )
-                .ok_or_else(|| "ancestor transform box could not be resolved".to_owned())?;
-            let transform = qicut_parse_static_css_transform(
-                declarations,
-                viewport,
-                (ancestor_width, ancestor_height),
-            )
-            .map_err(|(_, message)| message)?;
-            if (transform.scale_x - transform.scale_y).abs() > 0.000_001 {
-                return Err("non-uniform ancestor scale is not representable".to_owned());
-            }
-            if visual.transform_3d.translate_z_px.abs() > f64::EPSILON
-                || visual.transform_3d.rotate_x_deg.abs() > f64::EPSILON
-                || visual.transform_3d.rotate_y_deg.abs() > f64::EPSILON
-            {
-                return Err("a 3D child transform cannot be combined with a 2D ancestor".to_owned());
-            }
-            let origin = qicut_parse_css_transform_origin(
-                qicut_page_css_value(declarations, "transform-origin").unwrap_or("50% 50%"),
-                (ancestor_width, ancestor_height),
-                viewport,
-            )?;
-            let width = visual.width_px.unwrap_or(viewport.0);
-            let height = visual.height_px.unwrap_or(viewport.1);
-            let center_x = visual.x_px + f64::from(width) / 2.0;
-            let center_y = visual.y_px + f64::from(height) / 2.0;
-            let origin_x = ancestor_x + origin.0;
-            let origin_y = ancestor_y + origin.1;
-            let delta_x = center_x - origin_x;
-            let delta_y = center_y - origin_y;
-            let scale = transform.scale_x;
-            let radians = transform.rotation_deg.to_radians();
-            let (sin, cos) = radians.sin_cos();
-            let transformed_center_x =
-                origin_x + transform.translate_x_px + scale * (cos * delta_x - sin * delta_y);
-            let transformed_center_y =
-                origin_y + transform.translate_y_px + scale * (sin * delta_x + cos * delta_y);
-            let transformed_width = (f64::from(width) * scale).round();
-            let transformed_height = (f64::from(height) * scale).round();
-            if !transformed_center_x.is_finite()
-                || !transformed_center_y.is_finite()
-                || transformed_center_x.abs() > 65_536.0
-                || transformed_center_y.abs() > 65_536.0
-                || !(1.0..=16_384.0).contains(&transformed_width)
-                || !(1.0..=16_384.0).contains(&transformed_height)
-            {
-                return Err("ancestor transform exceeds native geometry bounds".to_owned());
-            }
-            let transformed_width = transformed_width as u32;
-            let transformed_height = transformed_height as u32;
-            visual.x_px = transformed_center_x - f64::from(transformed_width) / 2.0;
-            visual.y_px = transformed_center_y - f64::from(transformed_height) / 2.0;
-            visual.width_px = Some(transformed_width);
-            visual.height_px = Some(transformed_height);
-            visual.rotation_deg += transform.rotation_deg;
-            visual.anchor.x_offset_px *= scale;
-            visual.anchor.y_offset_px *= scale;
-        }
+        qicut_page_apply_static_transform_node(
+            index,
+            nodes,
+            css_node_styles,
+            viewport,
+            font_database,
+            visual,
+        )?;
         parent = node.parent;
     }
+    Ok(())
+}
+
+fn qicut_page_apply_static_transform_node(
+    node_index: usize,
+    nodes: &[QiCutOpenFilmNode],
+    css_node_styles: &[Vec<(String, String)>],
+    viewport: (u32, u32),
+    font_database: &QiCutOpenFilmPageFontDatabase,
+    visual: &mut QiCutLayerVisual,
+) -> Result<(), String> {
+    if nodes.get(node_index).is_none() {
+        return Err("transform element is missing".to_owned());
+    }
+    let declarations = css_node_styles
+        .get(node_index)
+        .ok_or_else(|| "transform element styles are missing".to_owned())?;
+    let has_transform = ["transform", "translate", "rotate", "scale"]
+        .into_iter()
+        .any(|property| {
+            qicut_page_css_value(declarations, property)
+                .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"))
+        });
+    if !has_transform {
+        return Ok(());
+    }
+    let (transform_x, transform_y, transform_width, transform_height) =
+        qicut_page_resolve_layout_box(
+            node_index,
+            nodes,
+            css_node_styles,
+            viewport,
+            None,
+            Some(font_database),
+        )
+        .ok_or_else(|| "static transform box could not be resolved".to_owned())?;
+    let transform = qicut_parse_static_css_transform(
+        declarations,
+        viewport,
+        (transform_width, transform_height),
+    )
+    .map_err(|(_, message)| message)?;
+    if (transform.scale_x - transform.scale_y).abs() > 0.000_001 {
+        return Err("non-uniform ancestor scale is not representable".to_owned());
+    }
+    if visual.transform_3d.translate_z_px.abs() > f64::EPSILON
+        || visual.transform_3d.rotate_x_deg.abs() > f64::EPSILON
+        || visual.transform_3d.rotate_y_deg.abs() > f64::EPSILON
+    {
+        return Err("a 3D child transform cannot be combined with a 2D ancestor".to_owned());
+    }
+    let origin = qicut_parse_css_transform_origin(
+        qicut_page_css_value(declarations, "transform-origin").unwrap_or("50% 50%"),
+        (transform_width, transform_height),
+        viewport,
+    )?;
+    let width = visual.width_px.unwrap_or(viewport.0);
+    let height = visual.height_px.unwrap_or(viewport.1);
+    let center_x = visual.x_px + f64::from(width) / 2.0;
+    let center_y = visual.y_px + f64::from(height) / 2.0;
+    let origin_x = transform_x + origin.0;
+    let origin_y = transform_y + origin.1;
+    let delta_x = center_x - origin_x;
+    let delta_y = center_y - origin_y;
+    let scale = transform.scale_x;
+    let radians = transform.rotation_deg.to_radians();
+    let (sin, cos) = radians.sin_cos();
+    let transformed_center_x =
+        origin_x + transform.translate_x_px + scale * (cos * delta_x - sin * delta_y);
+    let transformed_center_y =
+        origin_y + transform.translate_y_px + scale * (sin * delta_x + cos * delta_y);
+    let transformed_width = (f64::from(width) * scale).round();
+    let transformed_height = (f64::from(height) * scale).round();
+    if !transformed_center_x.is_finite()
+        || !transformed_center_y.is_finite()
+        || transformed_center_x.abs() > 65_536.0
+        || transformed_center_y.abs() > 65_536.0
+        || !(1.0..=16_384.0).contains(&transformed_width)
+        || !(1.0..=16_384.0).contains(&transformed_height)
+    {
+        return Err("static transform exceeds native geometry bounds".to_owned());
+    }
+    let transformed_width = transformed_width as u32;
+    let transformed_height = transformed_height as u32;
+    visual.x_px = transformed_center_x - f64::from(transformed_width) / 2.0;
+    visual.y_px = transformed_center_y - f64::from(transformed_height) / 2.0;
+    visual.width_px = Some(transformed_width);
+    visual.height_px = Some(transformed_height);
+    visual.rotation_deg += transform.rotation_deg;
+    visual.anchor.x_offset_px *= scale;
+    visual.anchor.y_offset_px *= scale;
     Ok(())
 }
 
@@ -7057,6 +7085,7 @@ struct QiCutOpenFilmPageLayerLayout<'a> {
     current_color: String,
     flex_item_box: Option<(f64, f64, u32, u32)>,
     stage_dimensions: (u32, u32),
+    is_pseudo_element: bool,
 }
 
 fn qicut_parse_page_layer_visual(
@@ -7072,6 +7101,7 @@ fn qicut_parse_page_layer_visual(
         current_color,
         flex_item_box,
         stage_dimensions,
+        is_pseudo_element,
     } = layout;
     let border = match qicut_page_parse_border(
         declarations,
@@ -7502,6 +7532,7 @@ fn qicut_parse_page_layer_visual(
     }
     for (property, value) in declarations {
         let unsupported = match property.as_str() {
+            "content" | "inset" if is_pseudo_element => false,
             // Custom properties are inputs to the declarations which consume them; the native
             // importer resolves var() before interpreting visual properties. A variable by
             // itself has no rendered appearance and should not require partial-conversion consent.
@@ -14666,6 +14697,19 @@ fn qicut_parse_css_visual_animation_from_declarations(
         qicut_page_css_value(declarations, property)
             .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"))
     });
+    let has_static_translate = qicut_page_css_value(declarations, "translate")
+        .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"));
+    let has_static_individual_rotation_or_scale = ["rotate", "scale"].into_iter().any(|property| {
+        qicut_page_css_value(declarations, property)
+            .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"))
+    });
+    let has_static_individual_3d_transform =
+        ["--fx-z", "--fx-rx", "--fx-ry"]
+            .into_iter()
+            .any(|property| {
+                qicut_page_css_value(declarations, property)
+                    .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"))
+            });
     let has_anchor_animation = definition.tracks.iter().any(|track| {
         matches!(
             track.property,
@@ -15190,11 +15234,41 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 | QiCutAnimatedProperty::RotationXDeg
                 | QiCutAnimatedProperty::RotationYDeg
         );
+        // CSS `translate` and `transform` remain separate native channels only when the transform
+        // keyframes contribute identity translation and do not change an individual rotate/scale.
+        let static_individual_transform_is_composable = if !has_static_individual_transform
+            || has_static_individual_3d_transform
+        {
+            false
+        } else {
+            match css_track.property {
+                QiCutAnimatedProperty::Position => {
+                    let transform_keyframe_position_is_identity = css_track.from_transform_property
+                        && css_track.frames.iter().all(|frame| match &frame.value {
+                            QiCutValue::Vector2 { x, y } => {
+                                x.abs() <= f64::EPSILON && y.abs() <= f64::EPSILON
+                            }
+                            _ => false,
+                        });
+                    transform_keyframe_position_is_identity
+                        || (!css_track.from_transform_property
+                            && css_track.relative_to_base
+                            && has_static_translate
+                            && !has_static_individual_rotation_or_scale)
+                }
+                QiCutAnimatedProperty::Scale | QiCutAnimatedProperty::RotationDeg => {
+                    css_track.from_transform_property
+                        && has_static_translate
+                        && !has_static_individual_rotation_or_scale
+                }
+                _ => false,
+            }
+        };
         let static_transform_composition_is_unsupported = if is_3d_transform_component {
             has_static_transform || context.static_transform.is_some() || has_anchor_animation
         } else {
             is_transform_component
-                && (has_static_individual_transform
+                && ((has_static_individual_transform && !static_individual_transform_is_composable)
                     || (has_static_transform
                         && (!css_track.from_transform_property
                             || context.static_transform.is_none()
@@ -19170,6 +19244,7 @@ struct QiCutStaticPagePseudoLayerContext<'a> {
     frame_rate: QiCutRational,
     timeline_start_us: u64,
     viewport_dimensions: (u32, u32),
+    font_database: &'a QiCutOpenFilmPageFontDatabase,
 }
 
 struct QiCutStaticPageImageAssetContext<'a> {
@@ -19201,6 +19276,7 @@ async fn qicut_append_static_page_pseudo_layers(
         frame_rate,
         timeline_start_us,
         viewport_dimensions,
+        font_database,
     } = context;
     let mut asset_context = asset_context;
     for (node_index, node) in nodes.iter().enumerate() {
@@ -19368,28 +19444,73 @@ async fn qicut_append_static_page_pseudo_layers(
                 );
                 continue;
             }
+            let text_font_size_px = qicut_page_pseudo_font_size_px(
+                node_index,
+                nodes,
+                node_styles,
+                &declarations,
+                viewport_dimensions,
+            )
+            .unwrap_or(32.0);
             let host_styles = node_styles
                 .get(node_index)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            let host_positioned = qicut_page_css_value(host_styles, "position")
-                .is_some_and(|value| !value.eq_ignore_ascii_case("static"));
-            let host_has_group_effect = [
+            let host_position = qicut_page_css_value(host_styles, "position")
+                .unwrap_or("static")
+                .trim()
+                .to_ascii_lowercase();
+            let host_position_supported = matches!(
+                host_position.as_str(),
+                "static" | "relative" | "absolute" | "fixed"
+            );
+            let host_positioned = !host_position.eq_ignore_ascii_case("static");
+            let pseudo_is_absolute = qicut_page_css_value(&declarations, "position")
+                .is_some_and(|value| value.eq_ignore_ascii_case("absolute"));
+            let host_has_static_transform = ["transform", "translate", "rotate", "scale"]
+                .into_iter()
+                .any(|property| {
+                    qicut_page_css_value(host_styles, property)
+                        .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"))
+                });
+            let host_has_unsupported_group_effect = [
                 ("opacity", "1"),
-                ("transform", "none"),
-                ("translate", "none"),
-                ("scale", "none"),
-                ("rotate", "none"),
                 ("filter", "none"),
                 ("clip-path", "none"),
                 ("mask", "none"),
                 ("mask-image", "none"),
+                ("mix-blend-mode", "normal"),
+                ("isolation", "auto"),
             ]
             .into_iter()
             .any(|(property, default)| {
                 qicut_page_css_value(host_styles, property)
                     .is_some_and(|value| !value.trim().eq_ignore_ascii_case(default))
             });
+            let host_has_animation = ["animation", "animation-name"].into_iter().any(|property| {
+                qicut_page_css_value(host_styles, property)
+                    .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"))
+            });
+            let host_has_runtime_transform = node.scale != 1.0
+                || node.rotation_deg != 0.0
+                || node.translate_x_px != 0.0
+                || node.translate_y_px != 0.0
+                || node.text_animation.is_some()
+                || !node.script_animations.is_empty();
+            let host_has_relative_offset = host_position == "relative"
+                && ["top", "right", "bottom", "left"]
+                    .into_iter()
+                    .filter_map(|edge| qicut_page_position_value(host_styles, edge))
+                    .filter(|value| !value.eq_ignore_ascii_case("auto"))
+                    .any(|value| {
+                        qicut_page_css_length(
+                            &value,
+                            viewport_dimensions.0,
+                            viewport_dimensions,
+                            16.0,
+                        )
+                        .map_or(true, |length| length.abs() > f64::EPSILON)
+                    });
             let host_is_flex_or_grid_item = node
                 .parent
                 .and_then(|parent| node_styles.get(parent))
@@ -19407,8 +19528,12 @@ async fn qicut_append_static_page_pseudo_layers(
             let pseudo_has_stacking_z_index = qicut_page_css_value(&declarations, "z-index")
                 .and_then(qicut_parse_page_z_index)
                 .is_some();
-            if host_positioned
-                || host_has_group_effect
+            if !host_position_supported
+                || host_has_relative_offset
+                || host_has_unsupported_group_effect
+                || host_has_animation
+                || host_has_runtime_transform
+                || ((host_positioned || host_has_static_transform) && !pseudo_is_absolute)
                 || host_has_stacking_z_index
                 || pseudo_has_stacking_z_index
             {
@@ -19420,14 +19545,40 @@ async fn qicut_append_static_page_pseudo_layers(
                 );
                 continue;
             }
-            let text_font_size_px = qicut_page_pseudo_font_size_px(
-                node_index,
-                nodes,
-                node_styles,
-                &declarations,
-                viewport_dimensions,
-            )
-            .unwrap_or(32.0);
+            let pseudo_layout_box = if host_positioned || host_has_static_transform {
+                let Some((host_x, host_y, host_width, host_height)) = qicut_page_resolve_layout_box(
+                    node_index,
+                    nodes,
+                    node_styles,
+                    viewport_dimensions,
+                    None,
+                    Some(font_database),
+                ) else {
+                    qicut_css_warning(
+                        diagnostics,
+                        &node.element,
+                        "layout",
+                        "pseudo-element host containing box could not be resolved",
+                    );
+                    continue;
+                };
+                match qicut_page_resolve_box(
+                    &node.element,
+                    &background_style_declarations,
+                    (host_width, host_height),
+                    text_font_size_px,
+                    generated_text.filter(|text| !text.is_empty()),
+                    viewport_dimensions,
+                ) {
+                    Ok((x, y, width, height)) => Some((host_x + x, host_y + y, width, height)),
+                    Err(message) => {
+                        qicut_css_warning(diagnostics, &node.element, "layout", &message);
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             let QiCutOpenFilmPageLayerVisual {
                 mut visual,
                 mut clip_visual,
@@ -19451,8 +19602,9 @@ async fn qicut_append_static_page_pseudo_layers(
                         "color",
                     )
                     .unwrap_or_else(|| "black".to_owned()),
-                    flex_item_box: None,
+                    flex_item_box: pseudo_layout_box,
                     stage_dimensions: viewport_dimensions,
+                    is_pseudo_element: true,
                 },
                 diagnostics,
             ) {
@@ -19462,6 +19614,43 @@ async fn qicut_append_static_page_pseudo_layers(
                     continue;
                 }
             };
+            if host_positioned || host_has_static_transform {
+                if let Err(message) = qicut_page_apply_static_transform_node(
+                    node_index,
+                    nodes,
+                    node_styles,
+                    viewport_dimensions,
+                    font_database,
+                    &mut visual,
+                )
+                .and_then(|()| {
+                    qicut_page_apply_ancestor_static_transforms(
+                        node_index,
+                        nodes,
+                        node_styles,
+                        viewport_dimensions,
+                        font_database,
+                        &mut visual,
+                    )
+                }) {
+                    qicut_css_warning(diagnostics, &node.element, "transform", &message);
+                    continue;
+                }
+                clip_visual.x_px = visual.x_px;
+                clip_visual.y_px = visual.y_px;
+                clip_visual.width_px = visual.width_px;
+                clip_visual.height_px = visual.height_px;
+                clip_visual.rotation_deg = visual.rotation_deg;
+                clip_visual.anchor = visual.anchor;
+                clip_visual.transform_3d = visual.transform_3d;
+                clip_visual.opacity = visual.opacity;
+                clip_visual.mask = visual.mask;
+                clip_visual.custom_mask_css = visual.custom_mask_css.clone();
+                clip_visual.border_radius_percent = visual.border_radius_percent;
+                clip_visual.mask_fade = visual.mask_fade;
+                clip_visual.mask_stroke = visual.mask_stroke.clone();
+                clip_visual.effects.clone_from(&visual.effects);
+            }
             if let Some(mask_image_sources) =
                 match qicut_static_page_mask_image_sources(&declarations) {
                     Ok(sources) => sources,
