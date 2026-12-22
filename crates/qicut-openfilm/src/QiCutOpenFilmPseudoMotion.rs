@@ -21,6 +21,7 @@ pub(super) struct QiCutStaticPageInlinePseudoLayout {
     pub(super) box_px: (f64, f64, u32, u32),
     pub(super) host_width_delta_px: f64,
     pub(super) host_x_shift_px: f64,
+    pub(super) host_text_inset_left_delta_px: f64,
 }
 
 pub(super) fn qicut_static_page_pseudo_host_motion(
@@ -123,6 +124,7 @@ pub(super) fn qicut_static_page_inline_pseudo_layout(
     nodes: &[QiCutOpenFilmNode],
     node_styles: &[Vec<(String, String)>],
     declarations: &[(String, String)],
+    pseudo_is_before: bool,
     viewport_dimensions: (u32, u32),
     font_database: &QiCutOpenFilmPageFontDatabase,
 ) -> Option<QiCutStaticPageInlinePseudoLayout> {
@@ -237,19 +239,27 @@ pub(super) fn qicut_static_page_inline_pseudo_layout(
             .ok()
             .flatten()
             .unwrap_or(font_size * 1.2);
-    if inline_width <= 0.0 || f64::from(height) > line_height + 0.01 {
+    let host_text_width = f64::from(host_box.2) - padding[1] - padding[3];
+    if inline_width <= 0.0 || host_text_width <= 0.0 || f64::from(height) > line_height + 0.01 {
         return None;
     }
     let host_x_shift_px = -inline_width / 2.0;
+    let text_inset_left_delta_px = if pseudo_is_before { inline_width } else { 0.0 };
+    let pseudo_local_x = if pseudo_is_before {
+        padding[3] + margins[3]
+    } else {
+        padding[3] + host_text_width + margins[3]
+    };
     Some(QiCutStaticPageInlinePseudoLayout {
         box_px: (
-            host_box.0 + host_x_shift_px + padding[3] + margins[3],
+            host_box.0 + host_x_shift_px + pseudo_local_x,
             host_box.1 + baseline - vertical_align_px - f64::from(height),
             width,
             height,
         ),
         host_width_delta_px: inline_width,
         host_x_shift_px,
+        host_text_inset_left_delta_px: text_inset_left_delta_px,
     })
 }
 
@@ -496,6 +506,7 @@ pub(super) fn qicut_static_page_pseudo_reflow_host_layers(
     host_motion: &QiCutStaticPagePseudoHostMotion,
     width_delta_px: f64,
     x_shift_px: f64,
+    text_inset_left_delta_px: f64,
 ) {
     if width_delta_px <= 0.0 || x_shift_px.abs() <= f64::EPSILON {
         return;
@@ -511,7 +522,7 @@ pub(super) fn qicut_static_page_pseudo_reflow_host_layers(
                 .clamp(1.0, 16_384.0) as u32
         });
         if matches!(&layer.content, QiCutLayerContent::Text { .. }) {
-            layer.visual.text_insets_px[3] += width_delta_px;
+            layer.visual.text_insets_px[3] += text_inset_left_delta_px;
         }
         for track in &mut layer.animations {
             if track.property != QiCutAnimatedProperty::Position {

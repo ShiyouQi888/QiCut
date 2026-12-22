@@ -19505,8 +19505,10 @@ async fn qicut_append_static_page_pseudo_layers(
                 layers,
                 layer_node_indexes,
             );
-            let inline_pseudo_layout = if pseudo_element == QiCutCssPseudoElement::Before
-                && host_position == "static"
+            let inline_pseudo_layout = if matches!(
+                pseudo_element,
+                QiCutCssPseudoElement::Before | QiCutCssPseudoElement::After
+            ) && host_position == "static"
                 && !pseudo_is_absolute
                 && host_motion.is_some()
             {
@@ -19515,6 +19517,7 @@ async fn qicut_append_static_page_pseudo_layers(
                     nodes,
                     node_styles,
                     &declarations,
+                    pseudo_element == QiCutCssPseudoElement::Before,
                     viewport_dimensions,
                     font_database,
                 )
@@ -20430,6 +20433,7 @@ async fn qicut_append_static_page_pseudo_layers(
                     &current_host_motion,
                     inline_layout.host_width_delta_px,
                     inline_layout.host_x_shift_px,
+                    inline_layout.host_text_inset_left_delta_px,
                 );
             }
         }
