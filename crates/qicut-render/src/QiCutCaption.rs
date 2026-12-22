@@ -4,6 +4,7 @@
 //! the static WebVTT CSS subset that can be represented by ASS/libass, plus bounded `::cue`
 //! opacity, font-family, font-size, font-stretch, letter-spacing, color, background-color,
 //! solid-color background shorthand, text-shadow, text-transform, font-style, text-decoration,
+//! cue text alignment,
 //! threshold-mapped font-weight keyframes, bounded static cue-box padding, plus bounded static 2D scale/rotation transforms,
 //! rather than relying on a browser
 //! subtitle renderer. Explicit CSS line-height is rendered for static multiline
@@ -62,6 +63,40 @@ impl QiCutCaptionTextTransform {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum QiCutCaptionTextAlign {
+    Left,
+    Center,
+    Right,
+}
+
+impl QiCutCaptionTextAlign {
+    fn parse_css(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "left" | "start" => Some(Self::Left),
+            "center" => Some(Self::Center),
+            "right" | "end" => Some(Self::Right),
+            _ => None,
+        }
+    }
+
+    fn ass_horizontal_alignment(self) -> u8 {
+        match self {
+            Self::Left => 1,
+            Self::Center => 2,
+            Self::Right => 3,
+        }
+    }
+
+    fn anchor_x(self, left: f64, right: f64) -> f64 {
+        match self {
+            Self::Left => left,
+            Self::Center => (left + right) / 2.0,
+            Self::Right => right,
+        }
+    }
+}
+
 const QICUT_CAPTION_MAX_TEXT_RUNS: usize = 16_384;
 const QICUT_CAPTION_MAX_SEGMENTS_PER_CUE: usize = 4_096;
 const QICUT_CAPTION_MAX_ASS_BYTES: usize = 16 * 1024 * 1024;
@@ -91,6 +126,7 @@ struct QiCutCaptionStyle {
     font_stretch_percent: u8,
     canvas_width_px: u32,
     canvas_height_px: u32,
+    text_align: Option<QiCutCaptionTextAlign>,
     line_height_css: Option<String>,
     letter_spacing_hundredths_px: i32,
     letter_spacing_css: Option<String>,
@@ -124,6 +160,7 @@ impl QiCutCaptionStyle {
             font_stretch_percent: 100,
             canvas_width_px: width,
             canvas_height_px: height,
+            text_align: None,
             line_height_css: None,
             letter_spacing_hundredths_px: 0,
             letter_spacing_css: None,
@@ -223,6 +260,11 @@ impl QiCutCaptionStyle {
                         self.line_height_css = None;
                     } else if qicut_css_line_height_px(value, self.font_size_px).is_some() {
                         self.line_height_css = Some(value.clone());
+                    }
+                }
+                "text-align" => {
+                    if let Some(text_align) = QiCutCaptionTextAlign::parse_css(value) {
+                        self.text_align = Some(text_align);
                     }
                 }
                 "font-style" => match value.as_str() {
@@ -2180,19 +2222,19 @@ fn qicut_ass_placement(
             f64::from(region.lines) * f64::from(style.font_size_px.saturating_add(8));
         let viewport_x = f64::from(canvas_width) * region.viewport_anchor_x / 100.0;
         let viewport_y = f64::from(canvas_height) * region.viewport_anchor_y / 100.0;
-        let left = viewport_x - region_width * region.region_anchor_x / 100.0;
+        let region_left = viewport_x - region_width * region.region_anchor_x / 100.0;
+        let region_right = region_left + region_width;
         let top = viewport_y - region_height * region.region_anchor_y / 100.0;
-        let right = (left + region_width).clamp(0.0, f64::from(canvas_width));
+        let right = region_right.clamp(0.0, f64::from(canvas_width));
         let bottom = (top + region_height).clamp(0.0, f64::from(canvas_height));
-        let left = left.clamp(0.0, f64::from(canvas_width));
+        let left = region_left.clamp(0.0, f64::from(canvas_width));
         let top = top.clamp(0.0, f64::from(canvas_height));
-        let horizontal = if region.region_anchor_x <= 0.0 {
-            1
-        } else if region.region_anchor_x >= 100.0 {
-            3
-        } else {
-            2
-        };
+        let cue_text_align = settings
+            .get("align")
+            .and_then(|value| QiCutCaptionTextAlign::parse_css(value))
+            .unwrap_or(QiCutCaptionTextAlign::Center);
+        let text_align = style.text_align.unwrap_or(cue_text_align);
+        let horizontal = text_align.ass_horizontal_alignment();
         let vertical = if region.scroll_up {
             0
         } else if region.region_anchor_y <= 0.0 {
@@ -2213,14 +2255,14 @@ fn qicut_ass_placement(
             let previous_y = (region_bottom - f64::from(previous_rows) * line_height)
                 .clamp(region_top, region_bottom)
                 .round() as u32;
-            let position_x = viewport_x.round() as u32;
+            let position_x = text_align.anchor_x(region_left, region_right).round() as i32;
             if animate && previous_y != position_y {
                 format!("\\move({position_x},{previous_y},{position_x},{position_y},0,180)")
             } else {
                 format!("\\pos({position_x},{position_y})")
             }
         } else {
-            let position_x = viewport_x.round() as u32;
+            let position_x = text_align.anchor_x(region_left, region_right).round() as i32;
             let position_y = viewport_y.round() as u32;
             format!("\\pos({position_x},{position_y})")
         };
@@ -2240,11 +2282,19 @@ fn qicut_ass_placement(
             position: None,
         };
     }
+    let cue_text_align = settings
+        .get("align")
+        .and_then(|value| QiCutCaptionTextAlign::parse_css(value))
+        .unwrap_or(QiCutCaptionTextAlign::Center);
     let horizontal = settings
         .get("position")
         .and_then(|position| position.split(',').next())
         .and_then(qicut_percentage)
-        .unwrap_or(50.0);
+        .unwrap_or(match cue_text_align {
+            QiCutCaptionTextAlign::Left => 0.0,
+            QiCutCaptionTextAlign::Center => 50.0,
+            QiCutCaptionTextAlign::Right => 100.0,
+        });
     let vertical = settings
         .get("line")
         .and_then(|line| line.split(',').next())
@@ -2281,16 +2331,15 @@ fn qicut_ass_placement(
     let position_alignment = settings
         .get("position")
         .and_then(|position| position.split_once(',').map(|(_, align)| align))
-        .or_else(|| settings.get("align").copied())
-        .unwrap_or("center");
+        .unwrap_or(match cue_text_align {
+            QiCutCaptionTextAlign::Left => "line-left",
+            QiCutCaptionTextAlign::Center => "center",
+            QiCutCaptionTextAlign::Right => "line-right",
+        });
+    let text_align = style.text_align.unwrap_or(cue_text_align);
     let vertical_anchor = vertical.1;
-    let alignment = vertical_anchor
-        + match position_alignment {
-            "start" | "left" => 1,
-            "end" | "right" => 3,
-            _ => 2,
-        };
-    let x = (horizontal.clamp(0.0, 100.0) * f64::from(canvas_width) / 100.0).round() as u32;
+    let alignment = vertical_anchor + text_align.ass_horizontal_alignment();
+    let position_x = horizontal.clamp(0.0, 100.0) * f64::from(canvas_width) / 100.0;
     let y = (vertical.0.clamp(0.0, 100.0) * f64::from(canvas_height) / 100.0).round() as u32;
     let available_width = settings
         .get("size")
@@ -2299,16 +2348,14 @@ fn qicut_ass_placement(
         .map_or(f64::from(canvas_width), |size| {
             f64::from(canvas_width) * size / 100.0
         });
-    let (box_left, box_right) = match position_alignment {
-        "start" | "line-left" | "left" => (f64::from(x), f64::from(x) + available_width),
-        "end" | "line-right" | "right" => (f64::from(x) - available_width, f64::from(x)),
-        _ => (
-            f64::from(x) - available_width / 2.0,
-            f64::from(x) + available_width / 2.0,
-        ),
+    let box_left = match position_alignment {
+        "start" | "line-left" | "left" => position_x,
+        "end" | "line-right" | "right" => position_x - available_width,
+        _ => position_x - available_width / 2.0,
     };
-    let box_left = box_left.clamp(0.0, f64::from(canvas_width));
-    let box_right = box_right.clamp(box_left, f64::from(canvas_width));
+    let box_left = box_left.clamp(0.0, f64::from(canvas_width) - available_width);
+    let box_right = (box_left + available_width).min(f64::from(canvas_width));
+    let x = text_align.anchor_x(box_left, box_right).round() as u32;
     QiCutCaptionPlacement {
         override_tags: format!(
             "{{\\an{alignment}\\pos({x},{y})\\scaps{}\\q{}}}",
