@@ -1511,11 +1511,27 @@ pub enum QiCutEditCommand {
         animations: Vec<QiCutAnimationTrack>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         visual: Option<QiCutClipVisual>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        visual_fade_in_us: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        visual_fade_out_us: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio_fade_in_us: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio_fade_out_us: Option<u64>,
     },
     ApplyClipWorkbenchBatch {
         targets: Vec<QiCutClipWorkbenchTarget>,
         effects: Vec<QiCutEffect>,
         animations: Vec<QiCutAnimationTrack>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        visual_fade_in_us: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        visual_fade_out_us: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio_fade_in_us: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio_fade_out_us: Option<u64>,
     },
     SetClipInputColorTransform {
         clip_id: String,
@@ -8418,8 +8434,19 @@ fn apply_command(
             effects,
             animations,
             visual,
+            visual_fade_in_us,
+            visual_fade_out_us,
+            audio_fade_in_us,
+            audio_fade_out_us,
         } => {
-            if effects.is_empty() && animations.is_empty() && visual.is_none() {
+            if effects.is_empty()
+                && animations.is_empty()
+                && visual.is_none()
+                && visual_fade_in_us.is_none()
+                && visual_fade_out_us.is_none()
+                && audio_fade_in_us.is_none()
+                && audio_fade_out_us.is_none()
+            {
                 return Err(QiCutCoreError::InvalidOperation(
                     "workbench action is empty".to_owned(),
                 ));
@@ -8447,8 +8474,28 @@ fn apply_command(
                 changed.extend(apply_command(
                     project,
                     QiCutEditCommand::SetClipKeyframesBatch {
-                        clip_id,
+                        clip_id: clip_id.clone(),
                         animations,
+                    },
+                )?);
+            }
+            if visual_fade_in_us.is_some() || visual_fade_out_us.is_some() {
+                changed.extend(apply_command(
+                    project,
+                    QiCutEditCommand::SetClipVisualFades {
+                        clip_id: clip_id.clone(),
+                        fade_in_us: visual_fade_in_us,
+                        fade_out_us: visual_fade_out_us,
+                    },
+                )?);
+            }
+            if audio_fade_in_us.is_some() || audio_fade_out_us.is_some() {
+                changed.extend(apply_command(
+                    project,
+                    QiCutEditCommand::SetClipAudioFades {
+                        clip_id,
+                        fade_in_us: audio_fade_in_us,
+                        fade_out_us: audio_fade_out_us,
                     },
                 )?);
             }
@@ -8460,6 +8507,10 @@ fn apply_command(
             targets,
             effects,
             animations,
+            visual_fade_in_us,
+            visual_fade_out_us,
+            audio_fade_in_us,
+            audio_fade_out_us,
         } => {
             if targets.is_empty() || targets.len() > QICUT_EDIT_CLIP_BATCH_LIMIT {
                 return Err(QiCutCoreError::InvalidOperation(format!(
@@ -8468,6 +8519,10 @@ fn apply_command(
             }
             if effects.is_empty()
                 && animations.is_empty()
+                && visual_fade_in_us.is_none()
+                && visual_fade_out_us.is_none()
+                && audio_fade_in_us.is_none()
+                && audio_fade_out_us.is_none()
                 && targets.iter().all(|target| target.visual.is_none())
             {
                 return Err(QiCutCoreError::InvalidOperation(
@@ -8493,6 +8548,10 @@ fn apply_command(
                         effects: effects.clone(),
                         animations: animations.clone(),
                         visual: target.visual,
+                        visual_fade_in_us,
+                        visual_fade_out_us,
+                        audio_fade_in_us,
+                        audio_fade_out_us,
                     },
                 )?);
             }

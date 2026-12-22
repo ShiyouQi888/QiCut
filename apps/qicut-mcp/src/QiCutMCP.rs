@@ -7671,7 +7671,7 @@ impl QiCutMcpServer {
                     "inspect": "plugin.workbench_inspect",
                     "apply": "plugin.workbench_apply",
                     "apply_batch": "plugin.workbench_apply_batch",
-                    "versions": [1, 2, 3, 4],
+                    "versions": [1, 2, 3, 4, 5],
                     "version_3_native_effects": true,
                     "version_3_face_retouch_and_indexed_shadow_animation": true,
                     "version_4_static_clip_transform": true,
@@ -8274,7 +8274,7 @@ impl QiCutMcpServer {
             }, {
                 "feature": "plugin.native_declarative_workbench",
                 "available_tools": ["plugin.manifest_schema", "plugin.manifest_validate", "plugin.list", "plugin.workbench_inspect", "plugin.workbench_apply", "plugin.workbench_apply_batch", "plugin.install", "plugin.update", "plugin.uninstall", "plugin.set_enabled"],
-                "implemented": ["bounded OpenFilm-shaped project-local manifests and declared skills", "read-only versioned native workbench JSON Schema and manifest validation", "native workbench versions 1–4 for validated effects, animation tracks, and clip transform patches", "Win32 and MCP workbench actions apply atomically to one or up to 999 clips with per-target transform preservation", "configured QiCut HTTP service and explicitly trusted local MCP server references"],
+                "implemented": ["bounded OpenFilm-shaped project-local manifests and declared skills", "read-only versioned native workbench JSON Schema and manifest validation", "native workbench versions 1–5 for validated effects, animation tracks, clip transform patches, and visual/audio fade pairs", "Win32 and MCP workbench actions apply atomically to one or up to 999 clips with per-target transform preservation", "configured QiCut HTTP service and explicitly trusted local MCP server references"],
                 "limits": ["batch actions share one effects and animation payload across targets; target-specific visual patches are derived from each clip's current state", "project package metadata cannot provide process commands, arguments, environment values, arbitrary headers, HTML, JavaScript, or package scripts"],
                 "arbitrary_plugin_code_execution": false
             }],
@@ -18145,7 +18145,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "plugin.workbench_apply",
-        description = "Apply one declared native workbench action to a clip. Appends validated effects, replaces specified animation tracks, and applies bounded static transform patches in one revision-checked undoable transaction. Version 3 adds native effects and face-retouch animation; version 4 adds position, size, rotation, opacity, anchor, and fit patches. Requires an enabled project plugin and approval."
+        description = "Apply one declared native workbench action to a clip. Appends validated effects, replaces specified animation tracks, applies bounded static transform patches, and sets complete visual/audio fade-in and fade-out pairs in one revision-checked undoable transaction. Version 3 adds native effects and face-retouch animation; version 4 adds position, size, rotation, opacity, anchor, and fit patches; version 5 adds fades in integer microseconds. Requires an enabled project plugin and approval."
     )]
     async fn plugin_workbench_apply(
         &self,
@@ -18175,7 +18175,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "plugin.workbench_apply_batch",
-        description = "Apply one declared native workbench action to 1–999 distinct selected clips in one revision-checked undoable transaction. Effects append and named animation tracks replace on every clip; a static transform patch is computed from each target's own current visual state. Every target is validated before the project revision commits, so a missing, locked, or incompatible clip rejects the whole batch. Requires an enabled plugin and approval."
+        description = "Apply one declared native workbench action to 1–999 distinct selected clips in one revision-checked undoable transaction. Effects append and named animation tracks replace on every clip; static transform patches use each target's own current visual state; version 5 fade pairs apply to every target. Every target is validated before the project revision commits, so a missing, locked, incompatible, or too-short clip rejects the whole batch. Requires an enabled plugin and approval."
     )]
     async fn plugin_workbench_apply_batch(
         &self,

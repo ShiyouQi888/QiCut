@@ -135,7 +135,7 @@ pub fn qicut_project_plugin_sdk_schema() -> Result<Value, String> {
         "native_workbench": {
             "manifest_field": "native_workbench",
             "json_schema": workbench_schema,
-            "supported_versions": [1, 2, 3, 4],
+            "supported_versions": [1, 2, 3, 4, 5],
             "max_actions": 32,
             "max_effects_per_action": 16,
             "max_animation_tracks_per_action": 16,

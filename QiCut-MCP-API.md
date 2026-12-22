@@ -1772,21 +1772,24 @@ desktop.playback_control also accepts action open_workbench with workbench set t
 
 `plugin.manifest_schema` returns QiCut's data-only plugin authoring contract, native workbench JSON Schema, and limits. `plugin.manifest_validate` accepts `project_id`, `plugin_id`, and UTF-8 `manifest_json`, validates a manifest of at most 65,536 bytes, and returns its SHA-256, localized title, declared skills, and native workbench action IDs. Both calls are read-only. Manifest validation does not install files or validate the complete package; `plugin.install` and local folder installation repeat validation and also verify declared skill files, `.mcp.json` bindings, service references, package limits and paths. CLI equivalents are `qicut plugin schema` and `qicut plugin validate-manifest --plugin-id <id> --manifest <path>`; validation errors print JSON and return a nonzero exit status.
 
-The native plugin authoring profile is documented in [QiCut-PLUGIN-SDK.md](QiCut-PLUGIN-SDK.md). It supports typed clip effect and animation actions plus version 4 static transform patches through `native_workbench`; the same action can apply atomically to up to 999 selected clips through `plugin.workbench_apply_batch`. It does not provide arbitrary plugin code, custom UI components, or a browser runtime. The existing `plugin.sdk` unavailable capability refers to the general executable plugin SDK, not this data-only native authoring path.
+The native plugin authoring profile is documented in [QiCut-PLUGIN-SDK.md](QiCut-PLUGIN-SDK.md). It supports typed clip effects, animation, version 4 static transform patches, and version 5 visual/audio fade pairs through `native_workbench`; the same action can apply atomically to up to 999 selected clips through `plugin.workbench_apply_batch`. It does not provide arbitrary plugin code, custom UI components, or a browser runtime. The existing `plugin.sdk` unavailable capability refers to the general executable plugin SDK, not this data-only native authoring path.
 
 ### Declarative native plugin workbenches
 
-A project plugin may include a `native_workbench` object in its `openfilm.json`. This is a data-only extension for clip effect, animation, and static transform actions. Version 4 transform patches can set X/Y position in composition pixels, optional width/height in pixels, rotation in degrees, opacity from 0 to 1, anchor offsets in pixels, and object fit. Width and height are bounded to 1–16,384 px; position and anchor offsets are bounded to ±65,536 px; rotation is bounded to ±36,000 degrees. `reset_size: true` clears both explicit dimensions and cannot be combined with `width_px` or `height_px`. Unspecified transform fields preserve their current values. Transform actions apply only to video and overlay clips.
+A project plugin may include a `native_workbench` object in its `openfilm.json`. This is a data-only extension for clip effect, animation, static transform, and fade actions. Version 4 transform patches can set X/Y position in composition pixels, optional width/height in pixels, rotation in degrees, opacity from 0 to 1, anchor offsets in pixels, and object fit. Width and height are bounded to 1–16,384 px; position and anchor offsets are bounded to ±65,536 px; rotation is bounded to ±36,000 degrees. `reset_size: true` clears both explicit dimensions and cannot be combined with `width_px` or `height_px`. Unspecified transform fields preserve their current values. Transform actions apply only to video and overlay clips. Version 5 adds `fades.visual` and/or `fades.audio`; each object requires `fade_in_us` and `fade_out_us` as integer microseconds, each from 0 to 86,400,000,000. Zero clears that fade edge. Core project validation checks every value against the target clip's original timeline duration.
 
 ```json
 {
   "title": {"en": "Framing Tools"},
   "native_workbench": {
-    "version": 4,
+    "version": 5,
     "actions": [
       {"id": "center-frame", "title": "Center and soften", "transform": {
         "x_px": 960, "y_px": 540, "rotation_deg": 0,
         "opacity": 0.92, "fit": "contain"
+      }, "fades": {
+        "visual": {"fade_in_us": 600000, "fade_out_us": 900000},
+        "audio": {"fade_in_us": 400000, "fade_out_us": 1200000}
       }}
     ]
   }
@@ -1827,7 +1830,7 @@ Supported properties cover position, scale, anchor and its axes, depth, rotation
 
 Actions also accept `gamma` with `value` (0.1–10), `glow` with `sigma_px` (0–64), `drop_shadow` with `offset_x_px`, `offset_y_px`, `sigma_px`, `color` (six RGB hex digits) and `alpha`, and `chroma_key` with `color`, `similarity`, `blend` and optional `edge`, `shrink`, `despill`. Chroma key uses the native OpenFilm RGB algorithm. All values use the project effect validator and its bounds.
 
-Version 3 also accepts complete project effects through `{"kind":"native","effect":{"kind":"filter_sepia","amount":0.3}}`. The nested object follows the `QiCutEffect` project schema and uses its validator. Version 3 supports FaceRetouch scalar and pigment animation channels and indexed drop-shadow tracks. Version 4 adds the bounded `transform` patch described above. Project validation still checks clip type, required effects, mask compatibility, referenced LUTs and keyframe times when applying the action. External model availability and asset-specific requirements remain applicable to native effects.
+Version 3 also accepts complete project effects through `{"kind":"native","effect":{"kind":"filter_sepia","amount":0.3}}`. The nested object follows the `QiCutEffect` project schema and uses its validator. Version 3 supports FaceRetouch scalar and pigment animation channels and indexed drop-shadow tracks. Version 4 adds the bounded `transform` patch described above. Version 5 adds complete fade pairs, applied with the same effects, animation and transform changes in one undoable transaction. Project validation still checks clip type, required effects, mask compatibility, referenced LUTs, fade duration and keyframe times when applying the action. External model availability and asset-specific requirements remain applicable to native effects.
 
 Use `plugin.workbench_inspect` with project_id and plugin_id to retrieve an enabled workbench's actions, manifest digest and JSON Schema. Schema describes the data shape. Runtime bounds and target-specific validation also apply.
 

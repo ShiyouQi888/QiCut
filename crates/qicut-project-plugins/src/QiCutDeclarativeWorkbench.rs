@@ -135,6 +135,58 @@ pub struct QiCutWorkbenchAction {
     /// Version 4 applies selected static visual fields without replacing unrelated clip state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<QiCutWorkbenchTransform>,
+    /// Version 5 applies complete visual and/or audio fade pairs in the same clip transaction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fades: Option<QiCutWorkbenchFades>,
+}
+
+/// Version 5 fade pairs. Supplying a pair sets both edges; zero clears that edge.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QiCutWorkbenchFades {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual: Option<QiCutWorkbenchFadePair>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<QiCutWorkbenchFadePair>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QiCutWorkbenchFadePair {
+    /// Visual or audio fade-in duration in integer microseconds.
+    #[schemars(range(min = 0, max = 86_400_000_000_u64))]
+    pub fade_in_us: u64,
+    /// Visual or audio fade-out duration in integer microseconds.
+    #[schemars(range(min = 0, max = 86_400_000_000_u64))]
+    pub fade_out_us: u64,
+}
+
+impl QiCutWorkbenchFades {
+    fn qicut_is_empty(&self) -> bool {
+        self.visual.is_none() && self.audio.is_none()
+    }
+
+    fn qicut_is_valid(&self) -> bool {
+        const QICUT_WORKBENCH_FADE_MAX_US: u64 = 86_400_000_000;
+        !self.qicut_is_empty()
+            && self.visual.is_none_or(|fade| {
+                fade.fade_in_us <= QICUT_WORKBENCH_FADE_MAX_US
+                    && fade.fade_out_us <= QICUT_WORKBENCH_FADE_MAX_US
+            })
+            && self.audio.is_none_or(|fade| {
+                fade.fade_in_us <= QICUT_WORKBENCH_FADE_MAX_US
+                    && fade.fade_out_us <= QICUT_WORKBENCH_FADE_MAX_US
+            })
+    }
+
+    fn qicut_command_values(&self) -> (Option<u64>, Option<u64>, Option<u64>, Option<u64>) {
+        (
+            self.visual.map(|fade| fade.fade_in_us),
+            self.visual.map(|fade| fade.fade_out_us),
+            self.audio.map(|fade| fade.fade_in_us),
+            self.audio.map(|fade| fade.fade_out_us),
+        )
+    }
 }
 
 /// A bounded patch for the inspector's static clip transform controls.
@@ -403,11 +455,11 @@ impl QiCutDeclarativeWorkbench {
         };
         let workbench: Self = serde_json::from_value(value.clone())
             .map_err(|e| format!("invalid native workbench: {e}"))?;
-        if !matches!(workbench.version, 1..=4)
+        if !matches!(workbench.version, 1..=5)
             || workbench.actions.is_empty()
             || workbench.actions.len() > 32
         {
-            return Err("native workbench requires version 1–4 and 1–32 actions".to_owned());
+            return Err("native workbench requires version 1–5 and 1–32 actions".to_owned());
         }
         let mut ids = std::collections::HashSet::new();
         for action in &workbench.actions {
@@ -423,11 +475,20 @@ impl QiCutDeclarativeWorkbench {
                 || action.title.chars().any(char::is_control)
                 || (action.effects.is_empty()
                     && action.animations.is_empty()
-                    && action.transform.is_none())
+                    && action.transform.is_none()
+                    && action
+                        .fades
+                        .as_ref()
+                        .is_none_or(QiCutWorkbenchFades::qicut_is_empty))
                 || action.effects.len() > 16
                 || action.animations.len() > 16
                 || (workbench.version == 1 && !action.animations.is_empty())
                 || (workbench.version < 4 && action.transform.is_some())
+                || (workbench.version < 5 && action.fades.is_some())
+                || action
+                    .fades
+                    .as_ref()
+                    .is_some_and(|fades| !fades.qicut_is_valid())
             {
                 return Err(
                     "native workbench action has invalid ID, title or field count".to_owned(),
@@ -541,17 +602,26 @@ impl QiCutDeclarativeWorkbench {
             .iter()
             .map(QiCutWorkbenchEffect::qicut_effect)
             .collect::<Result<Vec<_>, _>>()?;
-        if action.animations.is_empty() && visual.is_none() {
+        if action.animations.is_empty() && visual.is_none() && action.fades.is_none() {
             Ok(QiCutEditCommand::AppendClipEffects {
                 clip_id: clip_id.to_owned(),
                 effects,
             })
         } else {
+            let (visual_fade_in_us, visual_fade_out_us, audio_fade_in_us, audio_fade_out_us) =
+                action.fades.as_ref().map_or(
+                    (None, None, None, None),
+                    QiCutWorkbenchFades::qicut_command_values,
+                );
             Ok(QiCutEditCommand::ApplyClipWorkbench {
                 clip_id: clip_id.to_owned(),
                 effects,
                 animations: action.animations.clone(),
                 visual,
+                visual_fade_in_us,
+                visual_fade_out_us,
+                audio_fade_in_us,
+                audio_fade_out_us,
             })
         }
     }
@@ -614,6 +684,11 @@ pub fn qicut_resolve_workbench_action_batch(
         .iter()
         .map(QiCutWorkbenchEffect::qicut_effect)
         .collect::<Result<Vec<_>, _>>()?;
+    let (visual_fade_in_us, visual_fade_out_us, audio_fade_in_us, audio_fade_out_us) =
+        action.fades.as_ref().map_or(
+            (None, None, None, None),
+            QiCutWorkbenchFades::qicut_command_values,
+        );
     let project = if action.transform.is_some() {
         Some(store.snapshot().map_err(|error| error.to_string())?)
     } else {
@@ -638,6 +713,10 @@ pub fn qicut_resolve_workbench_action_batch(
         targets,
         effects,
         animations: action.animations.clone(),
+        visual_fade_in_us,
+        visual_fade_out_us,
+        audio_fade_in_us,
+        audio_fade_out_us,
     })
 }
 
