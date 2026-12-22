@@ -296,6 +296,7 @@ fn qicut_set_motion_value_component(value: &mut QiCutValue, component: usize, ne
             blue,
             alpha,
             spread_px,
+            ..
         } => match component {
             0 => *offset_x_px = next,
             1 => *offset_y_px = next,

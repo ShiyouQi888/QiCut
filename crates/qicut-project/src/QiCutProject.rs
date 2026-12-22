@@ -3361,6 +3361,7 @@ impl QiCutAnimationTrack {
                     green: left_green,
                     blue: left_blue,
                     alpha: left_alpha,
+                    inset: left_inset,
                 },
                 QiCutValue::DropShadow {
                     offset_x_px: right_x,
@@ -3371,6 +3372,7 @@ impl QiCutAnimationTrack {
                     green: right_green,
                     blue: right_blue,
                     alpha: right_alpha,
+                    inset: right_inset,
                 },
             ) => Some(QiCutValue::DropShadow {
                 offset_x_px: left_x + (right_x - left_x) * amount,
@@ -3381,6 +3383,11 @@ impl QiCutAnimationTrack {
                 green: left_green + (right_green - left_green) * amount,
                 blue: left_blue + (right_blue - left_blue) * amount,
                 alpha: left_alpha + (right_alpha - left_alpha) * amount,
+                inset: if amount < 0.5 {
+                    *left_inset
+                } else {
+                    *right_inset
+                },
             }),
             (QiCutValue::Text { value: left_value }, QiCutValue::Text { value: right_value }) => {
                 Some(QiCutValue::Text {
@@ -3987,6 +3994,8 @@ pub enum QiCutValue {
         green: f64,
         blue: f64,
         alpha: f64,
+        #[serde(default)]
+        inset: bool,
     },
     Text {
         value: String,

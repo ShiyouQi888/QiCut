@@ -616,9 +616,9 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
                 alpha_minimum: 0.0,
                 alpha_maximum: 1.0
             },
-            r#"{"kind":"drop_shadow","offset_x_px":0,"offset_y_px":0,"sigma_px":0,"spread_px":0,"red":0,"green":0,"blue":0,"alpha":1}"#,
+            r#"{"kind":"drop_shadow","offset_x_px":0,"offset_y_px":0,"sigma_px":0,"spread_px":0,"red":0,"green":0,"blue":0,"alpha":1,"inset":false}"#,
             "The first CSS drop-shadow() entry. Video or overlay clip, or any composition layer.",
-            "Linear and Bezier interpolate all eight components; Hold keeps the prior value."
+            "Linear and Bezier interpolate the eight numeric channels; inset switches discretely at the eased midpoint. Hold keeps the prior value."
         ),
         QiCutAnimatedPropertyDescriptor {
             property: Property::FilterDropShadowAt { index: 1 },
@@ -638,9 +638,9 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
                 alpha_minimum: 0.0,
                 alpha_maximum: 1.0,
             },
-            value_example: r#"{"kind":"drop_shadow","offset_x_px":0,"offset_y_px":0,"sigma_px":0,"spread_px":0,"red":0,"green":0,"blue":0,"alpha":1}"#,
+            value_example: r#"{"kind":"drop_shadow","offset_x_px":0,"offset_y_px":0,"sigma_px":0,"spread_px":0,"red":0,"green":0,"blue":0,"alpha":1,"inset":false}"#,
             target_requirements: "Addresses one CSS drop-shadow() entry by zero-based ordinal. Layers only; index 1 is the second shadow and index 15 is the sixteenth.",
-            interpolation: "Linear and Bezier interpolate all eight components; Hold keeps the prior value.",
+            interpolation: "Linear and Bezier interpolate the eight numeric channels; inset switches discretely at the eased midpoint. Hold keeps the prior value.",
             property_index_range: Some([1, 15]),
         },
         descriptor!(
@@ -892,6 +892,7 @@ pub fn qicut_animated_property_value_is_valid(
                 green,
                 blue,
                 alpha,
+                ..
             },
         ) => {
             offset_x_px.is_finite()

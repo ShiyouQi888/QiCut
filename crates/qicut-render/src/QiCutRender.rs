@@ -1464,6 +1464,7 @@ struct QiCutAnimatedFilterTiming {
     graph_multiplicity: u32,
 }
 
+#[derive(Clone, Copy)]
 struct QiCutAnimatedDropShadowContext<'a> {
     time: &'a str,
     animation_offset_us: u64,
@@ -1507,6 +1508,7 @@ enum QiCutVisualFilter {
     },
     CssGlow {
         inset: bool,
+        inset_expression: Option<String>,
         render_shadow_only: bool,
         offset_x_expression: String,
         offset_y_expression: String,
@@ -10389,6 +10391,7 @@ fn qicut_layer_visual_geometry(
         shadow_padding_inserted = true;
         filters.push(QiCutVisualFilter::CssGlow {
             inset: false,
+            inset_expression: None,
             render_shadow_only: false,
             offset_x_expression: "0".to_owned(),
             offset_y_expression: "0".to_owned(),
@@ -10437,6 +10440,7 @@ fn qicut_layer_visual_geometry(
                     }
                     filters.push(QiCutVisualFilter::CssGlow {
                         inset: false,
+                        inset_expression: None,
                         render_shadow_only: false,
                         offset_x_expression: "0".to_owned(),
                         offset_y_expression: "0".to_owned(),
@@ -10471,7 +10475,7 @@ fn qicut_layer_visual_geometry(
                     shadow_padding_inserted = true;
                 }
                 if let Some(track) = track {
-                    filters.push(qicut_animated_drop_shadow_filter(
+                    filters.extend(qicut_animated_drop_shadow_filters(
                         track,
                         QiCutAnimatedDropShadowContext {
                             time,
@@ -10489,6 +10493,7 @@ fn qicut_layer_visual_geometry(
                 } else {
                     filters.push(QiCutVisualFilter::CssGlow {
                         inset: *inset,
+                        inset_expression: None,
                         render_shadow_only: layer.render_shadow_only,
                         offset_x_expression: qicut_decimal(*offset_x_px),
                         offset_y_expression: qicut_decimal(*offset_y_px),
@@ -12281,6 +12286,7 @@ fn qicut_visual_geometry(
                 }
                 filters.push(QiCutVisualFilter::CssGlow {
                     inset: false,
+                    inset_expression: None,
                     render_shadow_only: false,
                     offset_x_expression: "0".to_owned(),
                     offset_y_expression: "0".to_owned(),
@@ -12328,8 +12334,8 @@ fn qicut_visual_geometry(
                 )));
                 glow_padding_inserted = true;
             }
-            filters.push(match track {
-                Some(track) => qicut_animated_drop_shadow_filter(
+            if let Some(track) = track {
+                filters.extend(qicut_animated_drop_shadow_filters(
                     track,
                     QiCutAnimatedDropShadowContext {
                         time: &effect_time,
@@ -12343,9 +12349,11 @@ fn qicut_visual_geometry(
                         width: render_width,
                         height: render_height,
                     },
-                )?,
-                None => QiCutVisualFilter::CssGlow {
+                )?);
+            } else {
+                filters.push(QiCutVisualFilter::CssGlow {
                     inset: *inset,
+                    inset_expression: None,
                     render_shadow_only: false,
                     offset_x_expression: qicut_decimal(*offset_x_px),
                     offset_y_expression: qicut_decimal(*offset_y_px),
@@ -12359,8 +12367,8 @@ fn qicut_visual_geometry(
                     commands: Vec::new(),
                     width: render_width,
                     height: render_height,
-                },
-            });
+                });
+            }
             continue;
         }
         if let QiCutEffect::OpenFilmFilter {
@@ -12591,6 +12599,7 @@ fn qicut_visual_geometry(
         }
         filters.push(QiCutVisualFilter::CssGlow {
             inset: false,
+            inset_expression: None,
             render_shadow_only: false,
             offset_x_expression: "0".to_owned(),
             offset_y_expression: "0".to_owned(),
@@ -13450,6 +13459,7 @@ fn qicut_visual_filter_graph(
             }
             QiCutVisualFilter::CssGlow {
                 inset,
+                inset_expression,
                 render_shadow_only,
                 offset_x_expression,
                 offset_y_expression,
@@ -13465,6 +13475,7 @@ fn qicut_visual_filter_graph(
                 height,
             } => {
                 // CSS box shadows need a blurred alpha mask composited against their source shape.
+                let dynamic_inset = inset_expression.as_deref();
                 let id = format!("{graph_id}_glow_{step_index}");
                 let source = format!("{id}_source");
                 let alpha_source = format!("{id}_alpha_source");
@@ -13487,7 +13498,7 @@ fn qicut_visual_filter_graph(
                 let offset_y_expression = qicut_escape_filter_expression(offset_y_expression);
                 let spread_expression = qicut_escape_filter_expression(spread_expression);
                 if let Some(label) = active_label.take() {
-                    if *inset {
+                    if dynamic_inset.is_some() || *inset {
                         if *render_shadow_only {
                             graph.push_str(&format!(
                                 ";[{label}]format=rgba,split=2[{alpha_source}][{alpha_clip_source}]"
@@ -13503,7 +13514,7 @@ fn qicut_visual_filter_graph(
                         ));
                     }
                 } else {
-                    if *inset {
+                    if dynamic_inset.is_some() || *inset {
                         if *render_shadow_only {
                             graph.push_str(&format!(
                                 ",format=rgba,split=2[{alpha_source}][{alpha_clip_source}]"
@@ -13517,7 +13528,16 @@ fn qicut_visual_filter_graph(
                         graph.push_str(&format!(",format=rgba,split=2[{source}][{alpha_source}]"));
                     }
                 }
-                let complement = if *inset { ",negate=components=y" } else { "" };
+                let complement = if let Some(mode) = dynamic_inset {
+                    let expression = qicut_escape_filter_expression(&format!(
+                        "if(gte(({mode}),0.5),255-lum(X,Y),lum(X,Y))"
+                    ));
+                    format!(",geq=lum='{expression}'")
+                } else if *inset {
+                    ",negate=components=y".to_owned()
+                } else {
+                    String::new()
+                };
                 if *max_spread_px > 0 {
                     let kernel_size = max_spread_px.saturating_mul(2).saturating_add(1);
                     let kernel_center = max_spread_px;
@@ -13541,7 +13561,30 @@ fn qicut_visual_filter_graph(
                 graph.push_str(&format!(
                     ";color=c=white:s={width}x{height}:r={frame_rate},format=rgb24,geq=r='{red_expression}':g='{green_expression}':b='{blue_expression}'[{color_source}];[{color_source}][{alpha_label}]alphamerge,geq=r='{shadow_red}':g='{shadow_green}':b='{shadow_blue}':a='{shadow_alpha}*({alpha_expression})'[{unshifted_shadow}]"
                 ));
-                if *inset {
+                if let Some(mode) = dynamic_inset {
+                    let transparent = format!("{id}_transparent");
+                    let shifted = format!("{id}_shifted");
+                    let shifted_alpha_input = format!("{id}_shifted_alpha_input");
+                    let shifted_rgb_input = format!("{id}_shifted_rgb_input");
+                    let shifted_alpha = format!("{id}_shifted_alpha");
+                    let source_alpha = format!("{id}_source_alpha");
+                    let shifted_rgb = format!("{id}_shifted_rgb");
+                    let clipped_alpha = format!("{id}_clipped_alpha");
+                    let shadow = format!("{id}_shadow");
+                    let clip_expression = qicut_escape_filter_expression(&format!(
+                        "A*if(gte(({mode}),0.5),B,255)/255"
+                    ));
+                    graph.push_str(&format!(
+                        ";color=c=black@0:s={width}x{height}:r={frame_rate},format=rgba[{transparent}];[{transparent}][{unshifted_shadow}]overlay=x='{offset_x_expression}':y='{offset_y_expression}':eval=frame:eof_action=pass:shortest=1:format=auto[{shifted}];[{shifted}]split=2[{shifted_alpha_input}][{shifted_rgb_input}];[{shifted_alpha_input}]alphaextract,format=gray[{shifted_alpha}];[{alpha_clip_source}]alphaextract,format=gray[{source_alpha}];[{shifted_alpha}][{source_alpha}]blend=all_expr='{clip_expression}':eval=frame:shortest=1[{clipped_alpha}];[{shifted_rgb_input}]format=rgb24[{shifted_rgb}];[{shifted_rgb}][{clipped_alpha}]alphamerge,format=rgba[{shadow}]"
+                    ));
+                    if *render_shadow_only {
+                        graph.push_str(&format!(";[{shadow}]null[{output}]"));
+                    } else {
+                        graph.push_str(&format!(
+                            ";[{source}][{shadow}]overlay=x=0:y=0:eof_action=pass:shortest=1:format=auto[{output}]"
+                        ));
+                    }
+                } else if *inset {
                     let transparent = format!("{id}_transparent");
                     let shifted = format!("{id}_shifted");
                     let shifted_alpha_input = format!("{id}_shifted_alpha_input");
@@ -13996,6 +14039,7 @@ fn qicut_animated_drop_shadow_filter(
     )?;
     Ok(QiCutVisualFilter::CssGlow {
         inset,
+        inset_expression: None,
         render_shadow_only,
         offset_x_expression: expression(QiCutAnimationComponent::DropShadowOffsetX),
         offset_y_expression: expression(QiCutAnimationComponent::DropShadowOffsetY),
@@ -14010,6 +14054,52 @@ fn qicut_animated_drop_shadow_filter(
         width,
         height,
     })
+}
+
+fn qicut_animated_drop_shadow_filters(
+    track: &QiCutAnimationTrack,
+    context: QiCutAnimatedDropShadowContext<'_>,
+) -> Result<Vec<QiCutVisualFilter>, QiCutRenderError> {
+    let inset_changes = track
+        .keyframes
+        .first()
+        .and_then(|first| match &first.value {
+            QiCutValue::DropShadow { inset, .. } => Some(*inset),
+            _ => None,
+        })
+        .is_some_and(|first| {
+            track.keyframes.iter().any(|keyframe| {
+                matches!(&keyframe.value, QiCutValue::DropShadow { inset, .. } if *inset != first)
+            })
+        });
+    let inset = if inset_changes {
+        context.inset
+    } else {
+        track
+            .sample(context.animation_offset_us)
+            .and_then(|value| match value {
+                QiCutValue::DropShadow { inset, .. } => Some(inset),
+                _ => None,
+            })
+            .unwrap_or(context.inset)
+    };
+    let mut filter = qicut_animated_drop_shadow_filter(
+        track,
+        QiCutAnimatedDropShadowContext { inset, ..context },
+    )?;
+    if inset_changes {
+        let geq_time = context.time.replace('t', "T");
+        let mode =
+            qicut_animation_expression(track, &geq_time, QiCutAnimationComponent::DropShadowInset)
+                .unwrap_or_else(|| if context.inset { "1" } else { "0" }.to_owned());
+        if let QiCutVisualFilter::CssGlow {
+            inset_expression, ..
+        } = &mut filter
+        {
+            *inset_expression = Some(mode);
+        }
+    }
+    Ok(vec![filter])
 }
 
 fn qicut_animated_filter_for_effect(
@@ -14218,6 +14308,7 @@ enum QiCutAnimationComponent {
     DropShadowGreen,
     DropShadowBlue,
     DropShadowAlpha,
+    DropShadowInset,
     ColorPremultipliedRed,
     ColorPremultipliedGreen,
     ColorPremultipliedBlue,
@@ -14356,6 +14447,9 @@ fn qicut_animation_component_value(
         }
         (QiCutAnimationComponent::DropShadowAlpha, QiCutValue::DropShadow { alpha, .. }) => {
             Some(*alpha)
+        }
+        (QiCutAnimationComponent::DropShadowInset, QiCutValue::DropShadow { inset, .. }) => {
+            Some(if *inset { 1.0 } else { 0.0 })
         }
         (QiCutAnimationComponent::ColorPremultipliedRed, QiCutValue::Color { .. }) => {
             text_color.map(|[red, _, _, alpha]| f64::from(red) * f64::from(alpha) / 65_025.0)

@@ -786,13 +786,14 @@ fn qicut_serialize_openfilm_drop_shadow_animation(
                 green: 255.0,
                 blue: 255.0,
                 alpha: 0.85,
+                inset: false,
             },
             QiCutEffect::CssDropShadow {
                 offset_x_px,
                 offset_y_px,
                 sigma_px,
                 spread_px,
-                inset: _,
+                inset,
                 color,
                 alpha,
             } => {
@@ -813,6 +814,7 @@ fn qicut_serialize_openfilm_drop_shadow_animation(
                     blue: parse_channel(4)
                         .ok_or_else(|| "a static shadow has an invalid color".to_owned())?,
                     alpha: *alpha,
+                    inset: *inset,
                 }
             }
             QiCutEffect::Lut3d { .. } => continue,
@@ -860,10 +862,10 @@ fn qicut_serialize_openfilm_drop_shadow_animation(
     }
 
     let uses_box_shadow = static_shadows.iter().any(|shadow| {
-        matches!(shadow, QiCutValue::DropShadow { spread_px, .. } if spread_px.abs() > f64::EPSILON)
+        matches!(shadow, QiCutValue::DropShadow { spread_px, inset, .. } if *inset || spread_px.abs() > f64::EPSILON)
     }) || points_by_index.iter().any(|(_, points)| {
         points.iter().any(|point| {
-            matches!(&point.value, QiCutValue::DropShadow { spread_px, .. } if spread_px.abs() > f64::EPSILON)
+            matches!(&point.value, QiCutValue::DropShadow { spread_px, inset, .. } if *inset || spread_px.abs() > f64::EPSILON)
         })
     });
     let css_property = if uses_box_shadow {
@@ -928,6 +930,7 @@ fn qicut_openfilm_identity_drop_shadow() -> QiCutValue {
         green: 0.0,
         blue: 0.0,
         alpha: 0.0,
+        inset: false,
     }
 }
 
@@ -941,6 +944,8 @@ fn qicut_openfilm_css_drop_shadow(value: &QiCutValue) -> Option<String> {
         green,
         blue,
         alpha,
+        inset,
+        ..
     } = value
     else {
         return None;
@@ -955,7 +960,7 @@ fn qicut_openfilm_css_drop_shadow(value: &QiCutValue) -> Option<String> {
         *blue,
         *alpha,
     ];
-    if !channels.into_iter().all(f64::is_finite) {
+    if *inset || !channels.into_iter().all(f64::is_finite) {
         return None;
     }
     Some(format!(
@@ -980,6 +985,8 @@ fn qicut_openfilm_css_box_shadow(value: &QiCutValue) -> Option<String> {
         green,
         blue,
         alpha,
+        inset,
+        ..
     } = value
     else {
         return None;
@@ -997,8 +1004,9 @@ fn qicut_openfilm_css_box_shadow(value: &QiCutValue) -> Option<String> {
     if !channels.into_iter().all(f64::is_finite) {
         return None;
     }
+    let inset_prefix = if *inset { "inset " } else { "" };
     Some(format!(
-        "{}px {}px {}px {}px rgba({}, {}, {}, {})",
+        "{inset_prefix}{}px {}px {}px {}px rgba({}, {}, {}, {})",
         qicut_openfilm_animation_number(*offset_x_px),
         qicut_openfilm_animation_number(*offset_y_px),
         qicut_openfilm_animation_number(*sigma_px * 2.0),
@@ -1655,6 +1663,7 @@ fn qicut_openfilm_animation_declaration(
             green,
             blue,
             alpha,
+            ..
         } => [
             *offset_x_px,
             *offset_y_px,
@@ -1817,6 +1826,7 @@ fn qicut_openfilm_animation_declaration(
                 green,
                 blue,
                 alpha,
+                ..
             } = value
             else {
                 return None;

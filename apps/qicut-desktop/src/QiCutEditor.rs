@@ -20788,8 +20788,10 @@ fn qicut_format_animation_value(value: QiCutValue) -> Option<String> {
             green,
             blue,
             alpha,
+            inset,
         } => Some(format!(
-            "{offset_x_px:.3}, {offset_y_px:.3}, {sigma_px:.3}, {spread_px:.3}, {red:.3}, {green:.3}, {blue:.3}, {alpha:.3}"
+            "{offset_x_px:.3}, {offset_y_px:.3}, {sigma_px:.3}, {spread_px:.3}, {red:.3}, {green:.3}, {blue:.3}, {alpha:.3}, {}",
+            u8::from(inset)
         )),
         QiCutValue::Text { .. } => None,
         QiCutValue::Color { value } => Some(value),
@@ -20887,6 +20889,7 @@ pub(super) fn qicut_selected_clip_static_transform_value(
                 green,
                 blue,
                 alpha,
+                inset,
             } = qicut_clip_drop_shadow_value_at(
                 &clip.visual.effects,
                 property.drop_shadow_index().unwrap_or_default(),
@@ -20895,7 +20898,8 @@ pub(super) fn qicut_selected_clip_static_transform_value(
                 return None;
             };
             Some(format!(
-                "{offset_x_px:.3}, {offset_y_px:.3}, {sigma_px:.3}, {spread_px:.3}, {red:.3}, {green:.3}, {blue:.3}, {alpha:.3}"
+                "{offset_x_px:.3}, {offset_y_px:.3}, {sigma_px:.3}, {spread_px:.3}, {red:.3}, {green:.3}, {blue:.3}, {alpha:.3}, {}",
+                u8::from(inset)
             ))
         }
         QiCutAnimatedProperty::FilterBrightness
@@ -22221,6 +22225,24 @@ fn qicut_parse_clip_keyframe_value(
                 .split(',')
                 .map(parse_number)
                 .collect::<Result<Vec<_>, _>>()?;
+            if !(8..=9).contains(&values.len()) {
+                return Err(
+                    "Enter shadow x, y, blur, spread, red, green, blue, alpha, and optional inset (0/1) values"
+                        .to_owned(),
+                );
+            }
+            let inset = match values.get(8).copied() {
+                Some(0.0) => false,
+                Some(1.0) => true,
+                Some(_) => {
+                    return Err("Drop shadow inset mode must be 0 (outer) or 1 (inset)".to_owned());
+                }
+                None => false,
+            };
+            let values = values.get(..8).ok_or_else(|| {
+                "Enter shadow x, y, blur, spread, red, green, blue, alpha, and inset (0/1) values"
+                    .to_owned()
+            })?;
             let [
                 offset_x_px,
                 offset_y_px,
@@ -22230,7 +22252,7 @@ fn qicut_parse_clip_keyframe_value(
                 green,
                 blue,
                 alpha,
-            ] = values.as_slice()
+            ] = values
             else {
                 return Err(
                     "Enter shadow x, y, blur, spread, red, green, blue, alpha values".to_owned(),
@@ -22259,6 +22281,7 @@ fn qicut_parse_clip_keyframe_value(
                 green: *green,
                 blue: *blue,
                 alpha: *alpha,
+                inset,
             })
         }
         QiCutAnimatedProperty::CustomMaskCss => {
@@ -28662,6 +28685,7 @@ fn qicut_composition_layer_static_transform_value(
                 green,
                 blue,
                 alpha,
+                inset,
             } = qicut_clip_drop_shadow_value_at(
                 &visual.effects,
                 property.drop_shadow_index().unwrap_or_default(),
@@ -28670,7 +28694,8 @@ fn qicut_composition_layer_static_transform_value(
                 return None;
             };
             Some(format!(
-                "{offset_x_px:.3}, {offset_y_px:.3}, {sigma_px:.3}, {spread_px:.3}, {red:.3}, {green:.3}, {blue:.3}, {alpha:.3}"
+                "{offset_x_px:.3}, {offset_y_px:.3}, {sigma_px:.3}, {spread_px:.3}, {red:.3}, {green:.3}, {blue:.3}, {alpha:.3}, {}",
+                u8::from(inset)
             ))
         }
         QiCutAnimatedProperty::FilterBrightness
@@ -29456,7 +29481,7 @@ fn qicut_clip_drop_shadow_value_at(effects: &[QiCutEffect], shadow_index: usize)
                 offset_y_px,
                 sigma_px,
                 spread_px,
-                inset: _,
+                inset,
                 color,
                 alpha,
             } => Some(QiCutValue::DropShadow {
@@ -29468,6 +29493,7 @@ fn qicut_clip_drop_shadow_value_at(effects: &[QiCutEffect], shadow_index: usize)
                 green: parse_channel(color, 2)?,
                 blue: parse_channel(color, 4)?,
                 alpha: *alpha,
+                inset: *inset,
             }),
             _ => None,
         })
@@ -29484,6 +29510,7 @@ fn qicut_clip_drop_shadow_value_at(effects: &[QiCutEffect], shadow_index: usize)
                         green: 255.0,
                         blue: 255.0,
                         alpha: 0.85,
+                        inset: false,
                     }),
                     _ => None,
                 })
@@ -29500,6 +29527,7 @@ fn qicut_clip_drop_shadow_value_at(effects: &[QiCutEffect], shadow_index: usize)
         green: 0.0,
         blue: 0.0,
         alpha: 0.0,
+        inset: false,
     })
 }
 
@@ -29673,6 +29701,7 @@ fn qicut_set_clip_drop_shadow_effect_at(
         green,
         blue,
         alpha,
+        inset,
     } = value
     else {
         return Err("Expected a typed drop shadow value".to_owned());
@@ -29699,14 +29728,6 @@ fn qicut_set_clip_drop_shadow_effect_at(
         green.round() as u8,
         blue.round() as u8
     );
-    let inset = effects
-        .iter()
-        .filter_map(|effect| match effect {
-            QiCutEffect::CssDropShadow { inset, .. } => Some(*inset),
-            _ => None,
-        })
-        .nth(shadow_index)
-        .unwrap_or(false);
     let replacement = QiCutEffect::CssDropShadow {
         offset_x_px,
         offset_y_px,

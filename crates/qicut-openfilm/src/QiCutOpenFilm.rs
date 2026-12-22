@@ -9973,7 +9973,6 @@ fn qicut_parse_css_keyframes(
         let mut has_filter_list_keyframes = false;
         let mut has_custom_filter_keyframes = false;
         let mut box_shadow_properties = Vec::new();
-        let mut box_shadow_inset_animation_unsupported = false;
         for (_, declaration_text) in qicut_css_blocks(&body_without_mask_metadata) {
             let keyframe_declarations = qicut_parse_css_declarations(declaration_text);
             let mut declarations = root_custom_properties.to_vec();
@@ -9996,24 +9995,16 @@ fn qicut_parse_css_keyframes(
                     .map(|(_, value)| value.as_str())
                     .unwrap_or("none");
                 let layers = qicut_css_split_top_level(shadow_value, ',');
-                if layers.iter().any(|layer| {
-                    qicut_css_whitespace_tokens(layer)
-                        .iter()
-                        .any(|token| token.eq_ignore_ascii_case("inset"))
-                }) {
-                    box_shadow_inset_animation_unsupported = true;
+                let shadow_count = if shadow_value.trim().eq_ignore_ascii_case("none") {
+                    0
                 } else {
-                    let shadow_count = if shadow_value.trim().eq_ignore_ascii_case("none") {
-                        0
-                    } else {
-                        layers.len().min(8)
-                    };
-                    for index in 0..shadow_count {
-                        if let Some(property) = QiCutAnimatedProperty::drop_shadow_at(8 + index)
-                            && !box_shadow_properties.contains(&property)
-                        {
-                            box_shadow_properties.push(property);
-                        }
+                    layers.len().min(8)
+                };
+                for index in 0..shadow_count {
+                    if let Some(property) = QiCutAnimatedProperty::drop_shadow_at(8 + index)
+                        && !box_shadow_properties.contains(&property)
+                    {
+                        box_shadow_properties.push(property);
                     }
                 }
             }
@@ -10034,17 +10025,6 @@ fn qicut_parse_css_keyframes(
                     Err(_) => filter_keyframes_invalid = true,
                 }
             }
-        }
-        if box_shadow_inset_animation_unsupported {
-            box_shadow_properties.clear();
-            qicut_push_diagnostic(
-                diagnostics,
-                "unsupported_animated_inset_box_shadow",
-                1,
-                format!(
-                    "@keyframes {name} inset box-shadow animation is not converted; the static inset shadow is retained."
-                ),
-            );
         }
         if has_filter_list_keyframes && has_custom_filter_keyframes {
             filter_keyframes_invalid = true;
@@ -11018,6 +10998,7 @@ fn qicut_css_box_shadow_keyframe_values(
                     green: 0.0,
                     blue: 0.0,
                     alpha: 0.0,
+                    inset: false,
                 },
             };
             Ok((*property, value))
@@ -11041,6 +11022,7 @@ fn qicut_css_box_shadow_animation_baseline(
             green: 0.0,
             blue: 0.0,
             alpha: 0.0,
+            inset: false,
         };
     };
     let value = qicut_page_css_value(declarations, "box-shadow").unwrap_or("none");
@@ -11062,6 +11044,7 @@ fn qicut_css_box_shadow_animation_baseline(
         green: 0.0,
         blue: 0.0,
         alpha: 0.0,
+        inset: false,
     })
 }
 
@@ -11171,6 +11154,7 @@ fn qicut_parse_css_filter_keyframe_values(
                         green: 0.0,
                         blue: 0.0,
                         alpha: 0.0,
+                        inset: false,
                     },
                     QiCutAnimatedProperty::FilterHueDeg => QiCutValue::Scalar { value: 0.0 },
                     QiCutAnimatedProperty::FilterBrightness
@@ -11239,6 +11223,7 @@ fn qicut_css_filter_identity_value(property: QiCutAnimatedProperty) -> Option<Qi
             green: 0.0,
             blue: 0.0,
             alpha: 0.0,
+            inset: false,
         },
         _ => return None,
     })
@@ -13371,44 +13356,6 @@ fn qicut_parse_css_visual_animations(
             })
             || mismatched_filter_properties.contains(&track.property)
     });
-    let static_inset_box_shadow_layers = qicut_page_css_value(declarations, "box-shadow")
-        .map(|value| qicut_css_split_top_level(value, ','))
-        .unwrap_or_default()
-        .iter()
-        .map(|layer| {
-            qicut_css_whitespace_tokens(layer)
-                .iter()
-                .any(|token| token.eq_ignore_ascii_case("inset"))
-        })
-        .collect::<Vec<_>>();
-    let mut omitted_animated_inset_shadow = false;
-    tracks.retain(|track| {
-        let Some(index) = track
-            .property
-            .drop_shadow_index()
-            .and_then(|index| index.checked_sub(8))
-        else {
-            return true;
-        };
-        if static_inset_box_shadow_layers
-            .get(index)
-            .copied()
-            .unwrap_or(false)
-        {
-            omitted_animated_inset_shadow = true;
-            false
-        } else {
-            true
-        }
-    });
-    if omitted_animated_inset_shadow {
-        qicut_push_diagnostic(
-            diagnostics,
-            "unsupported_animated_inset_box_shadow",
-            element.line,
-            "CSS inset box-shadow animation is not converted; the static inset shadow is retained.",
-        );
-    }
     let mut parsed = QiCutCssVisualAnimations::default();
     for track in tracks {
         if track.property == QiCutAnimatedProperty::MaskRadiusPercent {
@@ -16418,6 +16365,7 @@ fn qicut_interpolate_css_animation_value(
                 green: start_green,
                 blue: start_blue,
                 alpha: start_alpha,
+                inset: start_inset,
             },
             QiCutValue::DropShadow {
                 offset_x_px: end_x,
@@ -16428,6 +16376,7 @@ fn qicut_interpolate_css_animation_value(
                 green: end_green,
                 blue: end_blue,
                 alpha: end_alpha,
+                inset: end_inset,
             },
         ) => Some(QiCutValue::DropShadow {
             offset_x_px: interpolate(*start_x, *end_x),
@@ -16438,6 +16387,11 @@ fn qicut_interpolate_css_animation_value(
             green: interpolate(*start_green, *end_green),
             blue: interpolate(*start_blue, *end_blue),
             alpha: interpolate(*start_alpha, *end_alpha),
+            inset: if progress < 0.5 {
+                *start_inset
+            } else {
+                *end_inset
+            },
         }),
         (QiCutValue::CustomMaskCss { value: start }, QiCutValue::CustomMaskCss { value: end }) => {
             Some(QiCutValue::CustomMaskCss {
@@ -16891,7 +16845,7 @@ fn qicut_css_visual_animation_baseline(
                         offset_y_px,
                         sigma_px,
                         spread_px,
-                        inset: _,
+                        inset,
                         color,
                         alpha,
                     } => {
@@ -16909,6 +16863,7 @@ fn qicut_css_visual_animation_baseline(
                             green: channel(2)?,
                             blue: channel(4)?,
                             alpha: *alpha,
+                            inset: *inset,
                         })
                     }
                     _ => None,
@@ -16927,6 +16882,7 @@ fn qicut_css_visual_animation_baseline(
                                     green: 255.0,
                                     blue: 255.0,
                                     alpha: 0.85,
+                                    inset: false,
                                 })
                             }
                             _ => None,
@@ -16944,6 +16900,7 @@ fn qicut_css_visual_animation_baseline(
                 green: 0.0,
                 blue: 0.0,
                 alpha: 0.0,
+                inset: false,
             })
         }
         QiCutAnimatedProperty::Text => QiCutValue::Text {
