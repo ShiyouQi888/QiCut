@@ -447,7 +447,7 @@ pub(super) fn qicut_apply_frame_assignments(
     }
 }
 
-fn qicut_helpers_supported(
+pub(super) fn qicut_helpers_supported(
     expression: &str,
     declarations: &[(String, String)],
     script: &str,

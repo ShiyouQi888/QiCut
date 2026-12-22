@@ -3,7 +3,9 @@
 use super::{
     QiCutOpenFilmNode,
     qicut_openfilm_frame_expression::qicut_evaluate,
-    qicut_openfilm_script_literals::{qicut_statements, qicut_string_literal},
+    qicut_openfilm_script_literals::{
+        qicut_helpers_supported, qicut_statements, qicut_string_literal,
+    },
     qicut_openfilm_staggered_text::qicut_advances,
     qicut_unique_id,
 };
@@ -50,9 +52,14 @@ pub(super) fn qicut_parse_letters_text(
         return Vec::new();
     }
 
+    let compact_script: String = script
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
     let mut plans = Vec::new();
     for (offset, _) in script.match_indices("letters(") {
-        let Some(plan) = qicut_parse_letters_call(&script[offset + "letters(".len()..], nodes)
+        let Some(plan) =
+            qicut_parse_letters_call(&script[offset + "letters(".len()..], nodes, &compact_script)
         else {
             continue;
         };
@@ -70,7 +77,11 @@ pub(super) fn qicut_parse_letters_text(
     plans
 }
 
-fn qicut_parse_letters_call(call: &str, nodes: &[QiCutOpenFilmNode]) -> Option<QiCutLettersText> {
+fn qicut_parse_letters_call(
+    call: &str,
+    nodes: &[QiCutOpenFilmNode],
+    compact_script: &str,
+) -> Option<QiCutLettersText> {
     let (selector, rest) = qicut_string_literal(call.trim_start())?;
     if selector.len() > 256 || !(selector.starts_with('.') || selector.starts_with('#')) {
         return None;
@@ -158,6 +169,9 @@ fn qicut_parse_letters_call(call: &str, nodes: &[QiCutOpenFilmNode]) -> Option<Q
     }
 
     let transform = transform.unwrap_or_default();
+    if !qicut_helpers_supported("", &declarations, compact_script) {
+        return None;
+    }
     let text_len = text.chars().count();
     let variables =
         qicut_letters_variables(&declarations, 0.5, 0, text_len, parameters.len() == 4)?;
@@ -172,6 +186,9 @@ fn qicut_parse_letters_call(call: &str, nodes: &[QiCutOpenFilmNode]) -> Option<Q
     .into_iter()
     .flatten()
     {
+        if !qicut_helpers_supported(expression, &declarations, compact_script) {
+            return None;
+        }
         qicut_evaluate(expression, &variables)?;
     }
 
