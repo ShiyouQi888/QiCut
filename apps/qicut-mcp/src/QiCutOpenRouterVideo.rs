@@ -4,7 +4,6 @@ use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{Cursor, Write},
-    net::IpAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
@@ -18,7 +17,7 @@ use qicut_services::{QiCutServiceCallResponse, QiCutServiceRequest, QiCutService
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use url::Url;
+use url::{Host, Url};
 
 const QICUT_OPENROUTER_API_ORIGIN: &str = "https://openrouter.ai";
 const QICUT_OPENROUTER_VIDEO_RESPONSE_LIMIT: u64 = 8 << 20;
@@ -28,8 +27,8 @@ const QICUT_OPENROUTER_INLINE_IMAGE_LIMIT: u64 = 24 << 20;
 const QICUT_OPENROUTER_HEYGEN_INLINE_IMAGE_LIMIT: u64 = 5_000_000;
 pub const QICUT_OPENROUTER_INLINE_REFERENCE_BUDGET_BYTES: usize = 66 << 20;
 pub const QICUT_OPENROUTER_REFERENCE_VIDEO_URL_LIMIT: usize = 10;
-const QICUT_OPENROUTER_REFERENCE_VIDEO_URL_BYTES_LIMIT: usize = 8 << 10;
-const QICUT_OPENROUTER_REFERENCE_VIDEO_URL_TOTAL_BYTES_LIMIT: usize = 64 << 10;
+pub(super) const QICUT_OPENROUTER_REFERENCE_VIDEO_URL_BYTES_LIMIT: usize = 8 << 10;
+pub(super) const QICUT_OPENROUTER_REFERENCE_VIDEO_URL_TOTAL_BYTES_LIMIT: usize = 64 << 10;
 const QICUT_OPENROUTER_VIDEO_JOB_LIMIT: usize = 200;
 const QICUT_OPENROUTER_VIDEO_JOURNAL_LIMIT_BYTES: u64 = 16 << 20;
 const QICUT_OPENROUTER_VIDEO_JOURNAL: &str = "QiCut-OpenRouter-Video-Jobs.json";
@@ -1181,7 +1180,7 @@ pub fn qicut_openrouter_normalize_reference_video_urls(
             || url.password().is_some()
             || url.fragment().is_some()
             || url.port_or_known_default() != Some(443)
-            || domain.parse::<IpAddr>().is_ok()
+            || !matches!(url.host(), Some(Host::Domain(_)))
             || !lower_domain.contains('.')
             || [
                 "localhost",
@@ -1208,6 +1207,11 @@ pub fn qicut_openrouter_normalize_reference_video_urls(
             );
         }
         let value = url.to_string();
+        if value.len() > QICUT_OPENROUTER_REFERENCE_VIDEO_URL_BYTES_LIMIT {
+            return Err(
+                "each normalized reference video URL must be at most 8192 bytes".to_owned(),
+            );
+        }
         total_bytes = total_bytes
             .checked_add(value.len())
             .ok_or_else(|| "reference video URLs exceed the aggregate byte limit".to_owned())?;

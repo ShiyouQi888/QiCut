@@ -848,6 +848,7 @@ enum QiCutVideoJobProvider {
 }
 
 #[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)] // These are short-lived parsed CLI arguments; boxing their Clap fields complicates the public flag types.
 enum QiCutVideoJobsCommand {
     /// Submit a billable asynchronous video generation.
     Submit {
@@ -879,6 +880,9 @@ enum QiCutVideoJobsCommand {
         /// Registered reference audio for supported OpenRouter models.
         #[arg(long = "reference-audio")]
         reference_audio_asset_ids: Vec<String>,
+        /// Public HTTPS video URLs for supported OpenRouter and Volcengine models. URLs are not saved in journals.
+        #[arg(long = "reference-video-url")]
+        reference_video_urls: Vec<String>,
         #[arg(long)]
         operation_id: Option<String>,
         #[arg(long)]
@@ -2842,6 +2846,7 @@ async fn qicut_video_jobs_cli(command: QiCutVideoJobsCommand) -> anyhow::Result<
         reference_image_asset_ids,
         reference_video_asset_ids,
         reference_audio_asset_ids,
+        reference_video_urls,
         operation_id,
         approve_cost,
     } = command
@@ -2870,12 +2875,23 @@ async fn qicut_video_jobs_cli(command: QiCutVideoJobsCommand) -> anyhow::Result<
                 || (reference_video_asset_ids.is_empty() && reference_audio_asset_ids.is_empty()),
             "these reference options require OpenRouter"
         );
+        anyhow::ensure!(
+            reference_video_urls.is_empty()
+                || matches!(
+                    provider,
+                    QiCutVideoJobProvider::Openrouter | QiCutVideoJobProvider::Volcengine
+                ),
+            "--reference-video-url requires OpenRouter or Volcengine"
+        );
         let mut args = json!({"service_id": service_id, "model": model, "prompt": prompt, "duration_seconds": duration_seconds, "resolution": resolution, "aspect_ratio": aspect_ratio, "first_frame_asset_id": first_frame_asset_id, "last_frame_asset_id": last_frame_asset_id, "reference_image_asset_ids": reference_image_asset_ids, "cost_approved_by_user": true});
         if matches!(provider, QiCutVideoJobProvider::Openrouter) {
             args["reference_video_asset_id"] = json!(reference_video_asset_ids.first());
             args["additional_reference_video_asset_ids"] =
                 json!(reference_video_asset_ids.iter().skip(1).collect::<Vec<_>>());
             args["reference_audio_asset_ids"] = json!(reference_audio_asset_ids);
+        }
+        if !reference_video_urls.is_empty() {
+            args["reference_video_urls"] = json!(reference_video_urls);
         }
         if !matches!(provider, QiCutVideoJobProvider::Openrouter) {
             args["operation_id"] = json!(operation_id.unwrap_or_else(qicut_new_operation_id));

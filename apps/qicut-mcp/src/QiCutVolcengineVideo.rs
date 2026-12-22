@@ -127,6 +127,9 @@ pub struct QiCutVolcengineVideoPlan {
     pub reference_audio_asset_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reference_video_ark_asset_ids: Vec<String>,
+    /// SHA-256 fingerprints only. Public URLs can contain temporary access tokens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_video_url_sha256s: Vec<String>,
     pub provider_notes: Vec<String>,
 }
 
@@ -142,6 +145,7 @@ pub struct QiCutVolcengineVideoPlanRequest<'a> {
     pub reference_image_asset_ids: &'a [String],
     pub reference_audio_asset_ids: &'a [String],
     pub reference_video_ark_asset_ids: &'a [String],
+    pub reference_video_urls: &'a [String],
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -175,6 +179,7 @@ pub fn qicut_volcengine_video_models() -> Value {
         "supports_registered_audio_references": true,
         "supports_registered_video_references": false,
         "supports_ark_video_asset_references": true,
+        "supports_public_video_url_references": true,
         "models": QICUT_VOLCENGINE_VIDEO_MODELS.iter().map(|model| json!({
             "id": model.id,
             "name": model.name,
@@ -193,6 +198,12 @@ pub fn qicut_volcengine_video_models() -> Value {
                 "maximum_total_duration_seconds": model.reference_video_total_duration_seconds,
                 "reference_kind": "Ark Asset API ID formatted as asset://<id>",
                 "QiCut_project_asset_upload": false
+            },
+            "reference_video_urls": {
+                "maximum_count": model.reference_video_limit,
+                "maximum_url_bytes": super::qicut_openrouter_video::QICUT_OPENROUTER_REFERENCE_VIDEO_URL_BYTES_LIMIT,
+                "maximum_total_bytes": super::qicut_openrouter_video::QICUT_OPENROUTER_REFERENCE_VIDEO_URL_TOTAL_BYTES_LIMIT,
+                "persistent_storage": "SHA-256 fingerprints only"
             },
             "resolutions": model.resolutions,
             "first_frame_preserves_aspect_ratio": model.preserves_first_frame_ratio,
@@ -226,6 +237,7 @@ pub fn qicut_volcengine_video_plan(
         reference_image_asset_ids,
         reference_audio_asset_ids,
         reference_video_ark_asset_ids,
+        reference_video_urls,
     } = request;
     if service_id.trim().is_empty()
         || service_id.len() > 64
@@ -257,6 +269,14 @@ pub fn qicut_volcengine_video_plan(
     if reference_video_ark_asset_ids.len() > 10 {
         return Err("reference_video_ark_asset_ids accepts at most 10 Ark asset IDs".to_owned());
     }
+    let reference_video_urls =
+        super::qicut_openrouter_video::qicut_openrouter_normalize_reference_video_urls(
+            reference_video_urls,
+        )?;
+    let reference_video_url_sha256s =
+        super::qicut_openrouter_video::qicut_openrouter_reference_video_url_sha256s(
+            &reference_video_urls,
+        )?;
     if reference_video_ark_asset_ids.iter().any(|id| {
         id.trim() != id || id.starts_with("asset://") || id.chars().any(char::is_whitespace)
     }) {
@@ -284,15 +304,18 @@ pub fn qicut_volcengine_video_plan(
     if last_frame_asset_id.is_some() && first_frame_asset_id.is_none() {
         return Err("last_frame_asset_id requires first_frame_asset_id".to_owned());
     }
-    if first_frame_asset_id.is_some() && !reference_video_ark_asset_ids.is_empty() {
+    if first_frame_asset_id.is_some()
+        && (!reference_video_ark_asset_ids.is_empty() || !reference_video_urls.is_empty())
+    {
         return Err(
-            "reference_video_ark_asset_ids cannot be combined with first_frame_asset_id or last_frame_asset_id"
+            "reference video inputs cannot be combined with first_frame_asset_id or last_frame_asset_id"
                 .to_owned(),
         );
     }
-    if reference_video_ark_asset_ids.len() > model.reference_video_limit as usize {
+    let video_reference_count = reference_video_ark_asset_ids.len() + reference_video_urls.len();
+    if video_reference_count > model.reference_video_limit as usize {
         return Err(format!(
-            "{} accepts at most {} reference video assets",
+            "{} accepts at most {} combined Ark Asset ID and public URL video references",
             model.name, model.reference_video_limit
         ));
     }
@@ -323,6 +346,7 @@ pub fn qicut_volcengine_video_plan(
         && !frame_mode
         && references.is_empty()
         && reference_video_ark_asset_ids.is_empty()
+        && reference_video_urls.is_empty()
     {
         return Err(format!(
             "{} requires at least one image frame, reference image, or reference video alongside reference audio",
@@ -394,6 +418,7 @@ pub fn qicut_volcengine_video_plan(
         reference_image_asset_ids: references,
         reference_audio_asset_ids: reference_audio_asset_ids.to_vec(),
         reference_video_ark_asset_ids: reference_video_ark_asset_ids.to_vec(),
+        reference_video_url_sha256s,
         provider_notes,
     })
 }
@@ -403,7 +428,19 @@ pub fn qicut_volcengine_video_submit(
     project: &QiCutProject,
     services: &QiCutServiceStore,
     plan: &QiCutVolcengineVideoPlan,
+    reference_video_urls: &[String],
 ) -> Result<String, String> {
+    let reference_video_urls =
+        super::qicut_openrouter_video::qicut_openrouter_normalize_reference_video_urls(
+            reference_video_urls,
+        )?;
+    let reference_video_url_sha256s =
+        super::qicut_openrouter_video::qicut_openrouter_reference_video_url_sha256s(
+            &reference_video_urls,
+        )?;
+    if reference_video_url_sha256s != plan.reference_video_url_sha256s {
+        return Err("reference video URLs do not match the reserved Seedance request".to_owned());
+    }
     let mut content = vec![json!({"type": "text", "text": plan.prompt})];
     let mut inline_bytes = 0usize;
     for (asset_id, role) in plan
@@ -445,6 +482,13 @@ pub fn qicut_volcengine_video_submit(
             "role": "reference_video"
         }));
     }
+    for url in &reference_video_urls {
+        content.push(json!({
+            "type": "video_url",
+            "video_url": {"url": url},
+            "role": "reference_video"
+        }));
+    }
     let audio_data_uris = qicut_volcengine_video_audio_data_uris(
         store,
         project,
@@ -474,7 +518,7 @@ pub fn qicut_volcengine_video_submit(
     });
     let body = serde_json::to_vec(&body)
         .map_err(|error| format!("Seedance request could not be serialized: {error}"))?;
-    if body.len() > QICUT_VOLCENGINE_VIDEO_INLINE_BUDGET + (16 << 10) {
+    if body.len() > QICUT_VOLCENGINE_VIDEO_INLINE_BUDGET + (80 << 10) {
         return Err(
             "Seedance request exceeds QiCut's bounded reference-media request size".to_owned(),
         );
@@ -622,6 +666,7 @@ fn qicut_volcengine_video_audio_data_uris(
         && plan.first_frame_asset_id.is_none()
         && plan.reference_image_asset_ids.is_empty()
         && plan.reference_video_ark_asset_ids.is_empty()
+        && plan.reference_video_url_sha256s.is_empty()
     {
         return Err(format!(
             "{} requires at least one image frame, reference image, or reference video alongside reference audio",
@@ -896,14 +941,27 @@ pub fn qicut_volcengine_video_plan_is_valid(plan: &QiCutVolcengineVideoPlan) -> 
         && (!model.preserves_first_frame_ratio || !frame_mode || plan.aspect_ratio == "adaptive")
         && (plan.last_frame_asset_id.is_none() || frame_mode)
         && (!frame_mode || plan.reference_image_asset_ids.is_empty())
-        && (!frame_mode || plan.reference_video_ark_asset_ids.is_empty())
+        && (!frame_mode
+            || (plan.reference_video_ark_asset_ids.is_empty()
+                && plan.reference_video_url_sha256s.is_empty()))
         && plan.reference_image_asset_ids.len() <= model.reference_image_limit as usize
         && plan.reference_audio_asset_ids.len() <= model.reference_audio_limit as usize
-        && plan.reference_video_ark_asset_ids.len() <= model.reference_video_limit as usize
+        && plan.reference_video_ark_asset_ids.len() + plan.reference_video_url_sha256s.len()
+            <= model.reference_video_limit as usize
         && plan
             .reference_video_ark_asset_ids
             .iter()
             .all(|id| !id.starts_with("asset://") && !id.chars().any(char::is_whitespace))
+        && plan
+            .reference_video_url_sha256s
+            .iter()
+            .all(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        && plan
+            .reference_video_url_sha256s
+            .iter()
+            .collect::<HashSet<_>>()
+            .len()
+            == plan.reference_video_url_sha256s.len()
         && plan
             .first_frame_asset_id
             .iter()
@@ -916,7 +974,8 @@ pub fn qicut_volcengine_video_plan_is_valid(plan: &QiCutVolcengineVideoPlan) -> 
             || plan.reference_audio_asset_ids.is_empty()
             || frame_mode
             || !plan.reference_image_asset_ids.is_empty()
-            || !plan.reference_video_ark_asset_ids.is_empty())
+            || !plan.reference_video_ark_asset_ids.is_empty()
+            || !plan.reference_video_url_sha256s.is_empty())
         && {
             let mut references = HashSet::new();
             plan.first_frame_asset_id

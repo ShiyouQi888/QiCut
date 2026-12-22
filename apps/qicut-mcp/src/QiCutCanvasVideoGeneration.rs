@@ -741,15 +741,26 @@ pub(super) struct QiCutCanvasVolcengineVideoPlan {
     pub(super) input_mode: &'static str,
 }
 
+pub(super) struct QiCutCanvasVolcengineVideoOverrides<'a> {
+    pub service_override: Option<String>,
+    pub model_override: Option<String>,
+    pub reference_video_ark_asset_ids: &'a [String],
+    pub reference_video_urls: &'a [String],
+}
+
 pub(super) fn qicut_prepare_canvas_volcengine_video_plan(
     project: &QiCutProject,
     board: &QiCutCanvasBoard,
     node_id: &str,
     task: &QiCutCanvasGeneration,
-    service_override: Option<String>,
-    model_override: Option<String>,
-    reference_video_ark_asset_ids: &[String],
+    overrides: QiCutCanvasVolcengineVideoOverrides<'_>,
 ) -> Result<QiCutCanvasVolcengineVideoPlan, QiCutCanvasVideoGenerationError> {
+    let QiCutCanvasVolcengineVideoOverrides {
+        service_override,
+        model_override,
+        reference_video_ark_asset_ids,
+        reference_video_urls,
+    } = overrides;
     if task.media_kind != QiCutCanvasMediaKind::Video {
         return Err(qicut_error(
             "UNSUPPORTED_CANVAS_GENERATION",
@@ -872,13 +883,17 @@ pub(super) fn qicut_prepare_canvas_volcengine_video_plan(
     if !video_asset_ids.is_empty() {
         return Err(qicut_error(
             "UNSUPPORTED_CANVAS_INPUT",
-            "connected local QiCut video clips cannot be uploaded to Ark; pass existing Ark Asset IDs through reference_video_ark_asset_ids",
+            "connected local QiCut video clips cannot be uploaded to Ark; pass public HTTPS reference_video_urls or existing Ark Asset IDs through reference_video_ark_asset_ids",
         ));
     }
 
     let inferred_mode = match image_asset_ids.len() {
-        0 if !reference_video_ark_asset_ids.is_empty() => "video_references",
-        1.. if !reference_video_ark_asset_ids.is_empty() => "references",
+        0 if !reference_video_ark_asset_ids.is_empty() || !reference_video_urls.is_empty() => {
+            "video_references"
+        }
+        1.. if !reference_video_ark_asset_ids.is_empty() || !reference_video_urls.is_empty() => {
+            "references"
+        }
         0 if !reference_audio_asset_ids.is_empty() => "audio_reference",
         0 => "text",
         1 => "first",
@@ -897,7 +912,9 @@ pub(super) fn qicut_prepare_canvas_volcengine_video_plan(
                 (None, None, Vec::new(), "audio_reference")
             }
             "video_references"
-                if image_asset_ids.is_empty() && !reference_video_ark_asset_ids.is_empty() =>
+                if image_asset_ids.is_empty()
+                    && (!reference_video_ark_asset_ids.is_empty()
+                        || !reference_video_urls.is_empty()) =>
             {
                 (None, None, Vec::new(), "video_references")
             }
@@ -966,6 +983,7 @@ pub(super) fn qicut_prepare_canvas_volcengine_video_plan(
             reference_image_asset_ids: &reference_image_asset_ids,
             reference_audio_asset_ids: &reference_audio_asset_ids,
             reference_video_ark_asset_ids,
+            reference_video_urls,
         },
     )
     .map_err(|message| qicut_error("INVALID_VOLCENGINE_VIDEO_REQUEST", message))?;
@@ -979,15 +997,19 @@ pub(super) fn qicut_canvas_volcengine_video_plan_matches(
     node_id: &str,
     current_task: &QiCutCanvasGeneration,
     original_plan: &QiCutCanvasVolcengineVideoPlan,
+    reference_video_urls: &[String],
 ) -> Result<bool, QiCutCanvasVideoGenerationError> {
     let current_plan = qicut_prepare_canvas_volcengine_video_plan(
         current_project,
         current_board,
         node_id,
         current_task,
-        Some(original_plan.plan.service_id.clone()),
-        Some(original_plan.plan.model.clone()),
-        &original_plan.plan.reference_video_ark_asset_ids,
+        QiCutCanvasVolcengineVideoOverrides {
+            service_override: Some(original_plan.plan.service_id.clone()),
+            model_override: Some(original_plan.plan.model.clone()),
+            reference_video_ark_asset_ids: &original_plan.plan.reference_video_ark_asset_ids,
+            reference_video_urls,
+        },
     )?;
     Ok(current_plan == *original_plan)
 }
@@ -1059,6 +1081,13 @@ pub(super) fn qicut_canvas_volcengine_video_asset_matches(
     if video_reference_keys.len() != plan.plan.reference_video_ark_asset_ids.len() {
         return false;
     }
+    let video_url_reference_keys = parameters
+        .keys()
+        .filter(|key| key.starts_with("reference_video_url_sha256_"))
+        .collect::<Vec<_>>();
+    if video_url_reference_keys.len() != plan.plan.reference_video_url_sha256s.len() {
+        return false;
+    }
     plan.plan
         .reference_image_asset_ids
         .iter()
@@ -1082,6 +1111,15 @@ pub(super) fn qicut_canvas_volcengine_video_asset_matches(
             .all(|(index, asset_id)| {
                 parameters.get(&format!("reference_video_ark_asset_id_{}", index + 1))
                     == Some(asset_id)
+            })
+        && plan
+            .plan
+            .reference_video_url_sha256s
+            .iter()
+            .enumerate()
+            .all(|(index, fingerprint)| {
+                parameters.get(&format!("reference_video_url_sha256_{}", index + 1))
+                    == Some(fingerprint)
             })
 }
 pub(super) fn qicut_prepare_canvas_video_plan(

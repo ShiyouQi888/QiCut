@@ -88,11 +88,11 @@
 
 - Call `media.volcengine_video_models` and `service.list` first. Use only a saved service with a protected key and exact `https://ark.cn-beijing.volces.com` origin.
 - Before a new task, confirm the current project revision and obtain approval for the potentially billable `media.volcengine_video_submit` call. Supply a unique `operation_id`; never invent a replacement ID to retry an ambiguous submission until the provider task list has been checked.
-- Use only registered project images for first/last frames or reference images and follow the selected model's catalog limits. First/last frames supersede simultaneous reference-image inputs. This adapter has no public audio/video relay and cannot take reference audio/video.
+- Use only registered project images for first/last frames or reference images and follow the selected model's catalog limits. First/last frames supersede simultaneous reference-image inputs. Registered audio is accepted within model limits. For video references, pass caller-supplied public HTTPS URLs in `reference_video_urls` or active Ark IDs in `reference_video_ark_asset_ids`; the combined count follows the selected model catalog. QiCut sends the URLs to Ark and stores only SHA-256 fingerprints in the journal/provenance. Local project clips are not published through a public relay.
 - Poll with `media.volcengine_video_status`; inspect `media.volcengine_video_jobs` after an MCP restart. Once the task succeeds, call `media.volcengine_video_take` with the latest `expected_revision`, a new asset ID, and stable `import_operation_id` to probe and import the MP4.
 
 - Groq 语音：使用 service.list 选择精确 https://api.groq.com 的服务；audio.transcribe 支持 whisper-large-v3-turbo/whisper-large-v3 并返回模型词时间戳，audio.synthesize 支持两种 Orpheus 模型及目录返回的 12 个 English/Saudi Arabic voice，限制 200 字符并只输出 WAV。不要传 path override，也不要自动重试。
-- Volcengine Seedance 可通过 canvas.generate_video 执行文本、首帧、首尾帧和登记图片参考模式；每次只生成一个视频，不接受连接的音频/视频素材，并拒绝未支持的样式、镜头、语音、遮罩、透明度和输出格式。提交新任务前必须取得明确费用同意；已保存任务可用相同 operation_id 和 cost_approved_by_user=false 轮询、取回并恢复回连。
+- Volcengine Seedance 可通过 canvas.generate_video 执行文本、首帧、首尾帧、登记图片/音频参考，以及用户提供的公开 HTTPS 视频 URL 或现有 Ark 视频 ID；URL 与 Ark ID 按模型共享视频参考数量上限，任务日志与输出 provenance 只保存 URL SHA-256 指纹，恢复任务时需重复提交相同 URL。连接的本地 QiCut 视频不会上传到 Ark。每次只生成一个视频，并拒绝未支持的样式、镜头、遮罩、透明度和输出格式。提交新任务前必须取得明确费用同意；已保存任务可用相同 operation_id 和 cost_approved_by_user=false 轮询、取回并恢复回连。
 **Canvas 素材库**：先用 `canvas.material_library.list` 发现 style/effect ID 与 prompt words，再用 revision-checked `canvas.edit` 写入 generation node 的 `task.options.style` 或 `task.options.effect`。style 用于 image/video；camera move effect 只用于 video。生成器会把素材 prompt words 合并进 provider prompt；不要把素材标题当成节点 ID。
 
 ## Public web page capture
