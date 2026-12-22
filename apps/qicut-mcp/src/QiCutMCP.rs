@@ -8146,7 +8146,7 @@ impl QiCutMcpServer {
                 "geometric_keyframe_metadata": "OpenFilm /* mask-keys pos; size; rotate; feather; radius */ annotations are imported as typed native tracks and exported as editable frame-sampled CSS keyframes",
                 "geometric_properties": ["pos", "size", "rotate", "feather", "radius"],
                 "custom_css_keyframe_properties": ["mask-image", "mask-composite", "mask-mode", "mask-size", "mask-position", "mask-repeat", "mask-origin", "mask-clip"],
-                "custom_css_webkit_aliases": ["-webkit-mask-image", "-webkit-mask-composite"], "animated_url_image_keyframes": "direct local URL images are registered per keyframe for clips and static page/pseudo layers; unsupported sources omit the full track with an import diagnostic",
+                "custom_css_webkit_aliases": ["-webkit-mask-image", "-webkit-mask-composite", "-webkit-mask-mode", "-webkit-mask-size", "-webkit-mask-position", "-webkit-mask-repeat", "-webkit-mask-origin", "-webkit-mask-clip"], "animated_url_image_keyframes": "direct local URL images are registered per keyframe for clips and static page/pseudo layers; unsupported sources omit the full track with an import diagnostic",
                 "omitted_css_keyframe_fields": "merged_with_computed_static_baseline",
                 "native_preview_and_export": "shared_render_graph",
                 "continuous_custom_css_interpolation": ["compatible mask-position", "compatible numeric mask-size", "matching linear/radial/conic gradient geometry", "matching gradient stop positions and sRGB premultiplied channels"],

@@ -9997,14 +9997,20 @@ fn qicut_parse_css_keyframes(
                         | "animation-timing-function"
                         | "mask-image"
                         | "mask-composite"
-                        | "-webkit-mask-image"
-                        | "-webkit-mask-composite"
                         | "mask-mode"
                         | "mask-size"
                         | "mask-position"
                         | "mask-repeat"
                         | "mask-origin"
                         | "mask-clip"
+                        | "-webkit-mask-image"
+                        | "-webkit-mask-composite"
+                        | "-webkit-mask-mode"
+                        | "-webkit-mask-size"
+                        | "-webkit-mask-position"
+                        | "-webkit-mask-repeat"
+                        | "-webkit-mask-origin"
+                        | "-webkit-mask-clip"
                         | "background-position"
                         | "background-size"
                         | "clip-path"
@@ -12194,12 +12200,13 @@ fn qicut_parse_css_keyframe_values(
     let mask_image = declaration("mask-image").or_else(|| declaration("-webkit-mask-image"));
     let mask_composite =
         declaration("mask-composite").or_else(|| declaration("-webkit-mask-composite"));
-    let mask_mode = declaration("mask-mode");
-    let mask_size = declaration("mask-size");
-    let mask_position = declaration("mask-position");
-    let mask_repeat = declaration("mask-repeat");
-    let mask_origin = declaration("mask-origin");
-    let mask_clip = declaration("mask-clip");
+    let mask_mode = declaration("mask-mode").or_else(|| declaration("-webkit-mask-mode"));
+    let mask_size = declaration("mask-size").or_else(|| declaration("-webkit-mask-size"));
+    let mask_position =
+        declaration("mask-position").or_else(|| declaration("-webkit-mask-position"));
+    let mask_repeat = declaration("mask-repeat").or_else(|| declaration("-webkit-mask-repeat"));
+    let mask_origin = declaration("mask-origin").or_else(|| declaration("-webkit-mask-origin"));
+    let mask_clip = declaration("mask-clip").or_else(|| declaration("-webkit-mask-clip"));
     if mask_image.is_some()
         || mask_composite.is_some()
         || mask_mode.is_some()
