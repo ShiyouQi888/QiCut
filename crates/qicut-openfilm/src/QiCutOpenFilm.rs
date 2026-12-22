@@ -5364,24 +5364,9 @@ fn qicut_page_flattenable_single_child_animation_group(
         return None;
     }
     let dimensions = (group_box.2, group_box.3);
-    let group_font_size =
-        qicut_page_computed_font_size_px(group_index, nodes, css_node_styles, viewport)
-            .unwrap_or(32.0);
-    let group_containing_dimensions =
-        qicut_page_containing_dimensions(group_index, nodes, css_node_styles, viewport);
-    let group_padding = qicut_page_padding(
-        declarations,
-        group_font_size,
-        viewport,
-        group_containing_dimensions.0,
-    )
-    .ok()?;
-    if group_padding
-        .iter()
-        .any(|padding| padding.abs() > f64::EPSILON)
-    {
-        return None;
-    }
+    // Absolute child percentages resolve against the positioned parent's padding
+    // box. Parent borders are rejected above, so the resolved outer box is also
+    // the containing block origin and size, including any CSS padding.
     let child_box = if full_size_svg {
         (group_box.0, group_box.1, dimensions.0, dimensions.1)
     } else {

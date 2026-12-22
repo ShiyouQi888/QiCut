@@ -8399,11 +8399,11 @@ impl QiCutMcpServer {
                         "single_child_group_animation_import": {
                             "parent_position": ["absolute", "fixed"],
                             "children": ["one SVG child with explicit 100% width and height", "one absolutely positioned plain-text leaf child"],
-                            "text_child_geometry": "left, top, width, and height resolve against the parent's actual box; local position is offset by the parent's page position",
+                            "text_child_geometry": "left, top, width, and height resolve against the parent's padding box; local position is offset by the parent's page position",
                             "properties": ["position", "scale", "rotation_deg", "opacity"],
                             "transform_origin": "parent transform-origin is retained for scale and rotation tracks",
                             "opacity_composition": "static parent and child opacity multiply; parent opacity keyframes multiply by the child's static opacity; a conflicting child opacity track stays active under the static parent opacity",
-                            "requirements": "the parent has exactly one direct child, zero padding, and no drawing, border, shadow, filter, clip, blend, overflow, stacking, or static transform effects; outer ancestors have no static transform",
+                            "requirements": "the parent has exactly one direct child and no drawing, border, shadow, filter, clip, blend, overflow, stacking, or static transform effects; outer ancestors have no static transform",
                             "unsupported": "conflicting or unsupported parent animation is diagnosed; the child layer and its compatible animation tracks remain"
                         }
                     },
