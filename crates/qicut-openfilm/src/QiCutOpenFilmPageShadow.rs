@@ -66,6 +66,31 @@ pub(super) fn qicut_page_box_shadow_animation_track_count(
     Ok(target_count)
 }
 
+pub(super) fn qicut_page_box_shadow_track_count_with_baseline(
+    animation_track_count: usize,
+    baseline_layer_count: usize,
+) -> Result<usize, String> {
+    if animation_track_count == 0 || baseline_layer_count == 0 {
+        return Ok(animation_track_count);
+    }
+    if baseline_layer_count > QICUT_PAGE_BOX_SHADOW_LAYER_LIMIT {
+        return Err(format!(
+            "the static box-shadow baseline has {baseline_layer_count} layers; the supported limit is {QICUT_PAGE_BOX_SHADOW_LAYER_LIMIT}"
+        ));
+    }
+    let divisor = qicut_page_box_shadow_gcd(animation_track_count, baseline_layer_count);
+    let target_count = animation_track_count
+        .checked_div(divisor)
+        .and_then(|reduced| reduced.checked_mul(baseline_layer_count))
+        .ok_or_else(|| "box-shadow baseline expansion exceeds the supported range".to_owned())?;
+    if target_count > QICUT_PAGE_BOX_SHADOW_ANIMATION_TRACK_LIMIT {
+        return Err(format!(
+            "the static box-shadow baseline and animation lists require {target_count} repeated layers; the supported animated limit is {QICUT_PAGE_BOX_SHADOW_ANIMATION_TRACK_LIMIT}"
+        ));
+    }
+    Ok(target_count)
+}
+
 fn qicut_page_box_shadow_gcd(mut left: usize, mut right: usize) -> usize {
     while right != 0 {
         (left, right) = (right, left % right);

@@ -10066,7 +10066,7 @@ fn qicut_parse_css_keyframes(
                 &box_shadow_list_lengths,
             ) {
                 Ok(track_count) => (
-                    (0..track_count)
+                    (0..track_count.max(usize::from(!box_shadow_list_lengths.is_empty())))
                         .filter_map(|index| {
                             QiCutAnimatedProperty::drop_shadow_at(
                                 qicut_openfilm_page_shadow::
@@ -11106,6 +11106,89 @@ fn qicut_css_box_shadow_animation_baseline(
     .and_then(|effects| (!effects.is_empty()).then(|| effects[index % effects.len()].clone()))
     .and_then(|effect| qicut_css_drop_shadow_effect_value(effect).ok())
     .unwrap_or_else(qicut_css_transparent_drop_shadow)
+}
+
+fn qicut_css_align_box_shadow_tracks_to_baseline(
+    tracks: &mut Vec<QiCutCssPropertyKeyframes>,
+    declarations: &[(String, String)],
+    stage_dimensions: (u32, u32),
+    text_font_size_px: f64,
+) -> Result<(), String> {
+    let property_offset =
+        qicut_openfilm_page_shadow::QICUT_PAGE_BOX_SHADOW_ANIMATION_PROPERTY_OFFSET;
+    let track_count = tracks
+        .iter()
+        .filter_map(|track| track.property.drop_shadow_index())
+        .filter_map(|index| index.checked_sub(property_offset))
+        .max()
+        .map_or(0, |index| index + 1);
+    if track_count == 0 {
+        return Ok(());
+    }
+    let Some(first_shadow_track) = tracks.iter().find(|track| {
+        track
+            .property
+            .drop_shadow_index()
+            .is_some_and(|index| index >= property_offset)
+    }) else {
+        return Ok(());
+    };
+    let has_start_keyframe = first_shadow_track
+        .frames
+        .iter()
+        .any(|frame| frame.progress <= f64::EPSILON);
+    let has_end_keyframe = first_shadow_track
+        .frames
+        .iter()
+        .any(|frame| frame.progress >= 1.0 - f64::EPSILON);
+    if has_start_keyframe && has_end_keyframe {
+        return Ok(());
+    }
+
+    let shadow_value = qicut_page_css_value(declarations, "box-shadow").unwrap_or("none");
+    if shadow_value.trim().eq_ignore_ascii_case("none") {
+        return Ok(());
+    }
+    let baseline_effects = qicut_openfilm_page_shadow::qicut_parse_page_box_shadows(
+        shadow_value,
+        text_font_size_px,
+        stage_dimensions,
+        qicut_page_css_value(declarations, "color").unwrap_or("black"),
+    )?;
+    let target_count = qicut_openfilm_page_shadow::qicut_page_box_shadow_track_count_with_baseline(
+        track_count,
+        baseline_effects.len(),
+    )?;
+    if target_count == track_count {
+        return Ok(());
+    }
+
+    let first_track_index = tracks
+        .iter()
+        .position(|track| {
+            track
+                .property
+                .drop_shadow_index()
+                .is_some_and(|index| index >= property_offset)
+        })
+        .ok_or_else(|| "box-shadow animation tracks disappeared during alignment".to_owned())?;
+    let mut expanded_tracks = Vec::with_capacity(target_count);
+    for index in 0..target_count {
+        let source_index = index % track_count;
+        let source_property = QiCutAnimatedProperty::drop_shadow_at(property_offset + source_index)
+            .ok_or_else(|| "box-shadow source track index is out of range".to_owned())?;
+        let mut track = tracks
+            .iter()
+            .find(|track| track.property == source_property)
+            .cloned()
+            .ok_or_else(|| "box-shadow animation tracks are missing an indexed layer".to_owned())?;
+        track.property = QiCutAnimatedProperty::drop_shadow_at(property_offset + index)
+            .ok_or_else(|| "expanded box-shadow track index is out of range".to_owned())?;
+        expanded_tracks.push(track);
+    }
+    tracks.retain(|track| !qicut_is_css_box_shadow_animation(track.property));
+    tracks.splice(first_track_index..first_track_index, expanded_tracks);
+    Ok(())
 }
 
 fn qicut_css_transparent_drop_shadow() -> QiCutValue {
@@ -14298,7 +14381,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
     }
     *orthographic_rotation |= definition.orthographic_rotation;
     let mut filter_chain_order = Vec::new();
-    let (animation_property_tracks, filter_list_properties) =
+    let (mut animation_property_tracks, filter_list_properties) =
         if !definition.filter_keyframes.is_empty() || definition.filter_keyframes_invalid {
             match qicut_css_filter_animation_keyframe_tracks(
                 definition,
@@ -14346,6 +14429,21 @@ fn qicut_parse_css_visual_animation_from_declarations(
         } else {
             (definition.tracks.clone(), Vec::new())
         };
+    if let Err(message) = qicut_css_align_box_shadow_tracks_to_baseline(
+        &mut animation_property_tracks,
+        declarations,
+        context.stage_dimensions,
+        context.text_font_size_px,
+    ) {
+        qicut_push_diagnostic(
+            diagnostics,
+            "unsupported_css_box_shadow_baseline",
+            element.line,
+            format!("CSS box-shadow animation was not converted: {message}."),
+        );
+        animation_property_tracks
+            .retain(|track| !qicut_is_css_box_shadow_animation(track.property));
+    }
     let input_frame_count = definition
         .mask_tracks
         .iter()
