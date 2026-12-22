@@ -14,3 +14,8 @@ pub use qicut_community_page_import::*;
 mod qicut_community_template_import;
 
 pub use qicut_community_template_import::*;
+
+#[path = "QiCutCommunityScan.rs"]
+mod qicut_community_scan;
+
+pub use qicut_community_scan::*;

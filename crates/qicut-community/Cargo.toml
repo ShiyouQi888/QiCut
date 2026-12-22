@@ -19,6 +19,7 @@ qicut-media.workspace = true
 qicut-openfilm.workspace = true
 qicut-project.workspace = true
 qicut-services.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

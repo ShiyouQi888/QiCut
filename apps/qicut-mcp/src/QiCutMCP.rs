@@ -2730,6 +2730,15 @@ pub struct QiCutCommunitySkillCatalogInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCommunityPublishCheckInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Existing project skill folder name under skills/.
+    #[schemars(length(min = 1, max = 64))]
+    pub skill_name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutCommunitySkillInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
@@ -7460,6 +7469,15 @@ impl QiCutMcpServer {
             "project_skill_policy": {
                 "directory": "skills/<name>/SKILL.md",
                 "discovery_is_read_only": true,
+                "publication_check": {
+                    "tool": "skill.publish.check",
+                    "read_only": true,
+                    "scan_entry_limit": 50000,
+                    "scan_depth_limit": 64,
+                    "scan_file_limit_bytes": 4194304,
+                    "scan_total_read_limit_bytes": 268435456,
+                    "code_execution": false
+                },
                 "package_management_writes_project_files": true,
                 "package_management_operations": ["skill.install", "skill.update", "skill.uninstall", "skill.catalog.install", "skill.catalog.update", "skill.global.install", "skill.global.update", "skill.global.uninstall", "skill.catalog.install_global", "skill.catalog.update_global"],
                 "user_global_library": {
@@ -7904,6 +7922,7 @@ impl QiCutMcpServer {
                 "skill.global.uninstall",
                 "skill.catalog.list",
                 "skill.catalog.read",
+                "skill.publish.check",
                 "skill.catalog.install",
                 "skill.catalog.update",
                 "skill.catalog.install_global",
@@ -18509,6 +18528,65 @@ impl QiCutMcpServer {
         match task.await {
             Ok(Ok(skill)) => Self::response_ok(json!({"scope": "user", "skill": skill})),
             Ok(Err(message)) => Self::response_error("GLOBAL_SKILL_UNINSTALL_ERROR", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "skill.publish.check",
+        description = "Run a bounded, read-only OpenFilm community publication check against one existing project skill directory, including required metadata and source-policy findings. Never executes package contents.",
+        annotations(read_only_hint = true)
+    )]
+    async fn skill_publish_check(
+        &self,
+        Parameters(input): Parameters<QiCutCommunityPublishCheckInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        if !qicut_project_skills::qicut_skill_name_is_valid(&input.skill_name) {
+            return Self::response_error(
+                "SKILL_NAME_INVALID",
+                "skill_name must be a lowercase slug",
+            );
+        }
+        let Some(project_root) = self.store.manifest_path().parent().map(Path::to_path_buf) else {
+            return Self::response_error("PROJECT_ACCESS_ERROR", "project manifest has no parent");
+        };
+        let skills_root = project_root.join("skills");
+        let metadata = match fs::symlink_metadata(&skills_root) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Self::response_error("SKILL_NOT_FOUND", "project has no skills directory");
+            }
+            Err(error) => return Self::response_error("SKILL_ACCESS_ERROR", error.to_string()),
+        };
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Self::response_error(
+                "SKILL_ACCESS_ERROR",
+                "project skills path must be a regular directory, not a symlink",
+            );
+        }
+        let project_id = input.project_id;
+        let skill_name = input.skill_name;
+        let folder = skills_root.join(&skill_name);
+        let task = tokio::task::spawn_blocking(move || {
+            qicut_community_media_library::qicut_community_publish_check(&folder)
+        });
+        match task.await {
+            Ok(Ok(Some(check))) => Self::response_ok(json!({
+                "project_id": project_id,
+                "skill_name": skill_name,
+                "found": true,
+                "check": check
+            })),
+            Ok(Ok(None)) => Self::response_ok(json!({
+                "project_id": project_id,
+                "skill_name": skill_name,
+                "found": false,
+                "check": null
+            })),
+            Ok(Err(message)) => Self::response_error("SKILL_PUBLISH_CHECK_ERROR", message),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
     }

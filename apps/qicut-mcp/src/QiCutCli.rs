@@ -15,6 +15,7 @@ use std::{
 
 use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
+use qicut_community::qicut_community_publish_check;
 use qicut_core::{
     QiCutEditCommand, QiCutMediaImportRequest, QiCutProjectStore, QiCutTrackCaptionBatch,
     QiCutTrackTransitionBatch,
@@ -132,6 +133,12 @@ enum QiCutCliCommand {
     Skills,
     /// Print one built-in AI skill: editing, animation, review, color, or media-render.
     Skill { name: String },
+    /// Check an OpenFilm Skill or workbench folder for community publication readiness.
+    Publish {
+        /// Local package directory containing SKILL.md.
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+    },
     /// Manage the current user's Agent Skills shared across projects.
     GlobalSkills {
         #[command(subcommand)]
@@ -1242,6 +1249,57 @@ async fn qicut_cli_main() -> ExitCode {
     }
 }
 
+fn qicut_publish_check(folder: &Path) -> anyhow::Result<ExitCode> {
+    let Some(check) = qicut_community_publish_check(folder).map_err(anyhow::Error::msg)? else {
+        eprintln!("No SKILL.md found in {}.", folder.display());
+        return Ok(ExitCode::from(2));
+    };
+    println!("OpenFilm publication check: {}", check.name);
+    println!("Kind: {}", check.kind);
+    println!(
+        "Version: {}",
+        check.version.as_deref().unwrap_or("not declared")
+    );
+    println!(
+        "Network: {}",
+        if check.network.is_empty() {
+            "none declared".to_owned()
+        } else {
+            check.network.join(", ")
+        }
+    );
+    println!("Scripts: {}", check.scripts);
+    println!("Program: {}", if check.program { "yes" } else { "no" });
+    println!("Element: {}", if check.element { "yes" } else { "no" });
+    if check.missing.is_empty() {
+        println!("Missing: none");
+    } else {
+        println!("Missing: {}", check.missing.join(", "));
+    }
+    if check.findings.is_empty() {
+        println!("Findings: none");
+    } else {
+        println!("Findings:");
+        for finding in &check.findings {
+            let location = finding.line.map_or_else(
+                || finding.file.clone(),
+                |line| format!("{}:{line}", finding.file),
+            );
+            println!(
+                "  [{:?}] {} {} — {}",
+                finding.severity, finding.rule, location, finding.quote
+            );
+        }
+    }
+    if check.ready {
+        println!("Ready to publish to https://github.com/openfilm/community.");
+        Ok(ExitCode::SUCCESS)
+    } else {
+        println!("Not ready to publish; address the missing fields and high-severity findings.");
+        Ok(ExitCode::from(1))
+    }
+}
+
 fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCode>>>> {
     Box::pin(async move {
         match cli.command {
@@ -1264,6 +1322,7 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
                     Ok(ExitCode::from(2))
                 }
             },
+            QiCutCliCommand::Publish { folder } => qicut_publish_check(&folder),
             QiCutCliCommand::GlobalSkills { command } => qicut_global_skills_cli(command),
             QiCutCliCommand::Get { command } => qicut_get(command).await,
             QiCutCliCommand::Web { command } => qicut_web_cli(command).await,
