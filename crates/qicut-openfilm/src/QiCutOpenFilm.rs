@@ -4903,6 +4903,18 @@ fn qicut_parse_page_text_shadow_length(
                 * f64::from(viewport_dimensions.1)
                 / 100.0,
         )
+    } else if let Some(raw) = value.strip_suffix("vmin") {
+        Ok(
+            qicut_parse_page_signed_css_number(raw, "text-shadow offset")?
+                * f64::from(viewport_dimensions.0.min(viewport_dimensions.1))
+                / 100.0,
+        )
+    } else if let Some(raw) = value.strip_suffix("vmax") {
+        Ok(
+            qicut_parse_page_signed_css_number(raw, "text-shadow offset")?
+                * f64::from(viewport_dimensions.0.max(viewport_dimensions.1))
+                / 100.0,
+        )
     } else if value
         .parse::<f64>()
         .ok()
@@ -4910,7 +4922,7 @@ fn qicut_parse_page_text_shadow_length(
     {
         Ok(0.0)
     } else {
-        Err("text-shadow lengths must use px, em, vw, vh, or zero".to_owned())
+        Err("text-shadow lengths must use px, em, vw, vh, vmin, vmax, or zero".to_owned())
     }
 }
 
@@ -4948,7 +4960,7 @@ fn qicut_parse_page_text_shadow_layer(
     let mut color = None;
     for token in qicut_css_whitespace_tokens(value) {
         let normalized_token = token.to_ascii_lowercase();
-        if ["px", "em", "vw", "vh"]
+        if ["px", "em", "vw", "vh", "vmin", "vmax"]
             .iter()
             .any(|unit| normalized_token.ends_with(unit))
             || token
@@ -10830,7 +10842,10 @@ fn qicut_css_filter_keyframe_value(
     if property.is_drop_shadow() {
         if qicut_css_whitespace_tokens(arguments).iter().any(|token| {
             let token = token.to_ascii_lowercase();
-            token.ends_with("vw") || token.ends_with("vh")
+            token.ends_with("vw")
+                || token.ends_with("vh")
+                || token.ends_with("vmin")
+                || token.ends_with("vmax")
         }) {
             return qicut_parse_page_css_drop_shadow(
                 arguments,

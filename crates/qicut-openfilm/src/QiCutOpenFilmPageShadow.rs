@@ -44,7 +44,7 @@ fn qicut_parse_page_box_shadow_layer(
             );
         }
         let normalized = token.to_ascii_lowercase();
-        if ["px", "em", "vw", "vh"]
+        if ["px", "em", "vw", "vh", "vmin", "vmax"]
             .iter()
             .any(|unit| normalized.ends_with(unit))
             || token
@@ -58,7 +58,9 @@ fn qicut_parse_page_box_shadow_layer(
                     font_size_px,
                     viewport_dimensions,
                 )
-                .map_err(|_| "box-shadow lengths must use px, em, vw, vh, or zero".to_owned())?,
+                .map_err(|_| {
+                    "box-shadow lengths must use px, em, vw, vh, vmin, vmax, or zero".to_owned()
+                })?,
             );
         } else {
             let parsed_color = if token.eq_ignore_ascii_case("currentcolor") {
