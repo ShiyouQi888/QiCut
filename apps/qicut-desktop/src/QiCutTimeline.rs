@@ -1,7 +1,7 @@
 use qicut_project::{
-    QiCutAnimatedProperty, QiCutAssetKind, QiCutClipSource, QiCutKeyframe, QiCutSequence,
-    QiCutTimelineTransition, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind,
-    QiCutTrackKind,
+    QICUT_TRACK_HEIGHT_DEFAULT_PX, QiCutAnimatedProperty, QiCutAssetKind, QiCutClipSource,
+    QiCutKeyframe, QiCutSequence, QiCutTimelineTransition, QiCutTimelineTransitionEdge,
+    QiCutTimelineTransitionKind, QiCutTrackKind,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -24,7 +24,7 @@ const QICUT_TIMELINE_THUMBNAIL_CELL_WIDTH_PX: i32 = 96;
 const QICUT_TIMELINE_THUMBNAIL_MIN_CLIP_WIDTH_PX: i32 = 36;
 const QICUT_TIMELINE_THUMBNAIL_MAX_SAMPLES: usize = 8;
 const QICUT_TIMELINE_THUMBNAIL_CANDIDATE_LIMIT: usize = 96;
-const QICUT_TIMELINE_PANEL_HEIGHT_DEFAULT_PX: i32 = 360;
+const QICUT_TIMELINE_PANEL_HEIGHT_DEFAULT_PX: i32 = 346;
 const QICUT_TIMELINE_TRACK_AREA_CHROME_PX: i32 = QICUT_TIMELINE_TRACK_AREA_TOP_PX + 3;
 const QICUT_EMPTY_TIMELINE_VIEW_DURATION_US: u64 = 30_000_000;
 const QICUT_TIMELINE_INITIAL_VISIBLE_DURATION_US: u64 = 60_000_000;
@@ -57,11 +57,11 @@ pub(super) fn qicut_resize_timeline_for_window(client_height: i32) {
                         .sum::<i32>(),
                 )
             })
-            .unwrap_or(5 * 56);
+            .unwrap_or(5 * i32::from(QICUT_TRACK_HEIGHT_DEFAULT_PX));
         let minimum = track_rows_height
             .saturating_add(86)
             .min(client_height * 45 / 100);
-        let height = (client_height * 40 / 100).max(minimum).clamp(150, 720);
+        let height = (client_height * 38 / 100).max(minimum).clamp(150, 720);
         QICUT_TIMELINE_PANEL_HEIGHT_PX.store(height, Ordering::Relaxed);
     }
 }

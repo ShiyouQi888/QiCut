@@ -896,6 +896,7 @@ pub enum QiCutTrackKind {
 
 pub const QICUT_TRACK_HEIGHT_MIN_PX: u16 = 28;
 pub const QICUT_TRACK_HEIGHT_MAX_PX: u16 = 160;
+pub const QICUT_TRACK_HEIGHT_DEFAULT_PX: u16 = 52;
 pub const QICUT_MAIN_VIDEO_TRACK_HEIGHT_MIN_PX: u16 = 52;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -907,33 +908,36 @@ pub enum QiCutTrackHeightPreset {
 }
 
 impl QiCutTrack {
-    pub fn timeline_height_px(&self, track_index: usize) -> u16 {
+    pub fn timeline_height_px(&self, _track_index: usize) -> u16 {
         if self.collapsed {
             QICUT_TRACK_HEIGHT_MIN_PX
         } else {
-            self.timeline_height_px.unwrap_or(match self.kind {
-                QiCutTrackKind::Video if track_index == 0 => 56,
-                QiCutTrackKind::Video => 56,
-                QiCutTrackKind::Audio => 56,
-                QiCutTrackKind::Overlay => 56,
-                QiCutTrackKind::Captions => 56,
-            })
+            self.timeline_height_px
+                .unwrap_or(QICUT_TRACK_HEIGHT_DEFAULT_PX)
         }
     }
 
     pub fn height_for_preset(&self, track_index: usize, preset: QiCutTrackHeightPreset) -> u16 {
         let height = match (self.kind, preset) {
             (QiCutTrackKind::Video, QiCutTrackHeightPreset::Small) => 36,
-            (QiCutTrackKind::Video, QiCutTrackHeightPreset::Medium) => 56,
+            (QiCutTrackKind::Video, QiCutTrackHeightPreset::Medium) => {
+                QICUT_TRACK_HEIGHT_DEFAULT_PX
+            }
             (QiCutTrackKind::Video, QiCutTrackHeightPreset::Large) => 96,
             (QiCutTrackKind::Audio, QiCutTrackHeightPreset::Small) => 30,
-            (QiCutTrackKind::Audio, QiCutTrackHeightPreset::Medium) => 56,
+            (QiCutTrackKind::Audio, QiCutTrackHeightPreset::Medium) => {
+                QICUT_TRACK_HEIGHT_DEFAULT_PX
+            }
             (QiCutTrackKind::Audio, QiCutTrackHeightPreset::Large) => 80,
             (QiCutTrackKind::Overlay, QiCutTrackHeightPreset::Small) => 28,
-            (QiCutTrackKind::Overlay, QiCutTrackHeightPreset::Medium) => 56,
+            (QiCutTrackKind::Overlay, QiCutTrackHeightPreset::Medium) => {
+                QICUT_TRACK_HEIGHT_DEFAULT_PX
+            }
             (QiCutTrackKind::Overlay, QiCutTrackHeightPreset::Large) => 96,
             (QiCutTrackKind::Captions, QiCutTrackHeightPreset::Small) => 30,
-            (QiCutTrackKind::Captions, QiCutTrackHeightPreset::Medium) => 56,
+            (QiCutTrackKind::Captions, QiCutTrackHeightPreset::Medium) => {
+                QICUT_TRACK_HEIGHT_DEFAULT_PX
+            }
             (QiCutTrackKind::Captions, QiCutTrackHeightPreset::Large) => 80,
         };
         if self.kind == QiCutTrackKind::Video && track_index == 0 {
