@@ -159,11 +159,11 @@ fn qicut_page_flex_flow(style: &[(String, String)]) -> Option<QiCutOpenFilmFlexF
     })
 }
 
-struct QiCutOpenFilmBaselineContext<'a> {
-    nodes: &'a [QiCutOpenFilmNode],
-    styles: &'a [Vec<(String, String)>],
-    viewport: (u32, u32),
-    local_font_database: Option<&'a QiCutOpenFilmPageFontDatabase>,
+pub(super) struct QiCutOpenFilmBaselineContext<'a> {
+    pub(super) nodes: &'a [QiCutOpenFilmNode],
+    pub(super) styles: &'a [Vec<(String, String)>],
+    pub(super) viewport: (u32, u32),
+    pub(super) local_font_database: Option<&'a QiCutOpenFilmPageFontDatabase>,
 }
 
 #[derive(Clone, Copy)]
@@ -242,6 +242,16 @@ pub(super) fn qicut_page_local_font_database(
         database,
         faces_by_alias,
     })
+}
+
+pub(super) fn qicut_page_text_baseline(
+    index: usize,
+    text: Option<&str>,
+    height: u32,
+    font_size: f64,
+    context: &QiCutOpenFilmBaselineContext<'_>,
+) -> f64 {
+    qicut_page_flex_item_baseline(index, text, height, font_size, context)
 }
 
 fn qicut_page_flex_item_baseline(
@@ -2838,7 +2848,7 @@ pub(super) fn qicut_page_padding(
     Ok(result)
 }
 
-fn qicut_page_margin(
+pub(super) fn qicut_page_margin(
     style: &[(String, String)],
     font_size: f64,
     viewport: (u32, u32),

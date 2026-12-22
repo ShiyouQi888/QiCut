@@ -30,6 +30,12 @@ mod qicut_openfilm_page_box;
 mod qicut_openfilm_page_gradient;
 #[path = "QiCutOpenFilmPageLayout.rs"]
 mod qicut_openfilm_page_layout;
+#[path = "QiCutOpenFilmPseudoMotion.rs"]
+mod qicut_openfilm_pseudo_motion;
+use qicut_openfilm_pseudo_motion::{
+    qicut_static_page_inline_pseudo_layout, qicut_static_page_pseudo_compose_host_motion,
+    qicut_static_page_pseudo_host_motion, qicut_static_page_pseudo_reflow_host_layers,
+};
 #[path = "QiCutOpenFilmPageShadow.rs"]
 mod qicut_openfilm_page_shadow;
 #[path = "QiCutOpenFilmParticles.rs"]
@@ -19491,6 +19497,40 @@ async fn qicut_append_static_page_pseudo_layers(
                 qicut_page_css_value(host_styles, property)
                     .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"))
             });
+            let host_motion = qicut_static_page_pseudo_host_motion(
+                node_index,
+                nodes,
+                node_styles,
+                viewport_dimensions,
+                layers,
+                layer_node_indexes,
+            );
+            let inline_pseudo_layout = if pseudo_element == QiCutCssPseudoElement::Before
+                && host_position == "static"
+                && !pseudo_is_absolute
+                && host_motion.is_some()
+            {
+                qicut_static_page_inline_pseudo_layout(
+                    node_index,
+                    nodes,
+                    node_styles,
+                    &declarations,
+                    viewport_dimensions,
+                    font_database,
+                )
+            } else {
+                None
+            };
+            let host_has_animated_transform = host_motion.as_ref().is_some_and(|motion| {
+                motion.animation_tracks.iter().any(|track| {
+                    matches!(
+                        track.property,
+                        QiCutAnimatedProperty::Position
+                            | QiCutAnimatedProperty::Scale
+                            | QiCutAnimatedProperty::RotationDeg
+                    )
+                })
+            });
             let host_has_runtime_transform = node.scale != 1.0
                 || node.rotation_deg != 0.0
                 || node.translate_x_px != 0.0
@@ -19531,9 +19571,11 @@ async fn qicut_append_static_page_pseudo_layers(
             if !host_position_supported
                 || host_has_relative_offset
                 || host_has_unsupported_group_effect
-                || host_has_animation
+                || (host_has_animation && host_motion.is_none())
                 || host_has_runtime_transform
-                || ((host_positioned || host_has_static_transform) && !pseudo_is_absolute)
+                || ((host_positioned || host_has_static_transform)
+                    && !pseudo_is_absolute
+                    && inline_pseudo_layout.is_none())
                 || host_has_stacking_z_index
                 || pseudo_has_stacking_z_index
             {
@@ -19545,7 +19587,9 @@ async fn qicut_append_static_page_pseudo_layers(
                 );
                 continue;
             }
-            let pseudo_layout_box = if host_positioned || host_has_static_transform {
+            let pseudo_layout_box = if let Some(inline_layout) = &inline_pseudo_layout {
+                Some(inline_layout.box_px)
+            } else if host_positioned || host_has_static_transform {
                 let Some((host_x, host_y, host_width, host_height)) = qicut_page_resolve_layout_box(
                     node_index,
                     nodes,
@@ -19614,7 +19658,9 @@ async fn qicut_append_static_page_pseudo_layers(
                     continue;
                 }
             };
-            if host_positioned || host_has_static_transform {
+            let host_transform_will_be_transferred = host_has_animated_transform;
+            if (host_positioned || host_has_static_transform) && !host_transform_will_be_transferred
+            {
                 if let Err(message) = qicut_page_apply_static_transform_node(
                     node_index,
                     nodes,
@@ -19978,8 +20024,59 @@ async fn qicut_append_static_page_pseudo_layers(
                 visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
                 clip_visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
             }
+            let mut page_animation_tracks = animation_result.tracks;
+            if let Some(host_motion) = host_motion.as_ref()
+                && (host_has_animation || host_positioned || host_has_static_transform)
+            {
+                let mut composed_host_visual = host_motion.visual.clone();
+                let mut composed_host_tracks = host_motion.animation_tracks.clone();
+                if let Some(inline_layout) = &inline_pseudo_layout {
+                    composed_host_visual.x_px += inline_layout.host_x_shift_px;
+                    composed_host_visual.width_px = composed_host_visual.width_px.map(|width| {
+                        (f64::from(width) + inline_layout.host_width_delta_px)
+                            .round()
+                            .clamp(1.0, 16_384.0) as u32
+                    });
+                    for track in &mut composed_host_tracks {
+                        if track.property != QiCutAnimatedProperty::Position {
+                            continue;
+                        }
+                        for keyframe in &mut track.keyframes {
+                            if let QiCutValue::Vector2 { x, .. } = &mut keyframe.value {
+                                *x += inline_layout.host_x_shift_px;
+                            }
+                        }
+                    }
+                }
+                if qicut_static_page_pseudo_compose_host_motion(
+                    &composed_host_visual,
+                    &composed_host_tracks,
+                    &mut visual,
+                    &mut page_animation_tracks,
+                    duration_us,
+                    frame_rate,
+                    timeline_start_us,
+                )
+                .is_none()
+                {
+                    qicut_css_warning(
+                        diagnostics,
+                        &node.element,
+                        "animation",
+                        "the pseudo-element's independent animation could not be composed with its host transform within the native frame budget",
+                    );
+                    continue;
+                }
+                clip_visual.x_px = visual.x_px;
+                clip_visual.y_px = visual.y_px;
+                clip_visual.width_px = visual.width_px;
+                clip_visual.height_px = visual.height_px;
+                clip_visual.rotation_deg = visual.rotation_deg;
+                clip_visual.anchor = visual.anchor;
+                clip_visual.opacity = visual.opacity;
+            }
             let animations = qicut_openfilm_import_animated_url_mask_tracks(
-                animation_result.tracks,
+                page_animation_tracks,
                 &node.element,
                 &mut asset_context,
                 used_ids,
@@ -20317,6 +20414,23 @@ async fn qicut_append_static_page_pseudo_layers(
                         qicut_css_warning(diagnostics, &node.element, "border", &message)
                     }
                 }
+            }
+            if let Some(inline_layout) = inline_pseudo_layout
+                && let Some(current_host_motion) = qicut_static_page_pseudo_host_motion(
+                    node_index,
+                    nodes,
+                    node_styles,
+                    viewport_dimensions,
+                    layers,
+                    layer_node_indexes,
+                )
+            {
+                qicut_static_page_pseudo_reflow_host_layers(
+                    layers,
+                    &current_host_motion,
+                    inline_layout.host_width_delta_px,
+                    inline_layout.host_x_shift_px,
+                );
             }
         }
     }
