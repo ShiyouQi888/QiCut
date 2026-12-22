@@ -254,13 +254,20 @@ pub(super) fn qicut_sample(
         }
         QiCutAnimatedProperty::Scale => {
             let template = expression.trim().strip_prefix('`')?.strip_suffix('`')?;
-            (
-                template
-                    .strip_prefix("scale(${ ")
-                    .or_else(|| template.strip_prefix("scale(${"))?
-                    .strip_suffix("})")?,
-                None,
-            )
+            let (axis, value) = if let Some(value) = template.strip_prefix("scaleX(${ ") {
+                (Some(0), value)
+            } else if let Some(value) = template.strip_prefix("scaleX(${") {
+                (Some(0), value)
+            } else if let Some(value) = template.strip_prefix("scaleY(${ ") {
+                (Some(1), value)
+            } else if let Some(value) = template.strip_prefix("scaleY(${") {
+                (Some(1), value)
+            } else if let Some(value) = template.strip_prefix("scale(${ ") {
+                (None, value)
+            } else {
+                (None, template.strip_prefix("scale(${")?)
+            };
+            (value.strip_suffix("})")?, axis)
         }
         QiCutAnimatedProperty::RotationDeg => {
             let template = expression.trim().strip_prefix('`')?.strip_suffix('`')?;
@@ -293,6 +300,10 @@ pub(super) fn qicut_sample(
                     y: if axis == 1 { value } else { 0.0 },
                 }
             }
+            (QiCutAnimatedProperty::Scale, Some(axis)) if value >= 0.0 => QiCutValue::Vector2 {
+                x: if axis == 0 { value } else { 1.0 },
+                y: if axis == 1 { value } else { 1.0 },
+            },
             (QiCutAnimatedProperty::Scale, None) if value >= 0.0 => {
                 QiCutValue::Vector2 { x: value, y: value }
             }
@@ -329,7 +340,8 @@ pub(super) fn qicut_sample_transform(
 ) -> Option<Vec<QiCutAnimationTrack>> {
     let template = expression.trim().strip_prefix('`')?.strip_suffix('`')?;
     let mut remaining = template.trim();
-    let mut tracks: Vec<QiCutAnimationTrack> = Vec::with_capacity(2);
+    let mut tracks: Vec<QiCutAnimationTrack> = Vec::with_capacity(3);
+    let mut seen_functions: Vec<(QiCutAnimatedProperty, Option<usize>)> = Vec::new();
     while !remaining.is_empty() {
         let (property, axis, rest) = if let Some(rest) = remaining
             .strip_prefix("translateX(${ ")
@@ -341,10 +353,17 @@ pub(super) fn qicut_sample_transform(
             .or_else(|| remaining.strip_prefix("translateY(${"))
         {
             (QiCutAnimatedProperty::Position, Some(1), rest)
-        } else if let Some(rest) = remaining
-            .strip_prefix("scale(${ ")
-            .or_else(|| remaining.strip_prefix("scale(${"))
-        {
+        } else if let Some(rest) = remaining.strip_prefix("scaleX(${ ") {
+            (QiCutAnimatedProperty::Scale, Some(0), rest)
+        } else if let Some(rest) = remaining.strip_prefix("scaleX(${") {
+            (QiCutAnimatedProperty::Scale, Some(0), rest)
+        } else if let Some(rest) = remaining.strip_prefix("scaleY(${ ") {
+            (QiCutAnimatedProperty::Scale, Some(1), rest)
+        } else if let Some(rest) = remaining.strip_prefix("scaleY(${") {
+            (QiCutAnimatedProperty::Scale, Some(1), rest)
+        } else if let Some(rest) = remaining.strip_prefix("scale(${ ") {
+            (QiCutAnimatedProperty::Scale, None, rest)
+        } else if let Some(rest) = remaining.strip_prefix("scale(${") {
             (QiCutAnimatedProperty::Scale, None, rest)
         } else {
             let rest = remaining
@@ -352,9 +371,10 @@ pub(super) fn qicut_sample_transform(
                 .or_else(|| remaining.strip_prefix("rotate(${"))?;
             (QiCutAnimatedProperty::RotationDeg, None, rest)
         };
-        if tracks.iter().any(|track| track.property == property) {
+        if seen_functions.contains(&(property, axis)) {
             return None;
         }
+        seen_functions.push((property, axis));
         let end = rest.find('}')?;
         let value_expression = rest[..end].trim();
         if value_expression.is_empty() {
@@ -376,7 +396,12 @@ pub(super) fn qicut_sample_transform(
             }
             QiCutAnimatedProperty::Scale => {
                 let after = after_value.strip_prefix(')')?;
-                (["`scale(${", value_expression, "})`"].concat(), after)
+                let name = match axis {
+                    Some(0) => "scaleX",
+                    Some(1) => "scaleY",
+                    _ => "scale",
+                };
+                (["`", name, "(${", value_expression, "})`"].concat(), after)
             }
             QiCutAnimatedProperty::RotationDeg => {
                 let close = after_value.find(')')?;
@@ -400,15 +425,74 @@ pub(super) fn qicut_sample_transform(
             }
             _ => return None,
         };
-        tracks.push(qicut_sample(
-            &sample_expression,
-            declarations,
-            property,
-            duration,
-        )?);
+        let sampled_track = qicut_sample(&sample_expression, declarations, property, duration)?;
+        if let Some(existing) = tracks.iter_mut().find(|track| track.property == property) {
+            qicut_merge_frame_transform_track(existing, sampled_track)?;
+        } else {
+            tracks.push(sampled_track);
+        }
         remaining = after_function.trim_start();
     }
     (!tracks.is_empty()).then_some(tracks)
+}
+
+fn qicut_merge_frame_transform_track(
+    existing: &mut QiCutAnimationTrack,
+    incoming: QiCutAnimationTrack,
+) -> Option<()> {
+    if existing.property != incoming.property
+        || existing.keyframes.len() != incoming.keyframes.len()
+    {
+        return None;
+    }
+    for (left, right) in existing.keyframes.iter_mut().zip(incoming.keyframes) {
+        if left.at_us != right.at_us {
+            return None;
+        }
+        left.value = match (existing.property, &left.value, right.value) {
+            (
+                QiCutAnimatedProperty::Position,
+                QiCutValue::Vector2 {
+                    x: left_x,
+                    y: left_y,
+                },
+                QiCutValue::Vector2 {
+                    x: right_x,
+                    y: right_y,
+                },
+            ) => {
+                let x = left_x + right_x;
+                let y = left_y + right_y;
+                (x.is_finite() && y.is_finite() && x.abs() <= 65_536.0 && y.abs() <= 65_536.0)
+                    .then_some(QiCutValue::Vector2 { x, y })?
+            }
+            (
+                QiCutAnimatedProperty::Scale,
+                QiCutValue::Vector2 {
+                    x: left_x,
+                    y: left_y,
+                },
+                QiCutValue::Vector2 {
+                    x: right_x,
+                    y: right_y,
+                },
+            ) => {
+                let x = left_x * right_x;
+                let y = left_y * right_y;
+                (x.is_finite() && y.is_finite()).then_some(QiCutValue::Vector2 { x, y })?
+            }
+            (
+                QiCutAnimatedProperty::RotationDeg,
+                QiCutValue::Scalar { value: left_value },
+                QiCutValue::Scalar { value: right_value },
+            ) => {
+                let value = left_value + right_value;
+                value.is_finite().then_some(QiCutValue::Scalar { value })?
+            }
+            _ => return None,
+        };
+    }
+    Some(())
 }
 
 /// Convert a bounded numeric `toFixed` display into discrete text keyframes.

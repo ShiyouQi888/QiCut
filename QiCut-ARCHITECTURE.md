@@ -40,7 +40,7 @@ The shared OpenFilm declaration parser decodes bounded CSS escapes in property i
     Native renderer <------ immutable project snapshot ---+
     FFmpeg backend <------ typed decode/encode jobs
 
-The source of truth is a portable QiCut project manifest plus referenced assets. The first manifest is named QiCut.project.json and declares schema version 1. The static OpenFilm importer never runs page scripts: recognized `window.film.frame(t)` bodies pass through a bounded numeric expression parser and become native keyframe tracks for opacity and supported transform functions; unsupported statements remain itemized diagnostics.
+The source of truth is a portable QiCut project manifest plus referenced assets. The first manifest is named QiCut.project.json and declares schema version 1. The static OpenFilm importer never runs page scripts: recognized `window.film.frame(t)` bodies pass through a bounded numeric expression parser and become native keyframe tracks for opacity and supported transform functions, composing X/Y translation and uniform/axis scale factors into native vector tracks; unsupported statements remain itemized diagnostics.
 
 Static OpenFilm `clip-path: path()` uses a bounded browserless parser for one SVG subpath. `M/L/H/V/C/S/Q/T/A/Z` are supported, and an open contour closes using SVG fill semantics. Cubic and quadratic curves flatten to four samples per segment; arcs use up to four samples per quadrant. The result uses the common native polygon validation/render path; extra subpaths, invalid geometry, or results above 32 vertices are diagnosed.
 
