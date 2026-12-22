@@ -2812,6 +2812,17 @@ unsafe extern "system" fn qicut_window_proc(
             }
             WM_SYSKEYDOWN if qicut_editor::qicut_color_match_value_entry_active() => 0,
             WM_SYSKEYDOWN
+                if wparam as u32 == u32::from(b'X')
+                    && GetKeyState(VK_CONTROL as i32) >= 0
+                    && GetKeyState(VK_SHIFT as i32) >= 0
+                    && !qicut_editor::qicut_lock_state()
+                        .is_some_and(|state| state.canvas_panel_open) =>
+            {
+                qicut_editor::qicut_clear_active_marked_timeline_range();
+                InvalidateRect(hwnd, null(), 0);
+                0
+            }
+            WM_SYSKEYDOWN
                 if wparam as u32 == u32::from(b'G')
                     && GetKeyState(VK_CONTROL as i32) >= 0
                     && !qicut_editor::qicut_lock_state()
@@ -3127,18 +3138,32 @@ unsafe extern "system" fn qicut_window_proc(
                     return 0;
                 }
                 if wparam as u32 == u32::from(VK_ESCAPE)
-                    && let Some(sequence_id) = qicut_editor::qicut_lock_state()
-                        .and_then(|state| state.selected_sequence_id.clone())
-                    && qicut_editor::qicut_marked_timeline_range().is_some()
+                    && qicut_editor::qicut_clear_active_marked_timeline_range()
                 {
-                    qicut_editor::qicut_clear_marked_timeline_range(&sequence_id);
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
                 if wparam as u32 == u32::from(VK_SPACE) {
-                    match qicut_editor::qicut_toggle_playback() {
-                        Ok(_) => qicut_sync_playback_button(hwnd),
-                        Err(error) => qicut_set_status(format!("Playback failed: {error}")),
+                    if GetKeyState(VK_SHIFT as i32) < 0 {
+                        let has_marked_range =
+                            qicut_editor::qicut_marked_timeline_range().is_some();
+                        let result = if has_marked_range {
+                            qicut_editor::qicut_play_marked_timeline_range().map(|_| ())
+                        } else {
+                            qicut_editor::qicut_toggle_playback().map(|_| ())
+                        };
+                        match result {
+                            Ok(()) => qicut_sync_playback_button(hwnd),
+                            Err(error) if has_marked_range => {
+                                qicut_set_status(format!("Could not play marked range: {error}"));
+                            }
+                            Err(error) => qicut_set_status(format!("Playback failed: {error}")),
+                        }
+                    } else {
+                        match qicut_editor::qicut_toggle_playback() {
+                            Ok(_) => qicut_sync_playback_button(hwnd),
+                            Err(error) => qicut_set_status(format!("Playback failed: {error}")),
+                        }
                     }
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
@@ -19655,6 +19680,11 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
         unsafe { InvalidateRect(hwnd, null(), 0) };
         return;
     }
+    if !canvas_open && !control_down && shift_down && !alt_down && key == u32::from(b'Z') {
+        qicut_timeline::qicut_fit_timeline();
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return;
+    }
     if !canvas_open && !control_down && shift_down && !alt_down && key == u32::from(b'L') {
         if !key_repeat {
             qicut_editor::qicut_toggle_playback_loop();
@@ -19817,6 +19847,23 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
             }
             return;
         }
+    }
+    if !canvas_open
+        && !control_down
+        && shift_down
+        && !alt_down
+        && (key == u32::from(b'I') || key == u32::from(b'O'))
+    {
+        let end = key == u32::from(b'O');
+        if let Err(error) = qicut_timeline_navigation::qicut_seek_marked_range_edge(hwnd, end) {
+            qicut_set_status(error);
+        }
+        return;
+    }
+    if !canvas_open && !control_down && !shift_down && key == u32::from(b'X') {
+        qicut_editor::qicut_clear_active_marked_timeline_range();
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return;
     }
     if !control_down && !shift_down && key == u32::from(b'I') {
         if let Err(error) = qicut_editor::qicut_mark_timeline_range_in() {

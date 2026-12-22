@@ -33772,6 +33772,24 @@ pub(super) fn qicut_clear_marked_timeline_range(sequence_id: &str) {
     }
 }
 
+pub(super) fn qicut_clear_active_marked_timeline_range() -> bool {
+    let sequence_id = qicut_lock_state().and_then(|state| {
+        let sequence_id = state.selected_sequence_id.clone()?;
+        state
+            .timeline_range
+            .as_ref()
+            .filter(|(range_sequence_id, range)| {
+                range_sequence_id == &sequence_id && range.start_us < range.end_us
+            })
+            .map(|_| sequence_id)
+    });
+    let Some(sequence_id) = sequence_id else {
+        return false;
+    };
+    qicut_clear_marked_timeline_range(&sequence_id);
+    true
+}
+
 pub(super) fn qicut_play_marked_timeline_range() -> Result<bool, String> {
     super::qicut_timeline_navigation::qicut_cancel_shuttle();
     let range = {

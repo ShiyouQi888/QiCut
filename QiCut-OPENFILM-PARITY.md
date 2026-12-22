@@ -844,7 +844,7 @@ OpenFilm 工程导出闭环持续扩展：MCP `project.export_openfilm` 将选�
 
 桌面循环播放由 `Shift+L` 切换，也可通过 MCP `desktop.playback_control` 的 `set_loop` 控制。循环作用于当前标记范围，没有范围时作用于整条序列；`desktop.selection_context.playback.loop_enabled` 暴露状态。该设置只影响当前桌面会话，不修改工程或导出。当前实现会在范围终点重新准备原生 A/V 播放流，循环接缝可能出现短暂停顿。
 
-桌面键盘映射对齐 OpenFilm 的范围标记习惯：`I` 设入点、`O` 设出点、`Shift+X` 将所选片段整体覆盖区间设为范围、`Esc` 清除范围（优先取消活动手势）。所有端点沿序列帧网格对齐。
+桌面键盘映射对齐 OpenFilm 的范围标记习惯：`I` 设入点、`O` 设出点、`Shift+I` / `Shift+O` 跳到入点 / 出点、`Shift+X` 将所选片段整体覆盖区间设为范围、`X` / `Alt+X` 清除范围、`Shift+Space` 播放标记区间（无标记时切换普通播放）、`Shift+Z` 适配时间线、`Esc` 清除范围（优先取消活动手势）。所有端点沿序列帧网格对齐。
 
 ### 0. 工程可信度
 

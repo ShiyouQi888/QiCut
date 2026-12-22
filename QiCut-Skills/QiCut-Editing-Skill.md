@@ -72,3 +72,5 @@ When importing an OpenFilm static iframe page, retain an inline `<svg>` only whe
 ## 桌面循环播放
 
 桌面按 `Shift+L` 切换循环播放。开启后，普通播放会循环当前标记范围；没有标记范围时循环整个序列。MCP 可用 `desktop.playback_control` 的 `set_loop` 操作和 `enabled` 布尔值切换该状态；新鲜 `desktop.selection_context.playback.loop_enabled` 与控制响应会报告当前值。循环设置只保存在当前桌面会话，不修改工程、revision 或导出。
+
+按 `Shift+Space` 播放标记范围；没有范围时与普通空格键相同。按 `Shift+I` / `Shift+O` 跳到范围的入点 / 出点，按 `X` 或 `Alt+X` 清除范围。按 `Shift+Z` 让时间线适配当前序列。MCP 的 `play_range` 与桌面范围播放使用同一播放区间语义。

@@ -400,6 +400,22 @@ pub(super) fn qicut_seek_sequence_edge(hwnd: HWND, end: bool) -> Result<(), Stri
     qicut_seek_preview(hwnd, current_us, target_us)
 }
 
+/// Seek to the inclusive start or exclusive end of the temporary marked timeline range.
+pub(super) fn qicut_seek_marked_range_edge(hwnd: HWND, end: bool) -> Result<(), String> {
+    if qicut_editor::qicut_lock_state().is_some_and(|state| state.busy) {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    let Some(range) = qicut_editor::qicut_marked_timeline_range() else {
+        return Ok(());
+    };
+    let current_us = qicut_editor::qicut_lock_state().map_or(0, |state| state.playhead_us);
+    qicut_seek_preview(
+        hwnd,
+        current_us,
+        if end { range.end_us } else { range.start_us },
+    )
+}
+
 pub(super) fn qicut_jump_to_cut(hwnd: HWND, direction: i8) -> Result<(), String> {
     if !matches!(direction, -1 | 1) {
         return Err("Timeline cut navigation requires a direction of -1 or 1".to_owned());
