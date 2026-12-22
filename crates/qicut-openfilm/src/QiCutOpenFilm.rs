@@ -15785,14 +15785,23 @@ fn qicut_expand_css_partial_animation_iteration(
                 segment_progress,
                 terminal_ratio,
             )?;
-            qicut_push_css_animation_keyframe(
-                expanded,
-                frame_at_us,
-                frame.value.clone(),
-                easing,
-                bezier,
-                clip_duration_us,
-            )?;
+            // A repeated iteration may have changed value at this exact time, so its start
+            // was already placed one microsecond later to keep the ordered native track valid.
+            if let Some(existing) = expanded.last_mut().filter(|keyframe| {
+                frame_at_us.checked_add(1) == Some(keyframe.at_us) && keyframe.value == frame.value
+            }) {
+                existing.easing = easing;
+                existing.bezier = bezier;
+            } else {
+                qicut_push_css_animation_keyframe(
+                    expanded,
+                    frame_at_us,
+                    frame.value.clone(),
+                    easing,
+                    bezier,
+                    clip_duration_us,
+                )?;
+            }
             if expanded.last().is_none_or(|keyframe| {
                 keyframe.at_us != iteration_end || keyframe.value != terminal_value
             }) {
