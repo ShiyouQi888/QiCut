@@ -1513,6 +1513,23 @@ struct QiCutCachedReceipt {
     result: QiCutMutationResult,
 }
 
+fn qicut_cached_project_snapshot_receipt(
+    state: &QiCutStoreState,
+    operation_id: &str,
+    snapshot: &QiCutProject,
+) -> Result<Option<QiCutMutationResult>, QiCutCoreError> {
+    let Some(receipt) = state.receipts.get(operation_id) else {
+        return Ok(None);
+    };
+    let command = QiCutEditCommand::ReplaceProjectSnapshot {
+        snapshot: Box::new(snapshot.clone()),
+    };
+    if receipt.fingerprint != serde_json::to_string(&command)? {
+        return Err(QiCutCoreError::OperationIdReused);
+    }
+    Ok(Some(receipt.result.clone()))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct QiCutPersistentHistory {
     schema_version: u32,
@@ -1692,6 +1709,15 @@ impl QiCutProjectStore {
         let mut state = self.state.lock().map_err(|_| QiCutCoreError::Poisoned)?;
         let _project_lock = qicut_acquire_project_lock(self.project_root()?)?;
         self.refresh_state_from_disk(&mut state)?;
+        if let Some(existing) = qicut_project_versions::qicut_find_project_version_branch_operation(
+            self.project_root()?,
+            &state.project.project_id,
+            name,
+            base_version_id,
+            operation_id,
+        )? {
+            return Ok(existing);
+        }
         if state.project.revision != expected_revision {
             return Err(QiCutCoreError::RevisionConflict {
                 expected: expected_revision,
@@ -1714,16 +1740,10 @@ impl QiCutProjectStore {
         expected_revision: u64,
         operation_id: &str,
     ) -> Result<QiCutProjectVersionBranchSwitchResult, QiCutCoreError> {
-        let (branch, project_id, snapshot) = {
+        let (branch, project_id, snapshot, replayed_mutation, current_revision) = {
             let mut state = self.state.lock().map_err(|_| QiCutCoreError::Poisoned)?;
             let _project_lock = qicut_acquire_project_lock(self.project_root()?)?;
             self.refresh_state_from_disk(&mut state)?;
-            if state.project.revision != expected_revision {
-                return Err(QiCutCoreError::RevisionConflict {
-                    expected: expected_revision,
-                    actual: state.project.revision,
-                });
-            }
             let (branch, active_branch_id) = qicut_project_versions::qicut_project_version_branch(
                 self.project_root()?,
                 &state.project.project_id,
@@ -1738,6 +1758,12 @@ impl QiCutProjectStore {
                 });
             }
             let Some(head_version_id) = branch.head_version_id.as_deref() else {
+                if state.project.revision != expected_revision {
+                    return Err(QiCutCoreError::RevisionConflict {
+                        expected: expected_revision,
+                        actual: state.project.revision,
+                    });
+                }
                 qicut_project_versions::qicut_set_active_project_version_branch(
                     self.project_root()?,
                     &state.project.project_id,
@@ -1757,13 +1783,42 @@ impl QiCutProjectStore {
                 head_version_id,
             )?;
             validate_project(&snapshot)?;
-            (branch, state.project.project_id.clone(), snapshot)
+            let replayed_mutation =
+                qicut_cached_project_snapshot_receipt(&state, operation_id, &snapshot)?;
+            (
+                branch,
+                state.project.project_id.clone(),
+                snapshot,
+                replayed_mutation,
+                state.project.revision,
+            )
         };
         let Some(head_version_id) = branch.head_version_id.as_deref() else {
             return Err(QiCutCoreError::HistoryStateInvalid(
                 "a version branch lost its head during checkout".to_owned(),
             ));
         };
+        if let Some(mutation) = replayed_mutation {
+            if current_revision == mutation.revision_after {
+                let mut state = self.state.lock().map_err(|_| QiCutCoreError::Poisoned)?;
+                let _project_lock = qicut_acquire_project_lock(self.project_root()?)?;
+                self.refresh_state_from_disk(&mut state)?;
+                if state.project.revision == mutation.revision_after {
+                    qicut_project_versions::qicut_set_active_project_version_branch(
+                        self.project_root()?,
+                        &project_id,
+                        branch_id,
+                        Some(head_version_id),
+                    )?;
+                }
+            }
+            return Ok(QiCutProjectVersionBranchSwitchResult {
+                active_branch_id: branch_id.to_owned(),
+                branch_name: branch.name,
+                restored_version_id: Some(head_version_id.to_owned()),
+                mutation: Some(mutation),
+            });
+        }
         let mutation = self.apply(
             operation_id,
             expected_revision,
@@ -1862,16 +1917,10 @@ impl QiCutProjectStore {
         expected_revision: u64,
         operation_id: &str,
     ) -> Result<QiCutMutationResult, QiCutCoreError> {
-        let (snapshot, branch_id) = {
+        let (snapshot, branch_id, replayed_mutation, current_revision) = {
             let mut state = self.state.lock().map_err(|_| QiCutCoreError::Poisoned)?;
             let _project_lock = qicut_acquire_project_lock(self.project_root()?)?;
             self.refresh_state_from_disk(&mut state)?;
-            if state.project.revision != expected_revision {
-                return Err(QiCutCoreError::RevisionConflict {
-                    expected: expected_revision,
-                    actual: state.project.revision,
-                });
-            }
             let snapshot = qicut_project_versions::qicut_read_project_version(
                 self.project_root()?,
                 &state.project.project_id,
@@ -1887,8 +1936,31 @@ impl QiCutProjectStore {
             .find(|version| version.version_id == version_id)
             .map(|version| version.branch_id)
             .ok_or_else(|| QiCutCoreError::NotFound(version_id.to_owned()))?;
-            (snapshot, branch_id)
+            let replayed_mutation =
+                qicut_cached_project_snapshot_receipt(&state, operation_id, &snapshot)?;
+            (
+                snapshot,
+                branch_id,
+                replayed_mutation,
+                state.project.revision,
+            )
         };
+        if let Some(mutation) = replayed_mutation {
+            if current_revision == mutation.revision_after {
+                let mut state = self.state.lock().map_err(|_| QiCutCoreError::Poisoned)?;
+                let _project_lock = qicut_acquire_project_lock(self.project_root()?)?;
+                self.refresh_state_from_disk(&mut state)?;
+                if state.project.revision == mutation.revision_after {
+                    qicut_project_versions::qicut_set_active_project_version_branch(
+                        self.project_root()?,
+                        &state.project.project_id,
+                        &branch_id,
+                        Some(version_id),
+                    )?;
+                }
+            }
+            return Ok(mutation);
+        }
         let mutation = self.apply(
             operation_id,
             expected_revision,

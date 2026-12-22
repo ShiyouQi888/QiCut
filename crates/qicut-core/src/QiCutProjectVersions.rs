@@ -435,6 +435,32 @@ pub(super) fn qicut_list_project_version_branches(
     })
 }
 
+pub(super) fn qicut_find_project_version_branch_operation(
+    project_root: &Path,
+    project_id: &str,
+    name: &str,
+    base_version_id: &str,
+    operation_id: &str,
+) -> Result<Option<QiCutProjectVersionBranchInfo>, QiCutCoreError> {
+    qicut_validate_project_version_branch_name(name)?;
+    qicut_validate_project_version_branch_operation_id(operation_id)?;
+    qicut_validate_version_id(base_version_id)?;
+    let root = qicut_canonical_project_root(project_root)?;
+    let catalog = qicut_load_catalog(&root, project_id)?;
+    let Some(existing) = catalog
+        .branches
+        .into_iter()
+        .find(|branch| branch.operation_id == operation_id)
+    else {
+        return Ok(None);
+    };
+    if existing.name == name && existing.base_version_id.as_deref() == Some(base_version_id) {
+        Ok(Some(existing))
+    } else {
+        Err(QiCutCoreError::OperationIdReused)
+    }
+}
+
 pub(super) fn qicut_create_project_version_branch(
     project_root: &Path,
     project_id: &str,
