@@ -24,6 +24,16 @@ pub(super) struct QiCutStaticPageInlinePseudoLayout {
     pub(super) host_text_inset_left_delta_px: f64,
 }
 
+pub(super) struct QiCutStaticPageInlinePseudoContext<'a> {
+    pub(super) nodes: &'a [QiCutOpenFilmNode],
+    pub(super) node_styles: &'a [Vec<(String, String)>],
+    pub(super) declarations: &'a [(String, String)],
+    pub(super) host_visual: &'a QiCutLayerVisual,
+    pub(super) pseudo_is_before: bool,
+    pub(super) viewport_dimensions: (u32, u32),
+    pub(super) font_database: &'a QiCutOpenFilmPageFontDatabase,
+}
+
 pub(super) fn qicut_static_page_pseudo_host_motion(
     node_index: usize,
     nodes: &[QiCutOpenFilmNode],
@@ -121,13 +131,17 @@ pub(super) fn qicut_static_page_pseudo_host_motion(
 
 pub(super) fn qicut_static_page_inline_pseudo_layout(
     node_index: usize,
-    nodes: &[QiCutOpenFilmNode],
-    node_styles: &[Vec<(String, String)>],
-    declarations: &[(String, String)],
-    pseudo_is_before: bool,
-    viewport_dimensions: (u32, u32),
-    font_database: &QiCutOpenFilmPageFontDatabase,
+    context: QiCutStaticPageInlinePseudoContext<'_>,
 ) -> Option<QiCutStaticPageInlinePseudoLayout> {
+    let QiCutStaticPageInlinePseudoContext {
+        nodes,
+        node_styles,
+        declarations,
+        host_visual,
+        pseudo_is_before,
+        viewport_dimensions,
+        font_database,
+    } = context;
     let node = nodes.get(node_index)?;
     let host_styles = node_styles.get(node_index)?;
     let parent_index = node.parent?;
@@ -244,15 +258,16 @@ pub(super) fn qicut_static_page_inline_pseudo_layout(
         return None;
     }
     let host_x_shift_px = -inline_width / 2.0;
+    let existing_before_width_px = (host_visual.text_insets_px[3] - padding[3]).max(0.0);
     let text_inset_left_delta_px = if pseudo_is_before { inline_width } else { 0.0 };
     let pseudo_local_x = if pseudo_is_before {
         padding[3] + margins[3]
     } else {
-        padding[3] + host_text_width + margins[3]
+        padding[3] + existing_before_width_px + host_text_width + margins[3]
     };
     Some(QiCutStaticPageInlinePseudoLayout {
         box_px: (
-            host_box.0 + host_x_shift_px + pseudo_local_x,
+            host_visual.x_px + host_x_shift_px + pseudo_local_x,
             host_box.1 + baseline - vertical_align_px - f64::from(height),
             width,
             height,
@@ -507,6 +522,7 @@ pub(super) fn qicut_static_page_pseudo_reflow_host_layers(
     width_delta_px: f64,
     x_shift_px: f64,
     text_inset_left_delta_px: f64,
+    earlier_pseudo_layer_indexes: &[usize],
 ) {
     if width_delta_px <= 0.0 || x_shift_px.abs() <= f64::EPSILON {
         return;
@@ -524,6 +540,22 @@ pub(super) fn qicut_static_page_pseudo_reflow_host_layers(
         if matches!(&layer.content, QiCutLayerContent::Text { .. }) {
             layer.visual.text_insets_px[3] += text_inset_left_delta_px;
         }
+        for track in &mut layer.animations {
+            if track.property != QiCutAnimatedProperty::Position {
+                continue;
+            }
+            for keyframe in &mut track.keyframes {
+                if let QiCutValue::Vector2 { x, .. } = &mut keyframe.value {
+                    *x += x_shift_px;
+                }
+            }
+        }
+    }
+    for layer_index in earlier_pseudo_layer_indexes {
+        let Some(layer) = layers.get_mut(*layer_index) else {
+            continue;
+        };
+        layer.visual.x_px += x_shift_px;
         for track in &mut layer.animations {
             if track.property != QiCutAnimatedProperty::Position {
                 continue;

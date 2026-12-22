@@ -33,8 +33,9 @@ mod qicut_openfilm_page_layout;
 #[path = "QiCutOpenFilmPseudoMotion.rs"]
 mod qicut_openfilm_pseudo_motion;
 use qicut_openfilm_pseudo_motion::{
-    qicut_static_page_inline_pseudo_layout, qicut_static_page_pseudo_compose_host_motion,
-    qicut_static_page_pseudo_host_motion, qicut_static_page_pseudo_reflow_host_layers,
+    QiCutStaticPageInlinePseudoContext, qicut_static_page_inline_pseudo_layout,
+    qicut_static_page_pseudo_compose_host_motion, qicut_static_page_pseudo_host_motion,
+    qicut_static_page_pseudo_reflow_host_layers,
 };
 #[path = "QiCutOpenFilmPageShadow.rs"]
 mod qicut_openfilm_page_shadow;
@@ -19307,6 +19308,14 @@ async fn qicut_append_static_page_pseudo_layers(
             (QiCutCssPseudoElement::Before, 1_u8, "before"),
             (QiCutCssPseudoElement::After, 3_u8, "after"),
         ] {
+            let earlier_pseudo_layer_indexes = layer_node_indexes
+                .iter()
+                .enumerate()
+                .filter_map(|(layer_index, (host_node_index, earlier_paint_slot))| {
+                    (*host_node_index == node_index && matches!(*earlier_paint_slot, 1 | 3))
+                        .then_some(layer_index)
+                })
+                .collect::<Vec<_>>();
             let declarations =
                 qicut_css_page_pseudo_declarations(node_index, pseudo_element, node_styles, rules);
             if declarations.is_empty()
@@ -19510,17 +19519,21 @@ async fn qicut_append_static_page_pseudo_layers(
                 QiCutCssPseudoElement::Before | QiCutCssPseudoElement::After
             ) && host_position == "static"
                 && !pseudo_is_absolute
-                && host_motion.is_some()
             {
-                qicut_static_page_inline_pseudo_layout(
-                    node_index,
-                    nodes,
-                    node_styles,
-                    &declarations,
-                    pseudo_element == QiCutCssPseudoElement::Before,
-                    viewport_dimensions,
-                    font_database,
-                )
+                host_motion.as_ref().and_then(|host_motion| {
+                    qicut_static_page_inline_pseudo_layout(
+                        node_index,
+                        QiCutStaticPageInlinePseudoContext {
+                            nodes,
+                            node_styles,
+                            declarations: &declarations,
+                            host_visual: &host_motion.visual,
+                            pseudo_is_before: pseudo_element == QiCutCssPseudoElement::Before,
+                            viewport_dimensions,
+                            font_database,
+                        },
+                    )
+                })
             } else {
                 None
             };
@@ -20434,6 +20447,7 @@ async fn qicut_append_static_page_pseudo_layers(
                     inline_layout.host_width_delta_px,
                     inline_layout.host_x_shift_px,
                     inline_layout.host_text_inset_left_delta_px,
+                    &earlier_pseudo_layer_indexes,
                 );
             }
         }
