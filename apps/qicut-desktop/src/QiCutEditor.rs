@@ -17717,6 +17717,20 @@ pub(super) fn qicut_dissolve_selected_compound_clip() -> Result<(), String> {
 }
 
 pub(super) fn qicut_apply_selected_clip_motion_preset(preset_id: &str) -> Result<(), String> {
+    qicut_apply_selected_clip_motion_preset_with_duration(preset_id, None)
+}
+
+pub(super) fn qicut_apply_selected_clip_motion_preset_with_custom_duration(
+    preset_id: &str,
+    duration_us: u64,
+) -> Result<(), String> {
+    qicut_apply_selected_clip_motion_preset_with_duration(preset_id, Some(duration_us))
+}
+
+fn qicut_apply_selected_clip_motion_preset_with_duration(
+    preset_id: &str,
+    duration_us: Option<u64>,
+) -> Result<(), String> {
     let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
     if state.busy {
         return Err("Wait for the current render or import to finish".to_owned());
@@ -17749,7 +17763,7 @@ pub(super) fn qicut_apply_selected_clip_motion_preset(preset_id: &str) -> Result
         QiCutEditCommand::ApplyClipMotionPreset {
             clip_id,
             preset_id: preset.id.to_owned(),
-            duration_us: None,
+            duration_us,
         },
         label,
         expected_revision,
