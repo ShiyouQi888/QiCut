@@ -29,6 +29,32 @@ pub(super) fn qicut_parse_page_box_shadows(
         .collect()
 }
 
+/// Map a CSS shadow list to a native per-shadow animation track set.
+///
+/// CSS list interpolation repeats the shorter list only when its length divides the longer
+/// list. Returning an error for other length pairs lets the caller reject the complete animated
+/// `box-shadow` property instead of interpolating unrelated shadow indices.
+pub(super) fn qicut_align_page_box_shadow_list(
+    effects: &[QiCutEffect],
+    target_count: usize,
+) -> Result<Vec<Option<QiCutEffect>>, String> {
+    if target_count == 0 {
+        return Ok(Vec::new());
+    }
+    if effects.is_empty() {
+        return Ok(vec![None; target_count]);
+    }
+    if effects.len() > target_count || !target_count.is_multiple_of(effects.len()) {
+        return Err(format!(
+            "box-shadow lists with {} and {target_count} layers cannot be interpolated by CSS list repetition",
+            effects.len()
+        ));
+    }
+    Ok((0..target_count)
+        .map(|index| Some(effects[index % effects.len()].clone()))
+        .collect())
+}
+
 fn qicut_parse_page_box_shadow_layer(
     value: &str,
     font_size_px: f64,

@@ -10326,12 +10326,17 @@ fn qicut_parse_css_keyframes(
                                 );
                             }
                         }
-                        Err(message) => qicut_push_diagnostic(
-                            diagnostics,
-                            "unsupported_css_box_shadow_keyframe",
-                            1,
-                            format!("@keyframes {name} box-shadow was not converted: {message}."),
-                        ),
+                        Err(message) => {
+                            invalid_properties.extend(box_shadow_properties.iter().copied());
+                            qicut_push_diagnostic(
+                                diagnostics,
+                                "unsupported_css_box_shadow_keyframe",
+                                1,
+                                format!(
+                                    "@keyframes {name} box-shadow was not converted: {message}."
+                                ),
+                            );
+                        }
                     }
                 }
                 if keyframe_declarations
@@ -11007,6 +11012,12 @@ fn qicut_css_box_shadow_keyframe_values(
     text_font_size_px: f64,
     properties: &[QiCutAnimatedProperty],
 ) -> Result<Vec<(QiCutAnimatedProperty, QiCutValue)>, String> {
+    let target_count = properties
+        .iter()
+        .filter_map(|property| property.drop_shadow_index())
+        .filter_map(|index| index.checked_sub(8))
+        .max()
+        .map_or(0, |index| index + 1);
     let effects = if value.trim().eq_ignore_ascii_case("none") {
         Vec::new()
     } else {
@@ -11017,6 +11028,8 @@ fn qicut_css_box_shadow_keyframe_values(
             qicut_page_css_value(declarations, "color").unwrap_or("black"),
         )?
     };
+    let aligned =
+        qicut_openfilm_page_shadow::qicut_align_page_box_shadow_list(&effects, target_count)?;
     properties
         .iter()
         .map(|property| {
@@ -11026,19 +11039,9 @@ fn qicut_css_box_shadow_keyframe_values(
                 .ok_or_else(|| {
                     "box-shadow track index is outside the supported range".to_owned()
                 })?;
-            let value = match effects.get(index) {
+            let value = match aligned.get(index).and_then(Option::as_ref) {
                 Some(effect) => qicut_css_drop_shadow_effect_value(effect.clone())?,
-                None => QiCutValue::DropShadow {
-                    offset_x_px: 0.0,
-                    offset_y_px: 0.0,
-                    sigma_px: 0.0,
-                    spread_px: 0.0,
-                    red: 0.0,
-                    green: 0.0,
-                    blue: 0.0,
-                    alpha: 0.0,
-                    inset: false,
-                },
+                None => qicut_css_transparent_drop_shadow(),
             };
             Ok((*property, value))
         })
@@ -11051,30 +11054,40 @@ fn qicut_css_box_shadow_animation_baseline(
     stage_dimensions: (u32, u32),
     text_font_size_px: f64,
 ) -> QiCutValue {
-    if !property.drop_shadow_index().is_some_and(|index| index >= 8) {
-        return QiCutValue::DropShadow {
-            offset_x_px: 0.0,
-            offset_y_px: 0.0,
-            sigma_px: 0.0,
-            spread_px: 0.0,
-            red: 0.0,
-            green: 0.0,
-            blue: 0.0,
-            alpha: 0.0,
-            inset: false,
-        };
+    let Some(index) = property
+        .drop_shadow_index()
+        .and_then(|index| index.checked_sub(8))
+    else {
+        return qicut_css_transparent_drop_shadow();
     };
     let value = qicut_page_css_value(declarations, "box-shadow").unwrap_or("none");
-    qicut_css_box_shadow_keyframe_values(
+    if value.trim().eq_ignore_ascii_case("none") {
+        return qicut_css_transparent_drop_shadow();
+    }
+    qicut_openfilm_page_shadow::qicut_parse_page_box_shadows(
         value,
-        declarations,
-        stage_dimensions,
         text_font_size_px,
-        &[property],
+        stage_dimensions,
+        qicut_page_css_value(declarations, "color").unwrap_or("black"),
     )
     .ok()
-    .and_then(|values| values.into_iter().next().map(|(_, value)| value))
-    .unwrap_or(QiCutValue::DropShadow {
+    .and_then(|effects| {
+        let aligned_index = if effects.len() <= index
+            && !effects.is_empty()
+            && (index + 1).is_multiple_of(effects.len())
+        {
+            index % effects.len()
+        } else {
+            index
+        };
+        effects.get(aligned_index).cloned()
+    })
+    .and_then(|effect| qicut_css_drop_shadow_effect_value(effect).ok())
+    .unwrap_or_else(qicut_css_transparent_drop_shadow)
+}
+
+fn qicut_css_transparent_drop_shadow() -> QiCutValue {
+    QiCutValue::DropShadow {
         offset_x_px: 0.0,
         offset_y_px: 0.0,
         sigma_px: 0.0,
@@ -11084,7 +11097,7 @@ fn qicut_css_box_shadow_animation_baseline(
         blue: 0.0,
         alpha: 0.0,
         inset: false,
-    })
+    }
 }
 
 fn qicut_css_filter_keyframe_signature(
