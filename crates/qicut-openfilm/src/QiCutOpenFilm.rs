@@ -13566,6 +13566,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
     let mut direction = QiCutCssAnimationDirection::Normal;
     let mut paused = false;
     let mut has_animation = false;
+    let mut animation_disabled = false;
     let mut unsupported = None;
     for (property, declared_value) in declarations {
         let value = if property == "animation"
@@ -13579,8 +13580,37 @@ fn qicut_parse_css_visual_animation_from_declarations(
         match property.as_str() {
             "animation" => {
                 has_animation = true;
+                if qicut_css_animation_shorthand_is_disabled(&value) {
+                    animation_name = None;
+                    if let Some(spec) = qicut_parse_disabled_css_animation_shorthand(
+                        &value,
+                        context.clip_duration_us,
+                    ) {
+                        duration_us = Some(spec.duration_us);
+                        delay_us = Some(spec.delay_us);
+                        timing = Some(spec.timing);
+                        fill_mode = Some(spec.fill_mode);
+                        iteration_count = spec.iteration_count;
+                        iteration_count_infinite = spec.iteration_count_infinite;
+                        direction = spec.direction;
+                        paused = spec.paused;
+                    } else {
+                        duration_us = Some(0);
+                        delay_us = Some(0);
+                        timing = qicut_parse_css_animation_timing("ease");
+                        fill_mode = Some("none".to_owned());
+                        iteration_count = 1.0;
+                        iteration_count_infinite = false;
+                        direction = QiCutCssAnimationDirection::Normal;
+                        paused = false;
+                    }
+                    animation_disabled = true;
+                    unsupported = None;
+                    continue;
+                }
                 match qicut_parse_css_animation_shorthand(&value, context.clip_duration_us) {
                     Ok(spec) => {
+                        animation_disabled = false;
                         animation_name = Some(spec.name);
                         duration_us = Some(spec.duration_us);
                         delay_us = Some(spec.delay_us);
@@ -13597,10 +13627,15 @@ fn qicut_parse_css_visual_animation_from_declarations(
             "animation-name" => {
                 has_animation = true;
                 let name = value.trim().trim_matches(['"', '\'']);
-                if name.is_empty() || name.eq_ignore_ascii_case("none") || name.contains(',') {
+                if name.eq_ignore_ascii_case("none") {
+                    animation_name = None;
+                    animation_disabled = true;
+                    unsupported = None;
+                } else if name.is_empty() || name.contains(',') {
                     unsupported = Some("only one named keyframe animation is supported".to_owned());
                 } else {
                     animation_name = Some(name.to_owned());
+                    animation_disabled = false;
                 }
             }
             "animation-duration" => {
@@ -13698,6 +13733,9 @@ fn qicut_parse_css_visual_animation_from_declarations(
         }
     }
     if !has_animation {
+        return Vec::new();
+    }
+    if animation_disabled {
         return Vec::new();
     }
     let Some(name) = animation_name else {
@@ -16715,6 +16753,71 @@ fn qicut_parse_css_animation_shorthand(
         direction: direction.unwrap_or(QiCutCssAnimationDirection::Normal),
         paused,
     })
+}
+
+fn qicut_parse_disabled_css_animation_shorthand(
+    value: &str,
+    clip_duration_us: u64,
+) -> Option<QiCutCssAnimationSpec> {
+    const DISABLED_ANIMATION_NAME: &str = "__qicut_disabled_animation__";
+
+    let mut saw_none = false;
+    let mut replaced_name = false;
+    let tokens = qicut_css_whitespace_tokens(value)
+        .into_iter()
+        .map(|token| {
+            if token.eq_ignore_ascii_case("none") {
+                saw_none = true;
+                if !replaced_name {
+                    replaced_name = true;
+                    return DISABLED_ANIMATION_NAME;
+                }
+            }
+            token
+        })
+        .collect::<Vec<_>>();
+    if !saw_none {
+        return None;
+    }
+
+    let parsed = qicut_parse_css_animation_shorthand(&tokens.join(" "), clip_duration_us).ok()?;
+    (parsed.name == DISABLED_ANIMATION_NAME).then_some(parsed)
+}
+
+fn qicut_css_animation_shorthand_is_disabled(value: &str) -> bool {
+    let mut saw_none = false;
+    for token in qicut_css_whitespace_tokens(value) {
+        if token.eq_ignore_ascii_case("none") {
+            saw_none = true;
+            continue;
+        }
+        if token.eq_ignore_ascii_case("var(--clip-length)")
+            || token.to_ascii_lowercase().starts_with("calc(")
+            || token.to_ascii_lowercase().starts_with("steps(")
+            || qicut_parse_css_signed_time_allow_zero(token).is_some()
+            || qicut_parse_css_animation_timing(token).is_some()
+            || matches!(
+                token.to_ascii_lowercase().as_str(),
+                "backwards"
+                    | "forwards"
+                    | "both"
+                    | "running"
+                    | "paused"
+                    | "normal"
+                    | "reverse"
+                    | "alternate"
+                    | "alternate-reverse"
+                    | "infinite"
+            )
+            || token
+                .parse::<f64>()
+                .is_ok_and(|count| count.is_finite() && count >= 0.0)
+        {
+            continue;
+        }
+        return false;
+    }
+    saw_none
 }
 
 fn qicut_parse_css_animation_delay(value: &str, clip_duration_us: u64) -> Option<i64> {
