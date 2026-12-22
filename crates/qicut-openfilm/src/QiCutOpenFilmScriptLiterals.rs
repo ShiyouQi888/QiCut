@@ -456,10 +456,19 @@ fn qicut_helpers_supported(
         .chain(declarations.iter().map(|(_, value)| value.as_str()))
         .collect::<Vec<_>>()
         .join(" ");
-    (!expressions.contains("clamp(")
-        || script.contains("constclamp=(x)=>Math.max(0,Math.min(1,x))"))
+    let clamp_supported = script.contains("constclamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x))")
+        || script.contains("constclamp=(x)=>Math.max(0,Math.min(1,x))");
+    (!expressions.contains("clamp(") || clamp_supported)
         && (!expressions.contains("out3(")
             || script.contains("constout3=(x)=>1-Math.pow(1-clamp(x),3)"))
+        && (!expressions.contains("prog(")
+            || (clamp_supported && script.contains("constprog=(t,at,len)=>clamp((t-at)/len)")))
+        && (!expressions.contains("easeOut(")
+            || script.contains("consteaseOut=(x)=>1-(1-x)**3")
+            || script.contains("consteaseOut=(p)=>1-Math.pow(1-p,3)"))
+        && (!expressions.contains("easeBack(")
+            || script
+                .contains("consteaseBack=(x,s=1.9)=>(x<=0?0:x>=1?1:1+(s+1)*(x-1)**3+s*(x-1)**2)"))
 }
 
 fn qicut_frame_body(input: &str) -> Option<&str> {

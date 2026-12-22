@@ -149,8 +149,14 @@ fn qicut_math_function(name: &str, arguments: &[f64]) -> Option<f64> {
         ("Math.sqrt", [value]) => Some(value.sqrt()),
         ("Math.tan", [value]) => Some(value.tan()),
         ("Math.trunc", [value]) => Some(value.trunc()),
-        ("clamp", [value]) => Some(value.clamp(0.0, 1.0)),
+        ("clamp", [value]) => Some(qicut_clamp(*value, 0.0, 1.0)),
+        ("clamp", [value, minimum]) => Some(qicut_clamp(*value, *minimum, 1.0)),
+        ("clamp", [value, minimum, maximum]) => Some(qicut_clamp(*value, *minimum, *maximum)),
         ("out3", [value]) => Some(1.0 - (1.0 - value.clamp(0.0, 1.0)).powi(3)),
+        ("prog", [time, at, length]) => Some(qicut_clamp((time - at) / length, 0.0, 1.0)),
+        ("easeOut", [value]) => Some(1.0 - (1.0 - value).powi(3)),
+        ("easeBack", [value]) => Some(qicut_ease_back(*value, 1.9)),
+        ("easeBack", [value, overshoot]) => Some(qicut_ease_back(*value, *overshoot)),
         ("Math.atan2", [y, x]) => Some(y.atan2(*x)),
         ("Math.pow", [base, exponent]) => Some(base.powf(*exponent)),
         ("Math.imul", [left, right]) => {
@@ -189,6 +195,25 @@ fn qicut_math_function(name: &str, arguments: &[f64]) -> Option<f64> {
         _ => None,
     };
     unary.filter(|value| value.is_finite())
+}
+
+fn qicut_clamp(value: f64, minimum: f64, maximum: f64) -> f64 {
+    if value.is_nan() || minimum.is_nan() || maximum.is_nan() {
+        f64::NAN
+    } else {
+        maximum.min(minimum.max(value))
+    }
+}
+
+fn qicut_ease_back(value: f64, overshoot: f64) -> f64 {
+    if value <= 0.0 {
+        0.0
+    } else if value >= 1.0 {
+        1.0
+    } else {
+        let shifted = value - 1.0;
+        1.0 + (overshoot + 1.0) * shifted.powi(3) + overshoot * shifted.powi(2)
+    }
 }
 
 fn qicut_math_round(value: f64) -> f64 {
