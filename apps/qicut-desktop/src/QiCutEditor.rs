@@ -116,13 +116,14 @@ use std::{
 };
 
 use qicut_core::{
-    QICUT_DESKTOP_CONTEXT_FILE_NAME, QiCutClipMoveTarget, QiCutClipTrimEdge, QiCutClipTrimTarget,
-    QiCutEditCommand, QiCutFreezeFrameMode, QiCutFreezeFrameRequest, QiCutLinkedAssetRelink,
-    QiCutMediaAssetInfo, QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions,
-    QiCutMediaImportRequest, QiCutMutationResult, QiCutProjectStore, QiCutRippleTrimEdge,
-    QiCutTimelineClipboard, QiCutTimelineDeleteMode, QiCutTimelineKeyframeRef,
-    QiCutTimelinePasteMode, QiCutTimelineRiderTrackPreview, QiCutTrackCaptionDeleteBatch,
-    QiCutUserMediaLocationStore, qicut_clip_asset_replacement_available,
+    QICUT_DESKTOP_CONTEXT_FILE_NAME, QiCutClipAttributeGroup, QiCutClipAttributeSnapshot,
+    QiCutClipMoveTarget, QiCutClipTrimEdge, QiCutClipTrimTarget, QiCutEditCommand,
+    QiCutFreezeFrameMode, QiCutFreezeFrameRequest, QiCutLinkedAssetRelink, QiCutMediaAssetInfo,
+    QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions, QiCutMediaImportRequest,
+    QiCutMutationResult, QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipboard,
+    QiCutTimelineDeleteMode, QiCutTimelineKeyframeRef, QiCutTimelinePasteMode,
+    QiCutTimelineRiderTrackPreview, QiCutTrackCaptionDeleteBatch, QiCutUserMediaLocationStore,
+    qicut_capture_clip_attribute_snapshot, qicut_clip_asset_replacement_available,
     qicut_plan_media_import_timeline, qicut_plan_timeline_linkage_move,
     qicut_plan_timeline_magnet_move, qicut_plan_timeline_rider_track_preview,
     qicut_resolve_timeline_magnet_insert_us, qicut_timeline_clipboard_with_captions,
@@ -1062,6 +1063,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) selected_clip_id: Option<String>,
     pub(super) selected_clip_ids: Vec<String>,
     pub(super) timeline_clipboard: Option<QiCutTimelineClipboard>,
+    pub(super) copied_clip_attributes: Option<QiCutClipAttributeSnapshot>,
     /// Pointer Y offset inside the timeline track viewport, used for paste track targeting.
     pub(super) timeline_hover_track_y_offset: Option<i32>,
     pub(super) selected_composition_layer_id: Option<String>,
@@ -24994,6 +24996,127 @@ pub(super) fn qicut_copy_selected_color_grade() -> Result<(), String> {
             target_clip_ids,
         },
         format!("Copied full color grade to {target_count} selected clips"),
+    )
+}
+
+pub(super) fn qicut_copy_selected_clip_attributes() -> Result<usize, String> {
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.busy {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    if state.canvas_panel_open {
+        return Err("Select a timeline clip before copying its attributes".to_owned());
+    }
+    let source_clip_id = state
+        .selected_clip_id
+        .clone()
+        .ok_or_else(|| "Select a source clip before copying attributes".to_owned())?;
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Open a project before copying clip attributes".to_owned())?;
+    let attributes = qicut_capture_clip_attribute_snapshot(project, &source_clip_id)
+        .map_err(|error| error.to_string())?;
+    let group_count = attributes.available_groups().len();
+    state.status = format!("Copied {group_count} clip attribute groups");
+    state.copied_clip_attributes = Some(attributes);
+    Ok(group_count)
+}
+
+pub(super) fn qicut_selected_clip_attribute_copy_available() -> bool {
+    qicut_lock_state().is_some_and(|state| {
+        !state.busy
+            && !state.canvas_panel_open
+            && state.selected_clip_id.is_some()
+            && state.project.is_some()
+    })
+}
+
+pub(super) fn qicut_copied_clip_attribute_groups() -> Vec<QiCutClipAttributeGroup> {
+    qicut_lock_state()
+        .and_then(|state| {
+            state
+                .copied_clip_attributes
+                .as_ref()
+                .map(QiCutClipAttributeSnapshot::available_groups)
+        })
+        .unwrap_or_default()
+}
+
+pub(super) fn qicut_clip_attribute_paste_available() -> bool {
+    qicut_lock_state().is_some_and(|state| {
+        if state.busy || state.canvas_panel_open {
+            return false;
+        }
+        let (Some(attributes), Some(project)) = (
+            state.copied_clip_attributes.as_ref(),
+            state.project.as_ref(),
+        ) else {
+            return false;
+        };
+        if attributes.project_id != project.project_id {
+            return false;
+        }
+        if state.selected_clip_ids.is_empty() {
+            state
+                .selected_clip_id
+                .as_ref()
+                .is_some_and(|clip_id| clip_id != &attributes.source_clip_id)
+        } else {
+            state
+                .selected_clip_ids
+                .iter()
+                .any(|clip_id| clip_id != &attributes.source_clip_id)
+        }
+    })
+}
+
+pub(super) fn qicut_paste_selected_clip_attributes(
+    groups: Vec<QiCutClipAttributeGroup>,
+) -> Result<(), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.busy {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    if state.canvas_panel_open {
+        return Err("Select timeline clips before pasting attributes".to_owned());
+    }
+    let attributes = state
+        .copied_clip_attributes
+        .clone()
+        .ok_or_else(|| "Copy clip attributes before pasting them".to_owned())?;
+    let mut target_clip_ids = if state.selected_clip_ids.is_empty() {
+        state.selected_clip_id.iter().cloned().collect::<Vec<_>>()
+    } else {
+        state.selected_clip_ids.clone()
+    };
+    target_clip_ids.sort();
+    target_clip_ids.dedup();
+    drop(state);
+    if target_clip_ids.is_empty() {
+        return Err("Select one or more target clips before pasting attributes".to_owned());
+    }
+    if groups.is_empty() {
+        return Err("Select at least one attribute group to paste".to_owned());
+    }
+    let target_count = target_clip_ids
+        .iter()
+        .filter(|clip_id| clip_id.as_str() != attributes.source_clip_id)
+        .count();
+    if target_count == 0 {
+        return Err("Select a target clip other than the copied source".to_owned());
+    }
+    qicut_apply_command(
+        QiCutEditCommand::PasteClipAttributes {
+            attributes,
+            target_clip_ids,
+            groups: groups.clone(),
+        },
+        format!(
+            "Pasted {} attribute group(s) to {target_count} clip(s)",
+            groups.len()
+        ),
     )
 }
 

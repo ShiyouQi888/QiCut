@@ -149,18 +149,20 @@ mod qicut_xmeml_export;
 mod qicut_xmeml_import;
 use qicut_caption_word_timing::qicut_apply_caption_word_timing;
 use qicut_core::{
-    QICUT_DESKTOP_CONTEXT_FILE_NAME, QiCutBundledLutImport, QiCutClipDuplicateTarget,
-    QiCutClipMoveTarget, QiCutClipTrimEdge, QiCutClipTrimTarget, QiCutCompositionKeyframeMutation,
-    QiCutCompositionKeyframeRef, QiCutCompositionLayerKeyframesBatch, QiCutCtfLutBakeQuality,
-    QiCutEditCommand, QiCutFreezeFrameMode, QiCutFreezeFrameRequest, QiCutLinkedAssetRelink,
-    QiCutMediaAssetInfo, QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions,
-    QiCutMediaImportRequest, QiCutMediaTimelineImport, QiCutMutationResult, QiCutProjectStore,
-    QiCutRippleTrimEdge, QiCutSavedTimelinePayload, QiCutTimelineClipKeyframesBatch,
-    QiCutTimelineClipboard, QiCutTimelineDeleteMode, QiCutTimelineKeyframeMutation,
-    QiCutTimelineKeyframeRef, QiCutTimelinePasteMode, QiCutTrackCaptionBatch,
-    QiCutTrackCaptionDeleteBatch, QiCutTrackClipBatch, QiCutTrackTransitionBatch,
-    QiCutUserMediaLocationStore, qicut_create_project_directory, qicut_plan_media_import_timeline,
-    qicut_remap_saved_timeline, qicut_timeline_clipboard_with_captions,
+    QICUT_DESKTOP_CONTEXT_FILE_NAME, QiCutBundledLutImport, QiCutClipAttributeGroup,
+    QiCutClipDuplicateTarget, QiCutClipMoveTarget, QiCutClipTrimEdge, QiCutClipTrimTarget,
+    QiCutCompositionKeyframeMutation, QiCutCompositionKeyframeRef,
+    QiCutCompositionLayerKeyframesBatch, QiCutCtfLutBakeQuality, QiCutEditCommand,
+    QiCutFreezeFrameMode, QiCutFreezeFrameRequest, QiCutLinkedAssetRelink, QiCutMediaAssetInfo,
+    QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions, QiCutMediaImportRequest,
+    QiCutMediaTimelineImport, QiCutMutationResult, QiCutProjectStore, QiCutRippleTrimEdge,
+    QiCutSavedTimelinePayload, QiCutTimelineClipKeyframesBatch, QiCutTimelineClipboard,
+    QiCutTimelineDeleteMode, QiCutTimelineKeyframeMutation, QiCutTimelineKeyframeRef,
+    QiCutTimelinePasteMode, QiCutTrackCaptionBatch, QiCutTrackCaptionDeleteBatch,
+    QiCutTrackClipBatch, QiCutTrackTransitionBatch, QiCutUserMediaLocationStore,
+    qicut_capture_clip_attribute_snapshot, qicut_create_project_directory,
+    qicut_plan_media_import_timeline, qicut_remap_saved_timeline,
+    qicut_timeline_clipboard_with_captions,
 };
 use qicut_elevenlabs_voice_clones::{
     qicut_elevenlabs_create_voice_clone, qicut_elevenlabs_delete_voice_clone,
@@ -6281,6 +6283,20 @@ pub struct QiCutClipColorAdjustCopyInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipAttributeCopyInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub source_clip_id: String,
+    /// Unique target clip IDs; the copied source itself is ignored.
+    #[schemars(length(min = 1, max = 1024))]
+    pub target_clip_ids: Vec<String>,
+    /// place, blend, mask, volume, and/or fade. The core skips families the targets cannot use.
+    #[schemars(length(min = 1, max = 5))]
+    pub groups: Vec<QiCutClipAttributeGroup>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipColorGradeCopyInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -8112,6 +8128,7 @@ impl QiCutMcpServer {
                 "clips.set_color_grade_layer",
                 "clip.copy_color_adjust",
                 "clip.copy_color_grade",
+                "clip.copy_attributes",
                 "clip.reset_color_grade",
                 "clip.export_color_lut",
                 "clip.set_keyframes",
@@ -33069,6 +33086,40 @@ impl QiCutMcpServer {
         let command = QiCutEditCommand::CopyClipColorAdjust {
             source_clip_id: input.source_clip_id,
             target_clip_ids: input.target_clip_ids,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "clip.copy_attributes",
+        description = "Copy selected OpenFilm clip-attribute groups from one clip to up to 1024 targets in one undoable, revision-checked transaction. Groups are place (position, size, rotation), blend (opacity and blend mode), mask (native/CSS mask, rounded corners, edge fade, and stroke), volume (gain, preserving pan), and fade (visual/audio fades fitted to each target's timeline duration). Only compatible picture/sound groups are applied to each target. Preserves target source, speed, animation keyframes, crop, color grades, effects, and unrelated audio settings; rejects duplicate IDs, locked tracks, source-only targets, cross-project snapshots, and stale revisions."
+    )]
+    async fn clip_copy_attributes(
+        &self,
+        Parameters(input): Parameters<QiCutClipAttributeCopyInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let attributes =
+            match qicut_capture_clip_attribute_snapshot(&project, &input.source_clip_id) {
+                Ok(attributes) => attributes,
+                Err(error) => return Self::response_error(error.code(), error.to_string()),
+            };
+        let command = QiCutEditCommand::PasteClipAttributes {
+            attributes,
+            target_clip_ids: input.target_clip_ids,
+            groups: input.groups,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

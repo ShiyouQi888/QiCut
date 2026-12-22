@@ -15,18 +15,19 @@ use qicut_project::{
     QICUT_REVIEW_REPLY_LIMIT, QICUT_SCHEMA_VERSION, QICUT_TRACK_HEIGHT_MAX_PX,
     QICUT_TRACK_HEIGHT_MIN_PX, QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset,
     QiCutAssetDimensions, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetMetadata,
-    QiCutAssetProvenance, QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind, QiCutCaptionCue,
-    QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
-    QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorGradeLayer, QiCutColorWheel,
-    QiCutColorWheelPatch, QiCutColorWheels, QiCutColorWheelsPatch, QiCutComposition, QiCutCrop,
-    QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutLayer,
-    QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual, QiCutLut,
-    QiCutLutInterpolation, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskStroke,
-    QiCutMediaFolder, QiCutProject, QiCutProjectFont, QiCutRational, QiCutReviewAnnotation,
-    QiCutReviewReply, QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker,
-    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
-    QiCutTrackKind, QiCutTransformAnchor, qicut_apply_canvas_edits, qicut_apply_clip_motion_preset,
-    qicut_canvas_id_is_valid, qicut_canvas_node_asset_ids, qicut_clear_clip_motion_preset,
+    QiCutAssetProvenance, QiCutBlendMode, QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind,
+    QiCutCaptionCue, QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust,
+    QiCutColorAdjustField, QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorGradeLayer,
+    QiCutColorWheel, QiCutColorWheelPatch, QiCutColorWheels, QiCutColorWheelsPatch,
+    QiCutComposition, QiCutCornerRadii, QiCutCrop, QiCutCustomMaskCss, QiCutDiagnostic,
+    QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset,
+    QiCutLayerContent, QiCutLayerVisual, QiCutLut, QiCutLutInterpolation, QiCutLutSourceFormat,
+    QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutMediaFolder, QiCutProject, QiCutProjectFont,
+    QiCutRational, QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation,
+    QiCutTimelineMarker, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
+    QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor,
+    qicut_apply_canvas_edits, qicut_apply_clip_motion_preset, qicut_canvas_id_is_valid,
+    qicut_canvas_node_asset_ids, qicut_clear_clip_motion_preset,
     qicut_convert_ctf_lut_to_cube_with_quality, qicut_ctf_direct_lut3d_interpolation,
     qicut_effect_is_valid, qicut_forget_clip_motion_properties, qicut_parse_cube_lut,
     qicut_snap_clip_start,
@@ -175,6 +176,411 @@ pub struct QiCutFreezeFrameRequest {
     /// The imported still already contains the selected clip's rendered visual state.
     #[serde(default)]
     pub baked_visual: bool,
+}
+
+/// Attribute families available to OpenFilm-style copy/paste operations.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutClipAttributeGroup {
+    Place,
+    Blend,
+    Mask,
+    Volume,
+    Fade,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct QiCutClipAttributePlace {
+    pub x_px: f64,
+    pub y_px: f64,
+    pub width_px: Option<u32>,
+    pub height_px: Option<u32>,
+    pub rotation_deg: f64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct QiCutClipAttributeBlend {
+    pub opacity: f64,
+    pub mode: QiCutBlendMode,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct QiCutClipAttributeMask {
+    pub mask: Option<QiCutMask>,
+    pub custom_mask_css: Option<QiCutCustomMaskCss>,
+    pub border_radius_percent: Option<QiCutCornerRadii>,
+    pub fade: Option<QiCutMaskFade>,
+    pub stroke: Option<QiCutMaskStroke>,
+}
+
+/// Clipboard snapshot for clip placement, blend, mask, volume, and fade attributes.
+///
+/// This intentionally excludes animation keyframes, color grades, effects, source ranges,
+/// speed, and clip identity so pasting cannot replace unrelated target state.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct QiCutClipAttributeSnapshot {
+    pub project_id: String,
+    pub source_clip_id: String,
+    pub picture: bool,
+    pub sound: bool,
+    pub place: QiCutClipAttributePlace,
+    pub blend: QiCutClipAttributeBlend,
+    pub mask: Option<QiCutClipAttributeMask>,
+    pub audio_gain: f64,
+    pub visual_fade_in_us: u64,
+    pub visual_fade_out_us: u64,
+    pub audio_fade_in_us: u64,
+    pub audio_fade_out_us: u64,
+}
+
+impl QiCutClipAttributeSnapshot {
+    pub fn available_groups(&self) -> Vec<QiCutClipAttributeGroup> {
+        let mut groups = Vec::with_capacity(5);
+        if self.picture {
+            groups.push(QiCutClipAttributeGroup::Place);
+            groups.push(QiCutClipAttributeGroup::Blend);
+            if self.mask.is_some() {
+                groups.push(QiCutClipAttributeGroup::Mask);
+            }
+        }
+        if self.sound {
+            groups.push(QiCutClipAttributeGroup::Volume);
+        }
+        groups.push(QiCutClipAttributeGroup::Fade);
+        groups
+    }
+}
+
+/// Capture the current state of one timeline clip for the desktop clipboard and MCP tool.
+pub fn qicut_capture_clip_attribute_snapshot(
+    project: &QiCutProject,
+    source_clip_id: &str,
+) -> Result<QiCutClipAttributeSnapshot, QiCutCoreError> {
+    let (clip, track_kind) = project
+        .sequences
+        .iter()
+        .flat_map(|sequence| &sequence.tracks)
+        .find_map(|track| {
+            track
+                .clips
+                .iter()
+                .find(|clip| clip.id == source_clip_id)
+                .map(|clip| (clip, track.kind))
+        })
+        .ok_or_else(|| QiCutCoreError::NotFound(source_clip_id.to_owned()))?;
+    let (picture, sound) = qicut_clip_attribute_media_capabilities(project, clip, track_kind);
+    let duration_us = clip.timeline_duration_us().ok_or_else(|| {
+        QiCutCoreError::InvalidOperation(format!(
+            "clip has an invalid source range: {source_clip_id}"
+        ))
+    })?;
+    let (visual_fade_in_us, visual_fade_out_us) = qicut_clip_visible_fades(
+        clip.visual_fade_in_us,
+        clip.visual_fade_out_us,
+        clip.visual_fade_origin_duration_us,
+        clip.visual_fade_offset_us,
+        duration_us,
+    );
+    let (audio_fade_in_us, audio_fade_out_us) = qicut_clip_visible_fades(
+        clip.audio_fade_in_us,
+        clip.audio_fade_out_us,
+        clip.audio_fade_origin_duration_us,
+        clip.audio_fade_offset_us,
+        duration_us,
+    );
+    let mask = (clip.visual.mask.is_some()
+        || clip.visual.custom_mask_css.is_some()
+        || clip.visual.border_radius_percent.is_some()
+        || clip.visual.mask_fade.is_some()
+        || clip.visual.mask_stroke.is_some())
+    .then(|| QiCutClipAttributeMask {
+        mask: clip.visual.mask,
+        custom_mask_css: clip.visual.custom_mask_css.clone(),
+        border_radius_percent: clip.visual.border_radius_percent,
+        fade: clip.visual.mask_fade,
+        stroke: clip.visual.mask_stroke.clone(),
+    });
+    Ok(QiCutClipAttributeSnapshot {
+        project_id: project.project_id.clone(),
+        source_clip_id: source_clip_id.to_owned(),
+        picture,
+        sound,
+        place: QiCutClipAttributePlace {
+            x_px: clip.visual.x_px,
+            y_px: clip.visual.y_px,
+            width_px: clip.visual.width_px,
+            height_px: clip.visual.height_px,
+            rotation_deg: clip.visual.rotation_deg,
+        },
+        blend: QiCutClipAttributeBlend {
+            opacity: clip.visual.opacity,
+            mode: clip.visual.blend_mode,
+        },
+        mask,
+        audio_gain: clip.audio_gain,
+        visual_fade_in_us,
+        visual_fade_out_us,
+        audio_fade_in_us,
+        audio_fade_out_us,
+    })
+}
+
+fn qicut_clip_attribute_media_capabilities(
+    project: &QiCutProject,
+    clip: &QiCutClip,
+    track_kind: QiCutTrackKind,
+) -> (bool, bool) {
+    match &clip.source {
+        QiCutClipSource::Asset { asset_id } => project
+            .assets
+            .iter()
+            .find(|asset| asset.id == *asset_id)
+            .map(|asset| match asset.kind {
+                QiCutAssetKind::Video => (true, true),
+                QiCutAssetKind::Audio => (false, true),
+                QiCutAssetKind::Image => (true, false),
+            })
+            .unwrap_or_else(|| match track_kind {
+                QiCutTrackKind::Video | QiCutTrackKind::Overlay => (true, true),
+                QiCutTrackKind::Audio => (false, true),
+                QiCutTrackKind::Captions => (false, false),
+            }),
+        QiCutClipSource::Composition { .. } => (true, true),
+    }
+}
+
+fn qicut_clip_visible_fades(
+    fade_in_us: u64,
+    fade_out_us: u64,
+    origin_duration_us: u64,
+    offset_us: u64,
+    clip_duration_us: u64,
+) -> (u64, u64) {
+    let fade_in_us = fade_in_us.saturating_sub(offset_us).min(clip_duration_us);
+    let origin_duration_us = if origin_duration_us == 0 {
+        clip_duration_us.saturating_add(offset_us)
+    } else {
+        origin_duration_us
+    };
+    let fade_out_start_us = origin_duration_us
+        .saturating_sub(fade_out_us)
+        .saturating_sub(offset_us)
+        .min(clip_duration_us);
+    let fade_out_end_us = origin_duration_us
+        .saturating_sub(offset_us)
+        .min(clip_duration_us);
+    (
+        fade_in_us,
+        fade_out_end_us.saturating_sub(fade_out_start_us),
+    )
+}
+
+fn qicut_fit_clip_attribute_fades(
+    fade_in_us: u64,
+    fade_out_us: u64,
+    duration_us: u64,
+) -> (u64, u64) {
+    let total = u128::from(fade_in_us) + u128::from(fade_out_us);
+    if total <= u128::from(duration_us) || total == 0 {
+        return (fade_in_us, fade_out_us);
+    }
+    let fitted_fade_in = (u128::from(fade_in_us) * u128::from(duration_us) / total) as u64;
+    (fitted_fade_in, duration_us.saturating_sub(fitted_fade_in))
+}
+
+fn qicut_copy_clip_attributes_batch(
+    project: &mut QiCutProject,
+    attributes: QiCutClipAttributeSnapshot,
+    target_clip_ids: Vec<String>,
+    groups: Vec<QiCutClipAttributeGroup>,
+) -> Result<Vec<String>, QiCutCoreError> {
+    if attributes.project_id != project.project_id {
+        return Err(QiCutCoreError::InvalidOperation(
+            "clip attributes can only be pasted into the project they were copied from".to_owned(),
+        ));
+    }
+    if target_clip_ids.is_empty() || target_clip_ids.len() > 1_024 {
+        return Err(QiCutCoreError::InvalidOperation(
+            "clip attribute paste must target between 1 and 1024 clips".to_owned(),
+        ));
+    }
+    if groups.is_empty() {
+        return Err(QiCutCoreError::InvalidOperation(
+            "select at least one clip attribute group to paste".to_owned(),
+        ));
+    }
+    let mut selected_groups = HashSet::with_capacity(groups.len());
+    let available_groups = attributes.available_groups();
+    for group in groups {
+        if !selected_groups.insert(group) {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "duplicate clip attribute group: {group:?}"
+            )));
+        }
+        if !available_groups.contains(&group) {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "source clip has no {group:?} attributes to paste"
+            )));
+        }
+    }
+
+    let mut seen_targets = HashSet::with_capacity(target_clip_ids.len());
+    for target_clip_id in &target_clip_ids {
+        if !seen_targets.insert(target_clip_id.clone()) {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "duplicate clip attribute target: {target_clip_id}"
+            )));
+        }
+    }
+    let target_clip_ids = target_clip_ids
+        .into_iter()
+        .filter(|clip_id| clip_id != &attributes.source_clip_id)
+        .collect::<Vec<_>>();
+    if target_clip_ids.is_empty() {
+        return Err(QiCutCoreError::InvalidOperation(
+            "choose at least one target clip other than the copied source".to_owned(),
+        ));
+    }
+
+    let mut targets = Vec::with_capacity(target_clip_ids.len());
+    for target_clip_id in target_clip_ids {
+        let Some((sequence_index, track_index, clip_index, track_kind, duration_us)) = project
+            .sequences
+            .iter()
+            .enumerate()
+            .find_map(|(sequence_index, sequence)| {
+                sequence
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .find_map(|(track_index, track)| {
+                        track
+                            .clips
+                            .iter()
+                            .enumerate()
+                            .find(|(_, clip)| clip.id == target_clip_id)
+                            .map(|(clip_index, clip)| {
+                                (
+                                    sequence_index,
+                                    track_index,
+                                    clip_index,
+                                    track.kind,
+                                    clip.timeline_duration_us(),
+                                )
+                            })
+                    })
+            })
+        else {
+            return Err(QiCutCoreError::NotFound(target_clip_id));
+        };
+        let track = &project.sequences[sequence_index].tracks[track_index];
+        if track.locked {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "track is locked: {}",
+                track.id
+            )));
+        }
+        let duration_us = duration_us.ok_or_else(|| {
+            QiCutCoreError::InvalidOperation(format!(
+                "clip has an invalid source range: {target_clip_id}"
+            ))
+        })?;
+        let clip = &track.clips[clip_index];
+        let (picture, sound) = qicut_clip_attribute_media_capabilities(project, clip, track_kind);
+        targets.push((
+            sequence_index,
+            track_index,
+            clip_index,
+            duration_us,
+            picture,
+            sound,
+            target_clip_id,
+        ));
+    }
+
+    let mut changed_ids = Vec::with_capacity(targets.len() * 3);
+    for (sequence_index, track_index, clip_index, duration_us, picture, sound, target_clip_id) in
+        targets
+    {
+        let sequence = &mut project.sequences[sequence_index];
+        let track = &mut sequence.tracks[track_index];
+        let clip = &mut track.clips[clip_index];
+        let mut did_apply = false;
+        if picture
+            && attributes.picture
+            && selected_groups.contains(&QiCutClipAttributeGroup::Place)
+        {
+            clip.visual.x_px = attributes.place.x_px;
+            clip.visual.y_px = attributes.place.y_px;
+            clip.visual.width_px = attributes.place.width_px;
+            clip.visual.height_px = attributes.place.height_px;
+            clip.visual.rotation_deg = attributes.place.rotation_deg;
+            did_apply = true;
+        }
+        if picture
+            && attributes.picture
+            && selected_groups.contains(&QiCutClipAttributeGroup::Blend)
+        {
+            clip.visual.opacity = attributes.blend.opacity;
+            clip.visual.blend_mode = attributes.blend.mode;
+            did_apply = true;
+        }
+        if picture
+            && attributes.picture
+            && selected_groups.contains(&QiCutClipAttributeGroup::Mask)
+            && let Some(mask) = attributes.mask.as_ref()
+        {
+            clip.visual.mask = mask.mask;
+            clip.visual.custom_mask_css = mask.custom_mask_css.clone();
+            clip.visual.border_radius_percent = mask.border_radius_percent;
+            clip.visual.mask_fade = mask.fade;
+            clip.visual.mask_stroke = mask.stroke.clone();
+            did_apply = true;
+        }
+        if sound && attributes.sound && selected_groups.contains(&QiCutClipAttributeGroup::Volume) {
+            clip.audio_gain = attributes.audio_gain;
+            did_apply = true;
+        }
+        if selected_groups.contains(&QiCutClipAttributeGroup::Fade) {
+            let visual_fades = if attributes.picture {
+                (attributes.visual_fade_in_us, attributes.visual_fade_out_us)
+            } else {
+                (attributes.audio_fade_in_us, attributes.audio_fade_out_us)
+            };
+            let audio_fades = if attributes.sound {
+                (attributes.audio_fade_in_us, attributes.audio_fade_out_us)
+            } else {
+                (attributes.visual_fade_in_us, attributes.visual_fade_out_us)
+            };
+            if picture && (attributes.picture || attributes.sound) {
+                let (fade_in_us, fade_out_us) =
+                    qicut_fit_clip_attribute_fades(visual_fades.0, visual_fades.1, duration_us);
+                clip.visual_fade_in_us = fade_in_us;
+                clip.visual_fade_out_us = fade_out_us;
+                clip.visual_fade_origin_duration_us = duration_us;
+                clip.visual_fade_offset_us = 0;
+                did_apply = true;
+            }
+            if sound && (attributes.sound || attributes.picture) {
+                let (fade_in_us, fade_out_us) =
+                    qicut_fit_clip_attribute_fades(audio_fades.0, audio_fades.1, duration_us);
+                clip.audio_fade_in_us = fade_in_us;
+                clip.audio_fade_out_us = fade_out_us;
+                clip.audio_fade_origin_duration_us = duration_us;
+                clip.audio_fade_offset_us = 0;
+                did_apply = true;
+            }
+        }
+        if did_apply {
+            changed_ids.extend([sequence.id.clone(), track.id.clone(), target_clip_id]);
+        }
+    }
+    if changed_ids.is_empty() {
+        return Err(QiCutCoreError::InvalidOperation(
+            "none of the selected clips can receive the chosen attribute groups".to_owned(),
+        ));
+    }
+    Ok(changed_ids)
 }
 
 /// A pre-probed source prepared for one entry in an atomic managed-media import.
@@ -1156,6 +1562,12 @@ pub enum QiCutEditCommand {
     CopyClipColorAdjust {
         source_clip_id: String,
         target_clip_ids: Vec<String>,
+    },
+    /// Paste selected OpenFilm-compatible attribute groups from a frozen copy snapshot.
+    PasteClipAttributes {
+        attributes: QiCutClipAttributeSnapshot,
+        target_clip_ids: Vec<String>,
+        groups: Vec<QiCutClipAttributeGroup>,
     },
     CopyClipColorGrade {
         source_clip_id: String,
@@ -8471,6 +8883,11 @@ fn apply_command(
             }
             Ok(changed_ids)
         }
+        QiCutEditCommand::PasteClipAttributes {
+            attributes,
+            target_clip_ids,
+            groups,
+        } => qicut_copy_clip_attributes_batch(project, attributes, target_clip_ids, groups),
         QiCutEditCommand::ResetClipColorGrade { clip_ids } => {
             if clip_ids.is_empty() || clip_ids.len() > 1_024 {
                 return Err(QiCutCoreError::InvalidOperation(

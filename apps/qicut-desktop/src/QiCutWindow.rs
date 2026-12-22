@@ -200,6 +200,14 @@ const QICUT_MENU_ROLL_START_LATER: u32 = 0xD513;
 const QICUT_MENU_ROLL_END_EARLIER: u32 = 0xD514;
 const QICUT_MENU_ROLL_END_LATER: u32 = 0xD515;
 const QICUT_MENU_TOGGLE_CLIPS_ENABLED: u32 = 0xD516;
+const QICUT_MENU_COPY_ATTRIBUTES: u32 = 0xD520;
+const QICUT_MENU_PASTE_ATTRIBUTES: u32 = 0xD521;
+const QICUT_MENU_PASTE_ATTRIBUTE_PLACE: u32 = 0xD530;
+const QICUT_MENU_PASTE_ATTRIBUTE_BLEND: u32 = 0xD531;
+const QICUT_MENU_PASTE_ATTRIBUTE_MASK: u32 = 0xD532;
+const QICUT_MENU_PASTE_ATTRIBUTE_VOLUME: u32 = 0xD533;
+const QICUT_MENU_PASTE_ATTRIBUTE_FADE: u32 = 0xD534;
+const QICUT_MENU_PASTE_ATTRIBUTE_APPLY: u32 = 0xD53F;
 const QICUT_MENU_AUDIO_INPUT_DEVICE_BASE: u32 = 28_000;
 const QICUT_MENU_RECORD_VOICE_OVER: u32 = 28_100;
 static QICUT_MOUSE_LEAVE_TRACKED: AtomicBool = AtomicBool::new(false);
@@ -10038,6 +10046,127 @@ fn qicut_append_clip_motion_submenu(
     result
 }
 
+fn qicut_clip_attribute_group_menu_command(group: qicut_core::QiCutClipAttributeGroup) -> u32 {
+    match group {
+        qicut_core::QiCutClipAttributeGroup::Place => QICUT_MENU_PASTE_ATTRIBUTE_PLACE,
+        qicut_core::QiCutClipAttributeGroup::Blend => QICUT_MENU_PASTE_ATTRIBUTE_BLEND,
+        qicut_core::QiCutClipAttributeGroup::Mask => QICUT_MENU_PASTE_ATTRIBUTE_MASK,
+        qicut_core::QiCutClipAttributeGroup::Volume => QICUT_MENU_PASTE_ATTRIBUTE_VOLUME,
+        qicut_core::QiCutClipAttributeGroup::Fade => QICUT_MENU_PASTE_ATTRIBUTE_FADE,
+    }
+}
+
+fn qicut_clip_attribute_menu_command_group(
+    command: u32,
+) -> Option<qicut_core::QiCutClipAttributeGroup> {
+    match command {
+        QICUT_MENU_PASTE_ATTRIBUTE_PLACE => Some(qicut_core::QiCutClipAttributeGroup::Place),
+        QICUT_MENU_PASTE_ATTRIBUTE_BLEND => Some(qicut_core::QiCutClipAttributeGroup::Blend),
+        QICUT_MENU_PASTE_ATTRIBUTE_MASK => Some(qicut_core::QiCutClipAttributeGroup::Mask),
+        QICUT_MENU_PASTE_ATTRIBUTE_VOLUME => Some(qicut_core::QiCutClipAttributeGroup::Volume),
+        QICUT_MENU_PASTE_ATTRIBUTE_FADE => Some(qicut_core::QiCutClipAttributeGroup::Fade),
+        _ => None,
+    }
+}
+
+fn qicut_clip_attribute_group_label(group: qicut_core::QiCutClipAttributeGroup) -> &'static str {
+    match group {
+        qicut_core::QiCutClipAttributeGroup::Place => "Placement and size",
+        qicut_core::QiCutClipAttributeGroup::Blend => "Blend and opacity",
+        qicut_core::QiCutClipAttributeGroup::Mask => "Mask",
+        qicut_core::QiCutClipAttributeGroup::Volume => "Volume",
+        qicut_core::QiCutClipAttributeGroup::Fade => "Fade in / out",
+    }
+}
+
+unsafe fn qicut_show_clip_attribute_paste_menu(
+    hwnd: HWND,
+    origin: Option<POINT>,
+) -> Result<(), String> {
+    let offered_groups = qicut_editor::qicut_copied_clip_attribute_groups();
+    if offered_groups.is_empty() {
+        return Err("Copy clip attributes before pasting them".to_owned());
+    }
+    if !qicut_editor::qicut_clip_attribute_paste_available() {
+        return Err("Select one or more target clips before pasting attributes".to_owned());
+    }
+    let mut selected_groups = offered_groups.clone();
+    let mut point = origin.unwrap_or_default();
+    if origin.is_none() && unsafe { GetCursorPos(&mut point) } == 0 {
+        return Err("Windows could not locate the attribute menu".to_owned());
+    }
+    loop {
+        let menu = unsafe { CreatePopupMenu() };
+        if menu.is_null() {
+            return Err("Windows could not create the attribute paste menu".to_owned());
+        }
+        let populated = offered_groups.iter().all(|group| {
+            let label = qicut_wide(qicut_clip_attribute_group_label(*group));
+            let flags = MF_STRING
+                | if selected_groups.contains(group) {
+                    MF_CHECKED
+                } else {
+                    0
+                };
+            unsafe {
+                AppendMenuW(
+                    menu,
+                    flags,
+                    qicut_clip_attribute_group_menu_command(*group) as usize,
+                    label.as_ptr(),
+                ) != 0
+            }
+        });
+        let apply_label = qicut_wide("Paste checked groups");
+        let appended_apply = populated
+            && unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) != 0 }
+            && unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING
+                        | if selected_groups.is_empty() {
+                            MF_GRAYED
+                        } else {
+                            0
+                        },
+                    QICUT_MENU_PASTE_ATTRIBUTE_APPLY as usize,
+                    apply_label.as_ptr(),
+                ) != 0
+            };
+        if !appended_apply {
+            unsafe { DestroyMenu(menu) };
+            return Err("Windows could not populate the attribute paste menu".to_owned());
+        }
+        let command = unsafe {
+            TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                point.x,
+                point.y,
+                0,
+                hwnd,
+                null(),
+            ) as u32
+        };
+        unsafe { DestroyMenu(menu) };
+        if command == 0 {
+            return Ok(());
+        }
+        if command == QICUT_MENU_PASTE_ATTRIBUTE_APPLY {
+            return qicut_editor::qicut_paste_selected_clip_attributes(selected_groups);
+        }
+        if let Some(group) = qicut_clip_attribute_menu_command_group(command) {
+            if selected_groups.contains(&group) {
+                selected_groups.retain(|selected| *selected != group);
+            } else {
+                selected_groups.push(group);
+            }
+        } else {
+            return Ok(());
+        }
+    }
+}
+
 fn qicut_show_link_menu(hwnd: HWND) -> Result<(), String> {
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
@@ -10049,6 +10178,8 @@ fn qicut_show_link_menu(hwnd: HWND) -> Result<(), String> {
     let dissolve_compound_label = qicut_wide("Dissolve Selected Compound Clip");
     let copy_color_grade_label = qicut_wide("Copy Full Color Grade to Selected Clips");
     let reset_color_grade_label = qicut_wide("Reset Full Color Grade on Selected Clips");
+    let copy_attributes_label = qicut_wide("Copy Clip Attributes  (Ctrl+Shift+C)");
+    let paste_attributes_label = qicut_wide("Paste Clip Attributes…  (Ctrl+Shift+V)");
     let insert_freeze_label = qicut_wide("Insert Freeze Frame (3 seconds)");
     let overwrite_freeze_label = qicut_wide("Overwrite with Freeze Frame (3 seconds)");
     let transcript_cut_label = qicut_wide("Cut by Transcript…");
@@ -10073,6 +10204,18 @@ fn qicut_show_link_menu(hwnd: HWND) -> Result<(), String> {
         };
     let reset_color_grade_flags = MF_STRING
         | if qicut_editor::qicut_selected_clip_color_grade_reset_available() {
+            0
+        } else {
+            MF_GRAYED
+        };
+    let copy_attributes_flags = MF_STRING
+        | if qicut_editor::qicut_selected_clip_attribute_copy_available() {
+            0
+        } else {
+            MF_GRAYED
+        };
+    let paste_attributes_flags = MF_STRING
+        | if qicut_editor::qicut_clip_attribute_paste_available() {
             0
         } else {
             MF_GRAYED
@@ -10124,6 +10267,22 @@ fn qicut_show_link_menu(hwnd: HWND) -> Result<(), String> {
                     reset_color_grade_flags,
                     (QICUT_MENU_LINK_BASE + 3) as usize,
                     reset_color_grade_label.as_ptr(),
+                )
+            } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    copy_attributes_flags,
+                    (QICUT_MENU_LINK_BASE + 6) as usize,
+                    copy_attributes_label.as_ptr(),
+                )
+            } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    paste_attributes_flags,
+                    (QICUT_MENU_LINK_BASE + 7) as usize,
+                    paste_attributes_label.as_ptr(),
                 )
             } == 0
         {
@@ -10316,6 +10475,12 @@ fn qicut_show_link_menu(hwnd: HWND) -> Result<(), String> {
         command if command == QICUT_MENU_LINK_BASE + 5 => {
             qicut_editor::qicut_dissolve_selected_compound_clip()
         }
+        command if command == QICUT_MENU_LINK_BASE + 6 => {
+            qicut_editor::qicut_copy_selected_clip_attributes().map(|_| ())
+        }
+        command if command == QICUT_MENU_LINK_BASE + 7 => unsafe {
+            qicut_show_clip_attribute_paste_menu(hwnd, None)
+        },
         QICUT_MENU_FREEZE_INSERT => {
             qicut_editor::qicut_spawn_freeze_frame(hwnd, qicut_core::QiCutFreezeFrameMode::Insert)
         }
@@ -15922,6 +16087,18 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     populated = populated
         && unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) != 0 }
         && append_action(
+            QICUT_MENU_COPY_ATTRIBUTES,
+            "Copy clip attributes  (Ctrl+Shift+C)",
+            qicut_editor::qicut_selected_clip_attribute_copy_available(),
+        )
+        && append_action(
+            QICUT_MENU_PASTE_ATTRIBUTES,
+            "Paste clip attributes…  (Ctrl+Shift+V)",
+            qicut_editor::qicut_clip_attribute_paste_available(),
+        );
+    populated = populated
+        && unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) != 0 }
+        && append_action(
             QICUT_MENU_COMPOUND_CLIPS,
             "Create compound clip",
             context_state.can_edit,
@@ -15992,6 +16169,12 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
         }
         QICUT_MENU_TOGGLE_SPEED_MODE => qicut_editor::qicut_toggle_selected_clip_speed_mode(),
         QICUT_MENU_TOGGLE_CLIPS_ENABLED => qicut_editor::qicut_toggle_selected_clips_enabled(),
+        QICUT_MENU_COPY_ATTRIBUTES => {
+            qicut_editor::qicut_copy_selected_clip_attributes().map(|_| ())
+        }
+        QICUT_MENU_PASTE_ATTRIBUTES => unsafe {
+            qicut_show_clip_attribute_paste_menu(hwnd, Some(point))
+        },
         QICUT_MENU_REPLACE_CLIP_ASSET => {
             qicut_editor::qicut_replace_selected_clip_with_selected_asset()
         }
@@ -19672,6 +19855,24 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
     let shift_down = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
     let alt_down = unsafe { GetKeyState(VK_MENU as i32) } < 0;
     let canvas_open = qicut_editor::qicut_lock_state().is_some_and(|state| state.canvas_panel_open);
+    if !canvas_open
+        && control_down
+        && shift_down
+        && !alt_down
+        && (key == u32::from(b'C') || key == u32::from(b'V'))
+    {
+        if !key_repeat {
+            if key == u32::from(b'C') {
+                if let Err(error) = qicut_editor::qicut_copy_selected_clip_attributes() {
+                    qicut_set_status(error);
+                }
+            } else if let Err(error) = unsafe { qicut_show_clip_attribute_paste_menu(hwnd, None) } {
+                qicut_set_status(error);
+            }
+        }
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return;
+    }
     if !canvas_open && !control_down && !shift_down && !alt_down && (key == 0xdb || key == 0xdd) {
         let direction = if key == 0xdb { -1 } else { 1 };
         if let Err(error) = qicut_timeline_selection::qicut_select_timeline_clips_side(direction) {

@@ -646,6 +646,8 @@ Animated text gradient geometry: clipped text `background-position` and `backgro
 
 2026-12-04 补齐完整调色复制工作流：核心 `CopyClipColorGrade` 将源片段七项基础调色、三组色轮和调色效果栈复制到多个视频/叠加片段，在目标现有调色效果的首个位置替换，保留目标输入色彩变换及模糊、抠像、阴影等非调色效果；效果上限、锁轨、重复目标和轨道类型均在同一事务校验。MCP `clip.copy_color_grade` 与桌面 **Clip Tools > Copy Full Color Grade to Selected Clips** 共用可撤销、revision-checked 命令。离线 workspace 严格 Clippy 与 `cargo fmt --all` 通过；未运行测试或画面对比，完整复刻继续推进。
 
+2026-12-22 补齐 OpenFilm 片段属性复制：核心快照与 `PasteClipAttributes` 一次事务支持位置/尺寸/旋转、透明度/混合、蒙版、音量和淡化分组；目标不兼容的画面/声音属性会跳过，过长淡化按目标片段长度比例收缩，若所选目标均不支持所选分组则拒绝空操作，源片段自身、动画、调色、效果、裁切、声像及媒体身份保持独立。桌面 `Ctrl+Shift+C` 复制源属性，`Ctrl+Shift+V` 打开可多选的原生分组菜单；MCP `clip.copy_attributes` 以 revision-checked 工程事务完成 AI 复制。格式化、offline 严格 Clippy、MCP 434 项能力清单和 QiCut 命名检查通过；原生菜单与撤销交互未做运行时手工核验，完整复刻继续推进。
+
 2026-12-04 补上时间线淡化手柄拖动：选中片段后，按素材/轨道能力显示独立画面与音频的淡入、淡出端点；拖动以序列帧率吸附并实时预览斜坡，松开后通过 revision-checked `SetClipVisualFades`/`SetClipAudioFades` 提交一笔可撤销编辑。提交保存当前片段内两端的有效时长并归一化该通道的 origin/offset，同时保留另一通道；失去鼠标捕获时取消预览，过期 revision 拒绝覆盖。严格离线 workspace Clippy 与 `cargo fmt --check` 通过；未运行测试或手工 UI 核验，完整复刻继续推进。
 
 
