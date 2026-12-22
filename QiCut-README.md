@@ -93,7 +93,7 @@ QiCut saves immutable whole-project versions through the core project store and 
 
 ## Native timeline navigation
 
-With no timeline clip selected, Left/Right steps the playhead by one sequence frame, Shift+Left/Right steps ten frames, and Up/Down jumps to the previous/next clip edge on enabled unlocked tracks. Home/End seeks to the sequence's first/last frame. Selecting a clip keeps plain arrow keys available for visual nudging; Alt+Left/Right moves selected clips one sequence frame on the timeline, stopping at the nearest clip. Ctrl+Alt+Left/Right slips source content one frame, Alt-drag continues source slip, and Alt+Shift+Left/Right ripple-trims the selected clip.
+With no timeline clip selected, Left/Right steps the playhead by one sequence frame, Shift+Left/Right steps ten frames, and Up/Down jumps to the previous/next clip edge on enabled unlocked tracks. Home/End seeks to the sequence's first/last frame. `[` selects clips with content before the playhead, and `]` selects clips with content after it, across unlocked tracks. Selecting a clip keeps plain arrow keys available for visual nudging; Alt+Left/Right moves selected clips one sequence frame on the timeline, stopping at the nearest clip. Ctrl+Alt+Left/Right slips source content one frame, Alt-drag continues source slip, and Alt+Shift+Left/Right ripple-trims the selected clip.
 
 ## Local ACP agents
 

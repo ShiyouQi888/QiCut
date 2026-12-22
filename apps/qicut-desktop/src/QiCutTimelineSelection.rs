@@ -296,3 +296,63 @@ pub(super) fn qicut_cancel_timeline_marquee() {
         qicut_restore_previous_selection(&mut state, &marquee);
     }
 }
+
+pub(super) fn qicut_select_timeline_clips_side(direction: i8) -> Result<(), String> {
+    if !matches!(direction, -1 | 1) {
+        return Err("timeline selection direction must be -1 or 1".to_owned());
+    }
+    let mut state = qicut_editor::qicut_lock_state()
+        .ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let sequence_id = state
+        .selected_sequence_id
+        .as_deref()
+        .ok_or_else(|| "Select a sequence before selecting timeline clips".to_owned())?;
+    let sequence = state
+        .project
+        .as_ref()
+        .and_then(|project| project.sequences.iter().find(|item| item.id == sequence_id))
+        .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+    let playhead_us = state.playhead_us;
+    let clip_ids = sequence
+        .tracks
+        .iter()
+        .filter(|track| !track.locked)
+        .flat_map(|track| {
+            track.clips.iter().filter_map(move |clip| {
+                let duration_us = clip.timeline_duration_us()?;
+                let end_us = clip.start_us.checked_add(duration_us)?;
+                let intersects_side = if direction < 0 {
+                    clip.start_us < playhead_us.saturating_sub(1_000)
+                } else {
+                    end_us > playhead_us.saturating_add(1_000)
+                };
+                intersects_side.then(|| (clip.id.clone(), track.id.clone()))
+            })
+        })
+        .collect::<Vec<_>>();
+    let primary_clip_id = clip_ids.last().map(|(clip_id, _)| clip_id.clone());
+    let primary_track_id = clip_ids.last().map(|(_, track_id)| track_id.clone());
+    let count = clip_ids.len();
+    qicut_editor::qicut_stop_playback_locked(&mut state);
+    state.selected_timeline_transition_id = None;
+    state.selected_clip_ids = clip_ids.into_iter().map(|(clip_id, _)| clip_id).collect();
+    state.selected_clip_id = primary_clip_id;
+    state.selected_track_id = primary_track_id;
+    state.selected_caption_id = None;
+    state.timeline_speed_mode_clip_id = None;
+    state.timeline_drag = None;
+    state.timeline_caption_drag = None;
+    state.timeline_keyframe_drag = None;
+    state.timeline_selected_keyframes.clear();
+    state.timeline_marquee = None;
+    state.timeline_snap_guide_us = None;
+    state.status = match (count, direction) {
+        (0, -1) => "No clips before the playhead".to_owned(),
+        (0, _) => "No clips after the playhead".to_owned(),
+        (1, -1) => "Selected the clip before the playhead".to_owned(),
+        (1, _) => "Selected the clip after the playhead".to_owned(),
+        (count, -1) => format!("Selected {count} clips before the playhead"),
+        (count, _) => format!("Selected {count} clips after the playhead"),
+    };
+    Ok(())
+}

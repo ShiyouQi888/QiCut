@@ -19647,6 +19647,14 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
     let shift_down = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
     let alt_down = unsafe { GetKeyState(VK_MENU as i32) } < 0;
     let canvas_open = qicut_editor::qicut_lock_state().is_some_and(|state| state.canvas_panel_open);
+    if !canvas_open && !control_down && !shift_down && !alt_down && (key == 0xdb || key == 0xdd) {
+        let direction = if key == 0xdb { -1 } else { 1 };
+        if let Err(error) = qicut_timeline_selection::qicut_select_timeline_clips_side(direction) {
+            qicut_set_status(error);
+        }
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return;
+    }
     if !canvas_open
         && !control_down
         && !shift_down
