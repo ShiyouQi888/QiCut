@@ -8,6 +8,7 @@ pub(super) fn qicut_apply_frame_assignments(
     script: &str,
     nodes: &mut [QiCutOpenFilmNode],
     duration_us: u64,
+    stage_dimensions: (u32, u32),
 ) {
     let Some((_, film)) = script.split_once("window.film") else {
         return;
@@ -287,6 +288,7 @@ pub(super) fn qicut_apply_frame_assignments(
                             value,
                             &declarations,
                             duration_us,
+                            stage_dimensions,
                         )
                     {
                         tracks

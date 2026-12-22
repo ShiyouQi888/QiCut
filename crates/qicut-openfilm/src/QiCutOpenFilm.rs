@@ -2014,6 +2014,7 @@ impl QiCutOpenFilmImporter {
             &page.script_text,
             &mut page.nodes,
             page_duration_us,
+            (page_width, page_height),
         );
         if page.script_text.contains(".getPointAtLength(")
             && !page
