@@ -842,6 +842,8 @@ OpenFilm 工程导出闭环持续扩展：MCP `project.export_openfilm` 将选�
 
 时间线支持 Shift 拖动标尺建立按帧对齐的半开范围，标尺下方的 PLAY/EXPORT/CLEAR 控件可播放、导出或清除范围，普通 Play/Pause 也会遵循已标记范围。原生 A/V 播放从范围起点开始，音频 PCM 与视频时钟均在排他终点停止；Export 控件与 Export 菜单调用共享渲染任务，输出该区间 MP4。MCP `desktop.playback_control` 的 `set_range`、`play_range`、`clear_range` 操作与 `desktop.selection_context` 暴露相同的临时桌面范围；AI 可将 context 中的 `playback.marked_range` 传入 `render.start` 的 `[from_us,to_us)`。范围标记不写工程 revision，不影响未显式启动的全片导出。
 
+桌面循环播放由 `Shift+L` 切换，也可通过 MCP `desktop.playback_control` 的 `set_loop` 控制。循环作用于当前标记范围，没有范围时作用于整条序列；`desktop.selection_context.playback.loop_enabled` 暴露状态。该设置只影响当前桌面会话，不修改工程或导出。当前实现会在范围终点重新准备原生 A/V 播放流，循环接缝可能出现短暂停顿。
+
 桌面键盘映射对齐 OpenFilm 的范围标记习惯：`I` 设入点、`O` 设出点、`Shift+X` 将所选片段整体覆盖区间设为范围、`Esc` 清除范围（优先取消活动手势）。所有端点沿序列帧网格对齐。
 
 ### 0. 工程可信度

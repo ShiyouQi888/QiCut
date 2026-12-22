@@ -926,7 +926,7 @@ pub struct QiCutDesktopPlaybackControlInput {
     pub project_id: String,
     /// Optional sequence ID; when provided it must be the sequence selected in the desktop.
     pub sequence_id: Option<String>,
-    /// One of `play`, `pause`, `seek`, `set_shuttle`, `solo_tracks`, `set_range`, `clear_range`, or `play_range`.
+    /// One of `play`, `pause`, `seek`, `set_shuttle`, `solo_tracks`, `set_range`, `clear_range`, `play_range`, or `set_loop`.
     pub action: String,
     /// Required for `seek`; forbidden for other actions. Integer microseconds.
     pub time_us: Option<u64>,
@@ -940,6 +940,8 @@ pub struct QiCutDesktopPlaybackControlInput {
     pub start_us: Option<u64>,
     /// Exclusive end of a marked timeline range for `set_range`; integer microseconds.
     pub end_us: Option<u64>,
+    /// Required for `set_loop`; enables or disables looping the marked range or full sequence.
+    pub enabled: Option<bool>,
     /// Native workspace ID for open_workbench only.
     pub workbench: Option<qicut_ipc::QiCutDesktopWorkbench>,
 }
@@ -7504,7 +7506,7 @@ impl QiCutMcpServer {
                 "audio": "streamed stereo 48 kHz PCM through WinMM; uses the shared export true-peak limiter and pitch-preserving atempo chain for clip playback rates",
                 "clock": "waveOut device sample position",
                 "video": "one long-lived FFmpeg process streams raw BGRA frames from the shared timeline graph, synchronized to the native audio clock; frames may lag under heavy render load",
-                "controls": "native Play/Pause and Space key; desktop.playback_control exposes play, pause, seek, transient shuttle rates -4/-2/-1/0/1/2/4, playback-only audio track solo, marked timeline range set/clear, and range playback over authenticated loopback IPC while the desktop context heartbeat is fresh; shuttle, solo, and marked ranges never change the project or exports"
+                "controls": "native Play/Pause and Space key; Shift+L toggles transient looping; desktop.playback_control exposes play, pause, seek, set_loop, transient shuttle rates -4/-2/-1/0/1/2/4, playback-only audio track solo, marked timeline range set/clear, and range playback over authenticated loopback IPC while the desktop context heartbeat is fresh; shuttle, loop, solo, and marked ranges never change the project or exports"
             },
             "canvas_generation": {
                 "implemented_image_providers": ["openai_compatible", "openai", "google_gemini", "fal", "openrouter", "volcengine"],
@@ -9853,6 +9855,12 @@ impl QiCutMcpServer {
                 "workbench is only accepted for open_workbench",
             );
         }
+        if input.action != "set_loop" && input.enabled.is_some() {
+            return Self::response_error(
+                "INVALID_PLAYBACK_CONTROL",
+                "enabled is only accepted for set_loop",
+            );
+        }
         let action = match input.action.as_str() {
             "open_workbench" if has_no_time && has_no_tracks && has_no_range => {
                 match input.workbench {
@@ -9944,6 +9952,15 @@ impl QiCutMcpServer {
             "play_range" if has_no_time && has_no_tracks && has_no_range => {
                 QiCutPlaybackAction::PlayRange
             }
+            "set_loop" if has_no_time && has_no_tracks && has_no_range => match input.enabled {
+                Some(enabled) => QiCutPlaybackAction::SetLoop { enabled },
+                None => {
+                    return Self::response_error(
+                        "INVALID_PLAYBACK_CONTROL",
+                        "set_loop requires enabled",
+                    );
+                }
+            },
             "solo_tracks" => {
                 return Self::response_error(
                     "INVALID_PLAYBACK_CONTROL",
@@ -9959,7 +9976,7 @@ impl QiCutMcpServer {
             _ => {
                 return Self::response_error(
                     "INVALID_PLAYBACK_CONTROL",
-                    "action must be play, pause, seek, set_shuttle, solo_tracks, set_range, clear_range, play_range, or open_workbench; each action accepts only its documented fields",
+                    "action must be play, pause, seek, set_shuttle, solo_tracks, set_range, clear_range, play_range, set_loop, or open_workbench; each action accepts only its documented fields",
                 );
             }
         };

@@ -575,6 +575,10 @@ fn qicut_apply_desktop_playback_control(
             Err("Wait for the current render or import to finish".to_owned())
         }
         QiCutPlaybackAction::PlayRange => qicut_play_marked_timeline_range().map(|_| ()),
+        QiCutPlaybackAction::SetLoop { .. } if busy && playing => {
+            Err("Wait for the current render or import to finish".to_owned())
+        }
+        QiCutPlaybackAction::SetLoop { enabled } => qicut_set_playback_loop_enabled(*enabled),
         QiCutPlaybackAction::OpenWorkbench { .. } if busy => {
             Err("Wait for the current render or import to finish".to_owned())
         }
@@ -605,6 +609,9 @@ fn qicut_apply_desktop_playback_control(
         ok: true,
         playing: state.as_ref().is_some_and(|state| state.playback.is_some())
             || super::qicut_timeline_navigation::qicut_shuttle_active(),
+        loop_enabled: state
+            .as_ref()
+            .is_some_and(|state| state.playback_loop_enabled),
         shuttle_rate: super::qicut_timeline_navigation::qicut_shuttle_rate(),
         playhead_us: state.as_ref().map_or(0, |state| state.playhead_us),
         solo_track_ids: state.as_ref().map_or_else(Vec::new, |state| {
@@ -636,6 +643,9 @@ fn qicut_playback_control_error(
         ok: false,
         playing: state.as_ref().is_some_and(|state| state.playback.is_some())
             || super::qicut_timeline_navigation::qicut_shuttle_active(),
+        loop_enabled: state
+            .as_ref()
+            .is_some_and(|state| state.playback_loop_enabled),
         shuttle_rate: super::qicut_timeline_navigation::qicut_shuttle_rate(),
         playhead_us: state.as_ref().map_or(0, |state| state.playhead_us),
         solo_track_ids: state.as_ref().map_or_else(Vec::new, |state| {
@@ -1216,6 +1226,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) playhead_us: u64,
     pub(super) playback_solo_track_ids: HashSet<String>,
     pub(super) preview: Option<QiCutPreviewFrame>,
+    pub(super) playback_loop_enabled: bool,
     font_preview_session: Option<qicut_font_preview::QiCutFontPreviewSession>,
     font_preview_generation: u64,
     playback: Option<QiCutPlaybackState>,
@@ -2425,6 +2436,7 @@ struct QiCutPlaybackState {
     clock_us: Arc<AtomicU64>,
     audio_started: Arc<AtomicBool>,
     playback_rate: u8,
+    loop_range: Option<QiCutPlaybackRange>,
 }
 
 struct QiCutPlaybackFrame {
@@ -2973,6 +2985,7 @@ pub(super) fn qicut_publish_desktop_context() {
         "playhead_us": state.playhead_us,
         "playback": {
             "playing": state.playback.is_some() || super::qicut_timeline_navigation::qicut_shuttle_active(),
+            "loop_enabled": state.playback_loop_enabled,
             "shuttle_rate": super::qicut_timeline_navigation::qicut_shuttle_rate(),
             "solo_track_ids": qicut_ordered_playback_solo_track_ids(&state),
             "marked_range": sequence.and_then(|sequence| {
@@ -33201,6 +33214,88 @@ pub(super) fn qicut_start_playback_at_rate(
     qicut_start_playback_with_rate(marked_range, playback_rate)
 }
 
+pub(super) fn qicut_toggle_playback_loop() {
+    let enabled = qicut_lock_state().is_some_and(|state| !state.playback_loop_enabled);
+    if let Err(error) = qicut_set_playback_loop_enabled(enabled)
+        && let Some(mut state) = qicut_lock_state()
+    {
+        state.status = format!("Loop playback could not change: {error}");
+    }
+}
+
+pub(super) fn qicut_set_playback_loop_enabled(enabled: bool) -> Result<(), String> {
+    let restart = {
+        let Some(mut state) = qicut_lock_state() else {
+            return Err("QiCut editor state is unavailable".to_owned());
+        };
+        if state.playback_loop_enabled == enabled {
+            return Ok(());
+        }
+        if state.busy && state.playback.is_some() {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        state.playback_loop_enabled = enabled;
+        let active_rate = state
+            .playback
+            .as_ref()
+            .map(|playback| playback.playback_rate);
+        if !enabled && let Some(playback) = state.playback.as_mut() {
+            playback.loop_range = None;
+        }
+        let loop_range = enabled.then(|| {
+            let sequence = state.project.as_ref().and_then(|project| {
+                project
+                    .sequences
+                    .iter()
+                    .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+            });
+            let duration_us = sequence.map_or(0, qicut_sequence_duration_us);
+            state
+                .timeline_range
+                .as_ref()
+                .filter(|(range_sequence_id, range)| {
+                    Some(range_sequence_id) == state.selected_sequence_id.as_ref()
+                        && range.start_us < range.end_us
+                        && range.end_us <= duration_us
+                })
+                .map(|(_, range)| range.clone())
+                .unwrap_or(QiCutPlaybackRange {
+                    start_us: 0,
+                    end_us: duration_us,
+                })
+        });
+        state.status = if enabled {
+            "Loop playback enabled".to_owned()
+        } else {
+            "Loop playback disabled".to_owned()
+        };
+        loop_range.and_then(|range| {
+            active_rate.map(|rate| {
+                let start_us =
+                    if state.playhead_us >= range.start_us && state.playhead_us < range.end_us {
+                        state.playhead_us
+                    } else {
+                        range.start_us
+                    };
+                (range, rate, start_us)
+            })
+        })
+    };
+    let Some((range, playback_rate, start_us)) = restart else {
+        return Ok(());
+    };
+    qicut_stop_playback();
+    if let Err(error) =
+        qicut_start_playback_with_rate_at(Some(range), playback_rate, Some(start_us))
+    {
+        if let Some(mut state) = qicut_lock_state() {
+            state.status = format!("Loop playback could not restart: {error}");
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn qicut_start_playback_with_range(
     marked_range: Option<QiCutPlaybackRange>,
 ) -> Result<bool, String> {
@@ -33210,6 +33305,14 @@ fn qicut_start_playback_with_range(
 fn qicut_start_playback_with_rate(
     marked_range: Option<QiCutPlaybackRange>,
     playback_rate: u8,
+) -> Result<bool, String> {
+    qicut_start_playback_with_rate_at(marked_range, playback_rate, None)
+}
+
+fn qicut_start_playback_with_rate_at(
+    marked_range: Option<QiCutPlaybackRange>,
+    playback_rate: u8,
+    start_override_us: Option<u64>,
 ) -> Result<bool, String> {
     let (store, mut project, sequence_id) = qicut_operation_context()?;
     let preview_quality = qicut_lock_state()
@@ -33262,10 +33365,10 @@ fn qicut_start_playback_with_rate(
         return Err("The selected sequence has an invalid frame rate".to_owned());
     }
     let sequence_frame_rate = sequence.frame_rate;
-    let playhead_us = qicut_lock_state()
-        .map(|state| state.playhead_us)
-        .unwrap_or(0);
-    let (start_us, playback_end_us) = if let Some(range) = marked_range {
+    let (playhead_us, loop_enabled) = qicut_lock_state()
+        .map(|state| (state.playhead_us, state.playback_loop_enabled))
+        .unwrap_or((0, false));
+    let (default_start_us, playback_end_us) = if let Some(range) = marked_range.as_ref() {
         if range.start_us >= range.end_us || range.end_us > duration_us {
             return Err("The marked range is outside the selected sequence".to_owned());
         }
@@ -33280,6 +33383,16 @@ fn qicut_start_playback_with_rate(
             duration_us,
         )
     };
+    let start_us = start_override_us.unwrap_or(default_start_us);
+    if start_us < default_start_us || start_us >= playback_end_us {
+        return Err("Playback start must fall inside the selected sequence range".to_owned());
+    }
+    let loop_range = loop_enabled.then(|| {
+        marked_range.unwrap_or(QiCutPlaybackRange {
+            start_us: 0,
+            end_us: duration_us,
+        })
+    });
     let (sender, receiver) = sync_channel(3);
     let cancel = Arc::new(AtomicBool::new(false));
     let clock_us = Arc::new(AtomicU64::new(start_us));
@@ -33298,6 +33411,7 @@ fn qicut_start_playback_with_rate(
             clock_us: Arc::clone(&clock_us),
             audio_started: Arc::clone(&audio_started),
             playback_rate,
+            loop_range,
         });
         state.status = format!(
             "Preparing native {}× A/V playback at {:.3} seconds",
@@ -33360,6 +33474,7 @@ pub(super) fn qicut_playback_tick() -> bool {
     };
     let mut changed = false;
     let mut terminal_status = None;
+    let mut loop_restart = None;
     loop {
         match playback.receiver.try_recv() {
             Ok(Ok(frame)) => {
@@ -33372,6 +33487,10 @@ pub(super) fn qicut_playback_tick() -> bool {
             }
             Err(TryRecvError::Empty) => break,
             Err(TryRecvError::Disconnected) => {
+                loop_restart = playback
+                    .loop_range
+                    .clone()
+                    .map(|range| (range, playback.playback_rate));
                 terminal_status = Some("Playback reached its end".to_owned());
                 break;
             }
@@ -33381,6 +33500,18 @@ pub(super) fn qicut_playback_tick() -> bool {
     if state.playhead_us != playback_time_us {
         state.playhead_us = playback_time_us;
         changed = true;
+    }
+    if let Some((range, playback_rate)) = loop_restart {
+        playback.cancel.store(true, Ordering::Release);
+        state.playhead_us = range.start_us;
+        state.status = "Looping native playback".to_owned();
+        drop(state);
+        if let Err(error) = qicut_start_playback_with_rate(Some(range), playback_rate)
+            && let Some(mut state) = qicut_lock_state()
+        {
+            state.status = format!("Loop playback could not restart: {error}");
+        }
+        return true;
     }
     if let Some(status) = terminal_status {
         playback.cancel.store(true, Ordering::Release);

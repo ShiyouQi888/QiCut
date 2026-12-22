@@ -9,7 +9,7 @@ use tokio::{
     time::timeout,
 };
 
-pub const QICUT_DESKTOP_IPC_SCHEMA_VERSION: u32 = 5;
+pub const QICUT_DESKTOP_IPC_SCHEMA_VERSION: u32 = 6;
 pub const QICUT_DESKTOP_IPC_MAX_MESSAGE_BYTES: usize = 16_384;
 pub const QICUT_DESKTOP_PLAYBACK_SOLO_TRACK_LIMIT: usize = 96;
 const QICUT_DESKTOP_IPC_TIMEOUT: Duration = Duration::from_secs(3);
@@ -32,6 +32,7 @@ pub enum QiCutPlaybackAction {
     SetRange { start_us: u64, end_us: u64 },
     ClearRange,
     PlayRange,
+    SetLoop { enabled: bool },
     OpenWorkbench { workbench: QiCutDesktopWorkbench },
 }
 
@@ -71,6 +72,7 @@ pub struct QiCutPlaybackControlResponse {
     pub sequence_id: Option<String>,
     pub ok: bool,
     pub playing: bool,
+    pub loop_enabled: bool,
     pub shuttle_rate: Option<i8>,
     pub playhead_us: u64,
     pub solo_track_ids: Vec<String>,

@@ -19655,6 +19655,13 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
         unsafe { InvalidateRect(hwnd, null(), 0) };
         return;
     }
+    if !canvas_open && !control_down && shift_down && !alt_down && key == u32::from(b'L') {
+        if !key_repeat {
+            qicut_editor::qicut_toggle_playback_loop();
+        }
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return;
+    }
     if !canvas_open
         && !control_down
         && !shift_down

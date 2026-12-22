@@ -68,3 +68,7 @@ When importing an OpenFilm static iframe page, retain an inline `<svg>` only whe
 调整单个片段时，MCP 调用 `clip.set_state` 设置 `audio_gain` 并带当前 `expected_revision`。本机时间线也可悬停含音频的片段，在音量线上下拖动并实时预览，松开只写入一笔撤销记录。音频轨使用整块片段高度；含音视频片段在下方音频带显示，视频需已探测到音频流。该手势范围匹配 OpenFilm 0–500% 推子、−60 dB 静音底和 unity 吸附；Esc 或失去鼠标捕获会取消。
 
 片段声像可用 `clip.set_state.audio_pan` 静态设置，也可先查 `animation.property.catalog`，再用 `property: "audio_pan"` 创建声像关键帧。数值范围为 -1（左）到 1（右），0 为居中；Linear、Hold 和 Bezier 使用片段原始本地时间。预览和导出共用音频渲染图，片段自动化在轨道静态声像之前应用。
+
+## 桌面循环播放
+
+桌面按 `Shift+L` 切换循环播放。开启后，普通播放会循环当前标记范围；没有标记范围时循环整个序列。MCP 可用 `desktop.playback_control` 的 `set_loop` 操作和 `enabled` 布尔值切换该状态；新鲜 `desktop.selection_context.playback.loop_enabled` 与控制响应会报告当前值。循环设置只保存在当前桌面会话，不修改工程、revision 或导出。
