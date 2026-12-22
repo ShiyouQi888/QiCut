@@ -13,15 +13,16 @@ pub(super) fn qicut_parse_css_drop_shadow_value(
 pub(super) fn qicut_css_drop_shadow_effect_value(
     effect: QiCutEffect,
 ) -> Result<QiCutValue, String> {
-    let (offset_x_px, offset_y_px, sigma_px, color, alpha) = match effect {
-        QiCutEffect::CssGlow { sigma_px } => (0.0, 0.0, sigma_px, "FFFFFF".to_owned(), 0.85),
+    let (offset_x_px, offset_y_px, sigma_px, spread_px, color, alpha) = match effect {
+        QiCutEffect::CssGlow { sigma_px } => (0.0, 0.0, sigma_px, 0.0, "FFFFFF".to_owned(), 0.85),
         QiCutEffect::CssDropShadow {
             offset_x_px,
             offset_y_px,
             sigma_px,
+            spread_px,
             color,
             alpha,
-        } => (offset_x_px, offset_y_px, sigma_px, color, alpha),
+        } => (offset_x_px, offset_y_px, sigma_px, spread_px, color, alpha),
         _ => return Err("expected one CSS drop-shadow effect".to_owned()),
     };
     let parse_channel = |start| {
@@ -38,6 +39,7 @@ pub(super) fn qicut_css_drop_shadow_effect_value(
         offset_x_px,
         offset_y_px,
         sigma_px,
+        spread_px,
         red,
         green,
         blue,
@@ -93,6 +95,7 @@ pub(super) fn qicut_parse_css_drop_shadow(
         offset_x_px,
         offset_y_px,
         sigma_px,
+        spread_px: 0.0,
         color,
         alpha,
     })

@@ -1559,6 +1559,9 @@ fn qicut_openfilm_clip_style(
     if !filter_chain.is_empty() {
         declarations.push(format!("filter: {filter_chain}"));
     }
+    if let Some(box_shadow) = qicut_openfilm_css_box_shadow(&effects, &clip.animations) {
+        declarations.push(format!("box-shadow: {box_shadow}"));
+    }
     if let Some(animation) = animation {
         declarations.push(format!("animation: {animation}"));
     }
@@ -1647,7 +1650,11 @@ fn qicut_openfilm_filter_chain(
     let mut animated_used = [false; 9];
     let mut video_cutout_seen = false;
     let mut face_retouch_seen = false;
+    let uses_box_shadow = qicut_openfilm_has_box_shadow_spread(effects, animations);
     for effect in effects {
+        if uses_box_shadow && matches!(effect, QiCutEffect::CssDropShadow { .. }) {
+            continue;
+        }
         if let QiCutEffect::ChromaKey { .. } = effect {
             if allow_video_vision && !video_cutout_seen {
                 video_cutout_seen = true;
@@ -1971,16 +1978,21 @@ fn qicut_openfilm_static_filter(
             offset_x_px,
             offset_y_px,
             sigma_px,
+            spread_px,
             color,
             alpha,
         } => match qicut_openfilm_hex_rgb(color) {
-            Some((red, green, blue)) => Some(format!(
+            Some((red, green, blue)) if spread_px.abs() <= f64::EPSILON => Some(format!(
                 "drop-shadow({}px {}px {}px rgba({red}, {green}, {blue}, {}))",
                 qicut_openfilm_number(*offset_x_px),
                 qicut_openfilm_number(*offset_y_px),
                 qicut_openfilm_number(*sigma_px),
                 qicut_openfilm_number(*alpha)
             )),
+            Some(_) => {
+                *has_omitted_effects = true;
+                None
+            }
             None => {
                 *has_omitted_effects = true;
                 None
@@ -2025,6 +2037,54 @@ fn qicut_openfilm_static_filter(
             None
         }
     }
+}
+
+fn qicut_openfilm_has_box_shadow_spread(
+    effects: &[QiCutEffect],
+    animations: &[qicut_project::QiCutAnimationTrack],
+) -> bool {
+    effects.iter().any(|effect| {
+        matches!(effect, QiCutEffect::CssDropShadow { spread_px, .. } if spread_px.abs() > f64::EPSILON)
+    }) || animations.iter().any(|track| {
+        track.property.is_drop_shadow()
+            && track.keyframes.iter().any(|keyframe| {
+                matches!(&keyframe.value, qicut_project::QiCutValue::DropShadow { spread_px, .. } if spread_px.abs() > f64::EPSILON)
+            })
+    })
+}
+
+fn qicut_openfilm_css_box_shadow(
+    effects: &[QiCutEffect],
+    animations: &[qicut_project::QiCutAnimationTrack],
+) -> Option<String> {
+    if !qicut_openfilm_has_box_shadow_spread(effects, animations) {
+        return None;
+    }
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            QiCutEffect::CssDropShadow {
+                offset_x_px,
+                offset_y_px,
+                sigma_px,
+                spread_px,
+                color,
+                alpha,
+            } => qicut_openfilm_hex_rgb(color).map(|(red, green, blue)| {
+                format!(
+                    "{}px {}px {}px {}px rgba({red}, {green}, {blue}, {})",
+                    qicut_openfilm_number(*offset_x_px),
+                    qicut_openfilm_number(*offset_y_px),
+                    qicut_openfilm_number(*sigma_px * 2.0),
+                    qicut_openfilm_number(*spread_px),
+                    qicut_openfilm_number(*alpha)
+                )
+            }),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .reduce(|left, right| format!("{left}, {right}"))
 }
 
 fn qicut_openfilm_track_has_property(

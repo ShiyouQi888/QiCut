@@ -4004,7 +4004,7 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
         "Mask corner radius (percent)",
         "Mask corner radii (8 percentages)",
         "CSS border radius (8 percentages)",
-        "CSS drop shadow (x,y,blur,R,G,B,alpha)",
+        "CSS drop shadow (x,y,blur,spread,R,G,B,alpha)",
         "Custom CSS mask (JSON object or null)",
     ];
     for label in properties {
@@ -4015,7 +4015,7 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
     }
     for index in 1..=15 {
         let label = qicut_wide(&format!(
-            "CSS drop shadow {} (x,y,blur,R,G,B,alpha)",
+            "CSS drop shadow {} (x,y,blur,spread,R,G,B,alpha)",
             index + 1
         ));
         unsafe {
@@ -7250,7 +7250,7 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
                     SW_HIDE
                 },
             );
-            left += width + 3;
+            left += width + 8;
         }
     }
     unsafe {
@@ -18387,6 +18387,7 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
             offset_x_px: 4.0,
             offset_y_px: 4.0,
             sigma_px: 4.0,
+            spread_px: 0.0,
             color: "000000".to_owned(),
             alpha: 0.65,
         })?;
@@ -18584,6 +18585,7 @@ fn qicut_show_composition_layer_effect_menu(hwnd: HWND, x: i32, y: i32) -> Resul
             offset_x_px: 4.0,
             offset_y_px: 4.0,
             sigma_px: 4.0,
+            spread_px: 0.0,
             color: "000000".to_owned(),
             alpha: 0.65,
         }),

@@ -1746,6 +1746,8 @@ pub enum QiCutEffect {
         offset_x_px: f64,
         offset_y_px: f64,
         sigma_px: f64,
+        #[serde(default)]
+        spread_px: f64,
         /// Six hexadecimal RGB digits without a prefix.
         color: String,
         alpha: f64,
@@ -3343,6 +3345,7 @@ impl QiCutAnimationTrack {
                     offset_x_px: left_x,
                     offset_y_px: left_y,
                     sigma_px: left_sigma,
+                    spread_px: left_spread,
                     red: left_red,
                     green: left_green,
                     blue: left_blue,
@@ -3352,6 +3355,7 @@ impl QiCutAnimationTrack {
                     offset_x_px: right_x,
                     offset_y_px: right_y,
                     sigma_px: right_sigma,
+                    spread_px: right_spread,
                     red: right_red,
                     green: right_green,
                     blue: right_blue,
@@ -3361,6 +3365,7 @@ impl QiCutAnimationTrack {
                 offset_x_px: left_x + (right_x - left_x) * amount,
                 offset_y_px: left_y + (right_y - left_y) * amount,
                 sigma_px: left_sigma + (right_sigma - left_sigma) * amount,
+                spread_px: left_spread + (right_spread - left_spread) * amount,
                 red: left_red + (right_red - left_red) * amount,
                 green: left_green + (right_green - left_green) * amount,
                 blue: left_blue + (right_blue - left_blue) * amount,
@@ -3965,6 +3970,8 @@ pub enum QiCutValue {
         offset_x_px: f64,
         offset_y_px: f64,
         sigma_px: f64,
+        #[serde(default)]
+        spread_px: f64,
         red: f64,
         green: f64,
         blue: f64,
@@ -7007,6 +7014,7 @@ pub fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
             offset_x_px,
             offset_y_px,
             sigma_px,
+            spread_px,
             color,
             alpha,
         } => {
@@ -7016,6 +7024,8 @@ pub fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
                 && (-4096.0..=4096.0).contains(offset_y_px)
                 && sigma_px.is_finite()
                 && (0.0..=64.0).contains(sigma_px)
+                && spread_px.is_finite()
+                && (-256.0..=256.0).contains(spread_px)
                 && color.len() == 6
                 && color.bytes().all(|byte| byte.is_ascii_hexdigit())
                 && alpha.is_finite()

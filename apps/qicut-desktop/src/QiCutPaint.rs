@@ -8277,9 +8277,12 @@ fn qicut_effect_inspector_label(
             offset_x_px,
             offset_y_px,
             sigma_px,
+            spread_px,
             color,
             ..
-        } => format!("Drop shadow {offset_x_px:.0},{offset_y_px:.0} {sigma_px:.0}px #{color}"),
+        } => format!(
+            "Drop shadow {offset_x_px:.0},{offset_y_px:.0} blur {sigma_px:.0}px spread {spread_px:.0}px #{color}"
+        ),
         QiCutEffect::FilterBrightness { factor } => format!("CSS brightness {factor:.2}"),
         QiCutEffect::FilterContrast { factor } => format!("CSS contrast {factor:.2}"),
         QiCutEffect::FilterSaturation { factor } => format!("CSS saturation {factor:.2}"),

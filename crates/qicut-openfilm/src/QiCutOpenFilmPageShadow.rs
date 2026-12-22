@@ -80,16 +80,16 @@ fn qicut_parse_page_box_shadow_layer(
         }
     }
 
-    if lengths.len() == 4 {
-        return Err("box-shadow spread lengths are not supported natively".to_owned());
-    }
-    if !(2..=3).contains(&lengths.len()) {
-        return Err("box-shadow needs two offsets and an optional blur radius".to_owned());
+    if !(2..=4).contains(&lengths.len()) {
+        return Err(
+            "box-shadow needs two offsets, an optional blur, and optional spread".to_owned(),
+        );
     }
 
     let offset_x_px = lengths[0];
     let offset_y_px = lengths[1];
     let blur_radius_px = lengths.get(2).copied().unwrap_or(0.0);
+    let spread_px = lengths.get(3).copied().unwrap_or(0.0);
     if blur_radius_px < 0.0 {
         return Err("box-shadow blur radius cannot be negative".to_owned());
     }
@@ -105,6 +105,7 @@ fn qicut_parse_page_box_shadow_layer(
         offset_x_px,
         offset_y_px,
         sigma_px,
+        spread_px,
         color: color.clone(),
         alpha,
     }) {
@@ -114,6 +115,7 @@ fn qicut_parse_page_box_shadow_layer(
         offset_x_px,
         offset_y_px,
         sigma_px,
+        spread_px,
         color,
         alpha,
     })

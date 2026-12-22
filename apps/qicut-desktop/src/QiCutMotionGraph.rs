@@ -228,6 +228,7 @@ fn qicut_motion_value_component(value: &QiCutValue, component: usize) -> Option<
         (QiCutValue::DropShadow { green, .. }, 4) => Some(*green),
         (QiCutValue::DropShadow { blue, .. }, 5) => Some(*blue),
         (QiCutValue::DropShadow { alpha, .. }, 6) => Some(*alpha),
+        (QiCutValue::DropShadow { spread_px, .. }, 7) => Some(*spread_px),
         (QiCutValue::Color { value }, 0..=2) => {
             qicut_motion_graph_color_channels(value).map(|channels| channels[component])
         }
@@ -252,7 +253,7 @@ fn qicut_motion_graph_component_count(value: &QiCutValue) -> usize {
         QiCutValue::Scalar { .. } => 1,
         QiCutValue::Vector2 { .. } => 2,
         QiCutValue::CornerRadii { .. } => 8,
-        QiCutValue::DropShadow { .. } => 7,
+        QiCutValue::DropShadow { .. } => 8,
         QiCutValue::Color { .. } => 3,
         QiCutValue::Text { .. } | QiCutValue::CustomMaskCss { .. } => 0,
     }
@@ -294,6 +295,7 @@ fn qicut_set_motion_value_component(value: &mut QiCutValue, component: usize, ne
             green,
             blue,
             alpha,
+            spread_px,
         } => match component {
             0 => *offset_x_px = next,
             1 => *offset_y_px = next,
@@ -302,6 +304,7 @@ fn qicut_set_motion_value_component(value: &mut QiCutValue, component: usize, ne
             4 => *green = next,
             5 => *blue = next,
             6 => *alpha = next,
+            7 => *spread_px = next,
             _ => return false,
         },
         QiCutValue::Color { value } => {
@@ -343,7 +346,7 @@ fn qicut_motion_graph_component_label(
         .unwrap_or("value"),
         QiCutAnimatedProperty::FilterDropShadow
         | QiCutAnimatedProperty::FilterDropShadowAt { .. } => [
-            "offset X", "offset Y", "blur", "red", "green", "blue", "alpha",
+            "offset X", "offset Y", "blur", "red", "green", "blue", "alpha", "spread",
         ]
         .get(component)
         .copied()
@@ -552,6 +555,7 @@ fn qicut_motion_graph_property_bounds(
             2 => Some((0.0, 64.0)),
             3..=5 => Some((0.0, 255.0)),
             6 => Some((0.0, 1.0)),
+            7 => Some((-256.0, 256.0)),
             _ => None,
         },
         QiCutAnimatedProperty::FaceRetouch { parameter } => Some(parameter.bounds()),

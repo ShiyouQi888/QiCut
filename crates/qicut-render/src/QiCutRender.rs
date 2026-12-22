@@ -1506,6 +1506,8 @@ enum QiCutVisualFilter {
     CssGlow {
         offset_x_expression: String,
         offset_y_expression: String,
+        spread_expression: String,
+        max_spread_px: u32,
         sigma_px: f64,
         red_expression: String,
         green_expression: String,
@@ -10377,6 +10379,8 @@ fn qicut_layer_visual_geometry(
         filters.push(QiCutVisualFilter::CssGlow {
             offset_x_expression: "0".to_owned(),
             offset_y_expression: "0".to_owned(),
+            spread_expression: "0".to_owned(),
+            max_spread_px: 0,
             sigma_px: qicut_scalar_track_initial(glow_track, 0),
             red_expression: "255".to_owned(),
             green_expression: "255".to_owned(),
@@ -10421,6 +10425,8 @@ fn qicut_layer_visual_geometry(
                     filters.push(QiCutVisualFilter::CssGlow {
                         offset_x_expression: "0".to_owned(),
                         offset_y_expression: "0".to_owned(),
+                        spread_expression: "0".to_owned(),
+                        max_spread_px: 0,
                         sigma_px: *sigma_px,
                         red_expression: "255".to_owned(),
                         green_expression: "255".to_owned(),
@@ -10436,6 +10442,7 @@ fn qicut_layer_visual_geometry(
                 offset_x_px,
                 offset_y_px,
                 sigma_px,
+                spread_px,
                 color,
                 alpha,
             } => {
@@ -10465,6 +10472,8 @@ fn qicut_layer_visual_geometry(
                     filters.push(QiCutVisualFilter::CssGlow {
                         offset_x_expression: qicut_decimal(*offset_x_px),
                         offset_y_expression: qicut_decimal(*offset_y_px),
+                        spread_expression: qicut_decimal(*spread_px),
+                        max_spread_px: qicut_static_drop_shadow_max_spread(*spread_px),
                         sigma_px: *sigma_px,
                         red_expression: qicut_decimal(qicut_shadow_color_channel(color, 0)),
                         green_expression: qicut_decimal(qicut_shadow_color_channel(color, 2)),
@@ -12251,6 +12260,8 @@ fn qicut_visual_geometry(
                 filters.push(QiCutVisualFilter::CssGlow {
                     offset_x_expression: "0".to_owned(),
                     offset_y_expression: "0".to_owned(),
+                    spread_expression: "0".to_owned(),
+                    max_spread_px: 0,
                     sigma_px: glow_track
                         .map(|track| qicut_scalar_track_initial(track, clip.animation_offset_us))
                         .unwrap_or(*sigma_px),
@@ -12279,6 +12290,7 @@ fn qicut_visual_geometry(
             offset_x_px,
             offset_y_px,
             sigma_px,
+            spread_px,
             color,
             alpha,
         } = effect
@@ -12308,6 +12320,8 @@ fn qicut_visual_geometry(
                 None => QiCutVisualFilter::CssGlow {
                     offset_x_expression: qicut_decimal(*offset_x_px),
                     offset_y_expression: qicut_decimal(*offset_y_px),
+                    spread_expression: qicut_decimal(*spread_px),
+                    max_spread_px: qicut_static_drop_shadow_max_spread(*spread_px),
                     sigma_px: *sigma_px,
                     red_expression: qicut_decimal(qicut_shadow_color_channel(color, 0)),
                     green_expression: qicut_decimal(qicut_shadow_color_channel(color, 2)),
@@ -12549,6 +12563,8 @@ fn qicut_visual_geometry(
         filters.push(QiCutVisualFilter::CssGlow {
             offset_x_expression: "0".to_owned(),
             offset_y_expression: "0".to_owned(),
+            spread_expression: "0".to_owned(),
+            max_spread_px: 0,
             sigma_px: qicut_scalar_track_initial(track, clip.animation_offset_us),
             red_expression: "255".to_owned(),
             green_expression: "255".to_owned(),
@@ -13402,6 +13418,8 @@ fn qicut_visual_filter_graph(
             QiCutVisualFilter::CssGlow {
                 offset_x_expression,
                 offset_y_expression,
+                spread_expression,
+                max_spread_px,
                 sigma_px,
                 red_expression,
                 green_expression,
@@ -13431,6 +13449,7 @@ fn qicut_visual_filter_graph(
                 let alpha_expression = qicut_escape_filter_expression(alpha_expression);
                 let offset_x_expression = qicut_escape_filter_expression(offset_x_expression);
                 let offset_y_expression = qicut_escape_filter_expression(offset_y_expression);
+                let spread_expression = qicut_escape_filter_expression(spread_expression);
                 if let Some(label) = active_label.take() {
                     graph.push_str(&format!(
                         ";[{label}]format=rgba,split=2[{source}][{alpha_source}]"
@@ -13438,8 +13457,28 @@ fn qicut_visual_filter_graph(
                 } else {
                     graph.push_str(&format!(",format=rgba,split=2[{source}][{alpha_source}]"));
                 }
+                if *max_spread_px > 0 {
+                    let kernel_size = max_spread_px.saturating_mul(2).saturating_add(1);
+                    let kernel_center = max_spread_px;
+                    let positive_spread =
+                        format!("max(0,min({spread_expression},{max_spread_px}))");
+                    let negative_spread =
+                        format!("max(0,min(-({spread_expression}),{max_spread_px}))");
+                    let positive_spread = qicut_escape_filter_expression(&positive_spread);
+                    let negative_spread = qicut_escape_filter_expression(&negative_spread);
+                    let positive_kernel = format!("{id}_spread_positive_kernel");
+                    let negative_kernel = format!("{id}_spread_negative_kernel");
+                    let dilated_alpha = format!("{id}_spread_dilated_alpha");
+                    graph.push_str(&format!(
+                        ";[{alpha_source}]alphaextract,format=gray[{id}_alpha_unspread];color=c=black:s={kernel_size}x{kernel_size}:r={frame_rate},format=gray,geq=lum='if(hypot(X-{kernel_center},Y-{kernel_center})<={positive_spread},255,0)'[{positive_kernel}];color=c=black:s={kernel_size}x{kernel_size}:r={frame_rate},format=gray,geq=lum='if(hypot(X-{kernel_center},Y-{kernel_center})<={negative_spread},255,0)'[{negative_kernel}];[{id}_alpha_unspread][{positive_kernel}]morpho=mode=dilate:planes=1[{dilated_alpha}];[{dilated_alpha}][{negative_kernel}]morpho=mode=erode:planes=1,{animated_blur}[{alpha_label}]"
+                    ));
+                } else {
+                    graph.push_str(&format!(
+                        ";[{alpha_source}]alphaextract,format=gray,{animated_blur}[{alpha_label}]"
+                    ));
+                }
                 graph.push_str(&format!(
-                    ";[{alpha_source}]alphaextract,format=gray,{animated_blur}[{alpha_label}];color=c=white:s={width}x{height}:r={frame_rate},format=rgb24,geq=r='{red_expression}':g='{green_expression}':b='{blue_expression}'[{color_source}];[{color_source}][{alpha_label}]alphamerge,geq=r='{shadow_red}':g='{shadow_green}':b='{shadow_blue}':a='{shadow_alpha}*({alpha_expression})'[{shadow}];[{shadow}][{source}]overlay=x='{offset_x_expression}':y='{offset_y_expression}':eval=frame:eof_action=pass:shortest=1:format=auto[{output}]"
+                    ";color=c=white:s={width}x{height}:r={frame_rate},format=rgb24,geq=r='{red_expression}':g='{green_expression}':b='{blue_expression}'[{color_source}];[{color_source}][{alpha_label}]alphamerge,geq=r='{shadow_red}':g='{shadow_green}':b='{shadow_blue}':a='{shadow_alpha}*({alpha_expression})'[{shadow}];[{shadow}][{source}]overlay=x='{offset_x_expression}':y='{offset_y_expression}':eval=frame:eof_action=pass:shortest=1:format=auto[{output}]"
                 ));
                 active_label = Some(output);
             }
@@ -13494,9 +13533,11 @@ fn qicut_static_shadow_padding(
                 offset_x_px,
                 offset_y_px,
                 sigma_px,
+                spread_px,
                 ..
             } => {
-                let static_padding = offset_x_px.abs().max(offset_y_px.abs()) + sigma_px * 4.0;
+                let static_padding =
+                    offset_x_px.abs().max(offset_y_px.abs()) + spread_px.abs() + sigma_px * 4.0;
                 shadow_padding += animated_drop_shadow_tracks
                     .get(drop_shadow_index)
                     .copied()
@@ -13727,11 +13768,29 @@ fn qicut_drop_shadow_track_padding(track: &QiCutAnimationTrack) -> f64 {
                 offset_x_px,
                 offset_y_px,
                 sigma_px,
+                spread_px,
                 ..
-            } => Some(offset_x_px.abs().max(offset_y_px.abs()) + sigma_px * 4.0),
+            } => Some(offset_x_px.abs().max(offset_y_px.abs()) + spread_px.abs() + sigma_px * 4.0),
             _ => None,
         })
         .fold(0.0_f64, f64::max)
+}
+
+fn qicut_static_drop_shadow_max_spread(spread_px: f64) -> u32 {
+    spread_px.abs().ceil().clamp(0.0, 256.0) as u32
+}
+
+fn qicut_drop_shadow_track_max_spread(track: &QiCutAnimationTrack) -> u32 {
+    track
+        .keyframes
+        .iter()
+        .filter_map(|keyframe| match &keyframe.value {
+            QiCutValue::DropShadow { spread_px, .. } => Some(*spread_px),
+            _ => None,
+        })
+        .map(qicut_static_drop_shadow_max_spread)
+        .max()
+        .unwrap_or(0)
 }
 
 fn qicut_filter_animation_commands(
@@ -13837,6 +13896,7 @@ fn qicut_animated_drop_shadow_filter(
         qicut_animation_expression(track, &geq_time, component).unwrap_or_else(|| "0".to_owned())
     };
     let sigma_px = qicut_drop_shadow_track_sigma(track, animation_offset_us);
+    let spread_expression = geq_expression(QiCutAnimationComponent::DropShadowSpread);
     let commands = qicut_filter_animation_component_commands(
         track,
         QiCutAnimationComponent::DropShadowSigma,
@@ -13849,6 +13909,8 @@ fn qicut_animated_drop_shadow_filter(
     Ok(QiCutVisualFilter::CssGlow {
         offset_x_expression: expression(QiCutAnimationComponent::DropShadowOffsetX),
         offset_y_expression: expression(QiCutAnimationComponent::DropShadowOffsetY),
+        spread_expression,
+        max_spread_px: qicut_drop_shadow_track_max_spread(track),
         sigma_px,
         red_expression: geq_expression(QiCutAnimationComponent::DropShadowRed),
         green_expression: geq_expression(QiCutAnimationComponent::DropShadowGreen),
@@ -14061,6 +14123,7 @@ enum QiCutAnimationComponent {
     DropShadowOffsetX,
     DropShadowOffsetY,
     DropShadowSigma,
+    DropShadowSpread,
     DropShadowRed,
     DropShadowGreen,
     DropShadowBlue,
@@ -14190,6 +14253,9 @@ fn qicut_animation_component_value(
         ) => Some(*offset_y_px),
         (QiCutAnimationComponent::DropShadowSigma, QiCutValue::DropShadow { sigma_px, .. }) => {
             Some(*sigma_px)
+        }
+        (QiCutAnimationComponent::DropShadowSpread, QiCutValue::DropShadow { spread_px, .. }) => {
+            Some(*spread_px)
         }
         (QiCutAnimationComponent::DropShadowRed, QiCutValue::DropShadow { red, .. }) => Some(*red),
         (QiCutAnimationComponent::DropShadowGreen, QiCutValue::DropShadow { green, .. }) => {

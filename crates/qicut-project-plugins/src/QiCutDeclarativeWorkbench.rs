@@ -306,6 +306,8 @@ pub enum QiCutWorkbenchEffect {
         offset_x_px: f64,
         offset_y_px: f64,
         sigma_px: f64,
+        #[serde(default)]
+        spread_px: f64,
         color: String,
         alpha: f64,
     },
@@ -357,12 +359,14 @@ impl QiCutWorkbenchEffect {
                 offset_x_px,
                 offset_y_px,
                 sigma_px,
+                spread_px,
                 ref color,
                 alpha,
             } => QiCutEffect::CssDropShadow {
                 offset_x_px,
                 offset_y_px,
                 sigma_px,
+                spread_px,
                 color: color.clone(),
                 alpha,
             },

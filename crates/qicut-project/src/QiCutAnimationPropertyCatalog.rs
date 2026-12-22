@@ -39,6 +39,8 @@ pub enum QiCutAnimatedPropertyValueRule {
         offset_maximum_px: f64,
         sigma_minimum_px: f64,
         sigma_maximum_px: f64,
+        spread_minimum_px: f64,
+        spread_maximum_px: f64,
         color_channel_minimum: f64,
         color_channel_maximum: f64,
         alpha_minimum: f64,
@@ -607,14 +609,16 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
                 offset_maximum_px: 4096.0,
                 sigma_minimum_px: 0.0,
                 sigma_maximum_px: 64.0,
+                spread_minimum_px: -256.0,
+                spread_maximum_px: 256.0,
                 color_channel_minimum: 0.0,
                 color_channel_maximum: 255.0,
                 alpha_minimum: 0.0,
                 alpha_maximum: 1.0
             },
-            r#"{"kind":"drop_shadow","offset_x_px":0,"offset_y_px":0,"sigma_px":0,"red":0,"green":0,"blue":0,"alpha":1}"#,
+            r#"{"kind":"drop_shadow","offset_x_px":0,"offset_y_px":0,"sigma_px":0,"spread_px":0,"red":0,"green":0,"blue":0,"alpha":1}"#,
             "The first CSS drop-shadow() entry. Video or overlay clip, or any composition layer.",
-            "Linear and Bezier interpolate all seven components; Hold keeps the prior value."
+            "Linear and Bezier interpolate all eight components; Hold keeps the prior value."
         ),
         QiCutAnimatedPropertyDescriptor {
             property: Property::FilterDropShadowAt { index: 1 },
@@ -627,14 +631,16 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
                 offset_maximum_px: 4096.0,
                 sigma_minimum_px: 0.0,
                 sigma_maximum_px: 64.0,
+                spread_minimum_px: -256.0,
+                spread_maximum_px: 256.0,
                 color_channel_minimum: 0.0,
                 color_channel_maximum: 255.0,
                 alpha_minimum: 0.0,
                 alpha_maximum: 1.0,
             },
-            value_example: r#"{"kind":"drop_shadow","offset_x_px":0,"offset_y_px":0,"sigma_px":0,"red":0,"green":0,"blue":0,"alpha":1}"#,
+            value_example: r#"{"kind":"drop_shadow","offset_x_px":0,"offset_y_px":0,"sigma_px":0,"spread_px":0,"red":0,"green":0,"blue":0,"alpha":1}"#,
             target_requirements: "Addresses one CSS drop-shadow() entry by zero-based ordinal. Layers only; index 1 is the second shadow and index 15 is the sixteenth.",
-            interpolation: "Linear and Bezier interpolate all seven components; Hold keeps the prior value.",
+            interpolation: "Linear and Bezier interpolate all eight components; Hold keeps the prior value.",
             property_index_range: Some([1, 15]),
         },
         descriptor!(
@@ -870,6 +876,8 @@ pub fn qicut_animated_property_value_is_valid(
                 offset_maximum_px,
                 sigma_minimum_px,
                 sigma_maximum_px,
+                spread_minimum_px,
+                spread_maximum_px,
                 color_channel_minimum,
                 color_channel_maximum,
                 alpha_minimum,
@@ -879,6 +887,7 @@ pub fn qicut_animated_property_value_is_valid(
                 offset_x_px,
                 offset_y_px,
                 sigma_px,
+                spread_px,
                 red,
                 green,
                 blue,
@@ -891,6 +900,8 @@ pub fn qicut_animated_property_value_is_valid(
                 && (offset_minimum_px..=offset_maximum_px).contains(offset_y_px)
                 && sigma_px.is_finite()
                 && (sigma_minimum_px..=sigma_maximum_px).contains(sigma_px)
+                && spread_px.is_finite()
+                && (spread_minimum_px..=spread_maximum_px).contains(spread_px)
                 && [red, green, blue].into_iter().all(|channel| {
                     channel.is_finite()
                         && (color_channel_minimum..=color_channel_maximum).contains(channel)

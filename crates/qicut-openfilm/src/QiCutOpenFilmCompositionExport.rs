@@ -1084,6 +1084,9 @@ pub(super) fn qicut_openfilm_static_composition_page(
         if !css_filter.is_empty() {
             styles.push(format!("filter:{css_filter}"));
         }
+        if let Some(css_box_shadow) = qicut_openfilm_page_box_shadow(&visual.effects)? {
+            styles.push(format!("box-shadow:{css_box_shadow}"));
+        }
         let layer_css_animation_tracks = layer
             .animations
             .iter()
@@ -1787,6 +1790,9 @@ fn qicut_openfilm_page_filter(
     effects: &[QiCutEffect],
     animations: &[qicut_project::QiCutAnimationTrack],
 ) -> Option<String> {
+    let has_spread_box_shadow = effects.iter().any(|effect| {
+        matches!(effect, QiCutEffect::CssDropShadow { spread_px, .. } if spread_px.abs() > f64::EPSILON)
+    });
     let has_animation = |property| animations.iter().any(|track| track.property == property);
     let effect_has_animation = |property| {
         effects.iter().any(|effect| {
@@ -1836,6 +1842,9 @@ fn qicut_openfilm_page_filter(
     }
 
     for effect in effects {
+        if has_spread_box_shadow && matches!(effect, QiCutEffect::CssDropShadow { .. }) {
+            continue;
+        }
         let property = qicut_openfilm_page_filter_animation_property_for_effect(effect);
         if let Some(property) = property
             && has_animation(property)
@@ -1880,6 +1889,7 @@ fn qicut_openfilm_page_filter(
                 offset_x_px,
                 offset_y_px,
                 sigma_px,
+                spread_px: _,
                 color,
                 alpha,
             } => {
@@ -1919,6 +1929,41 @@ fn qicut_openfilm_page_filter(
         });
     }
     Some(filters.join(" "))
+}
+
+fn qicut_openfilm_page_box_shadow(effects: &[QiCutEffect]) -> Option<Option<String>> {
+    let has_spread_box_shadow = effects.iter().any(|effect| {
+        matches!(effect, QiCutEffect::CssDropShadow { spread_px, .. } if spread_px.abs() > f64::EPSILON)
+    });
+    if !has_spread_box_shadow {
+        return Some(None);
+    }
+    let mut shadows = Vec::new();
+    for effect in effects {
+        let QiCutEffect::CssDropShadow {
+            offset_x_px,
+            offset_y_px,
+            sigma_px,
+            spread_px,
+            color,
+            alpha,
+        } = effect
+        else {
+            continue;
+        };
+        let red = u8::from_str_radix(color.get(0..2)?, 16).ok()?;
+        let green = u8::from_str_radix(color.get(2..4)?, 16).ok()?;
+        let blue = u8::from_str_radix(color.get(4..6)?, 16).ok()?;
+        shadows.push(format!(
+            "{}px {}px {}px {}px rgba({red}, {green}, {blue}, {})",
+            qicut_openfilm_page_number(*offset_x_px),
+            qicut_openfilm_page_number(*offset_y_px),
+            qicut_openfilm_page_number(*sigma_px * 2.0),
+            qicut_openfilm_page_number(*spread_px),
+            qicut_openfilm_page_number(*alpha)
+        ));
+    }
+    Some(Some(shadows.join(", ")))
 }
 
 fn qicut_openfilm_page_number(value: f64) -> String {

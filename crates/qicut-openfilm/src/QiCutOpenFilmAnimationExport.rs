@@ -781,6 +781,7 @@ fn qicut_serialize_openfilm_drop_shadow_animation(
                 offset_x_px: 0.0,
                 offset_y_px: 0.0,
                 sigma_px: *sigma_px,
+                spread_px: 0.0,
                 red: 255.0,
                 green: 255.0,
                 blue: 255.0,
@@ -790,6 +791,7 @@ fn qicut_serialize_openfilm_drop_shadow_animation(
                 offset_x_px,
                 offset_y_px,
                 sigma_px,
+                spread_px,
                 color,
                 alpha,
             } => {
@@ -802,6 +804,7 @@ fn qicut_serialize_openfilm_drop_shadow_animation(
                     offset_x_px: *offset_x_px,
                     offset_y_px: *offset_y_px,
                     sigma_px: *sigma_px,
+                    spread_px: *spread_px,
                     red: parse_channel(0)
                         .ok_or_else(|| "a static shadow has an invalid color".to_owned())?,
                     green: parse_channel(2)
@@ -855,7 +858,22 @@ fn qicut_serialize_openfilm_drop_shadow_animation(
         }
     }
 
-    let name = format!("qicut_clip_{clip_index:04}_filter_drop_shadows");
+    let uses_box_shadow = static_shadows.iter().any(|shadow| {
+        matches!(shadow, QiCutValue::DropShadow { spread_px, .. } if spread_px.abs() > f64::EPSILON)
+    }) || points_by_index.iter().any(|(_, points)| {
+        points.iter().any(|point| {
+            matches!(&point.value, QiCutValue::DropShadow { spread_px, .. } if spread_px.abs() > f64::EPSILON)
+        })
+    });
+    let css_property = if uses_box_shadow {
+        "box-shadow"
+    } else {
+        "filter"
+    };
+    let name = format!(
+        "qicut_clip_{clip_index:04}_{}_shadows",
+        css_property.replace('-', "_")
+    );
     let mut definition = format!("@keyframes {name} {{\n");
     for (point_index, point) in reference.iter().enumerate() {
         let mut shadows = static_shadows.clone();
@@ -866,18 +884,23 @@ fn qicut_serialize_openfilm_drop_shadow_animation(
             };
             shadows[*shadow_index] = points[point_index].value.clone();
         }
-        let mut filters = Vec::with_capacity(shadows.len());
+        let mut shadow_functions = Vec::with_capacity(shadows.len());
         for shadow in &shadows {
-            filters.push(
+            let value = if uses_box_shadow {
+                qicut_openfilm_css_box_shadow(shadow)
+            } else {
                 qicut_openfilm_css_drop_shadow(shadow)
-                    .ok_or_else(|| "an animated shadow contains a non-finite value".to_owned())?,
-            );
+            }
+            .ok_or_else(|| "an animated shadow contains a non-finite value".to_owned())?;
+            shadow_functions.push(value);
         }
         let percent = point.local_time_us as f64 / duration_us as f64 * 100.0;
         definition.push_str("  ");
         definition.push_str(&qicut_openfilm_animation_number(percent));
-        definition.push_str("% { filter: ");
-        definition.push_str(&filters.join(" "));
+        definition.push_str("% { ");
+        definition.push_str(css_property);
+        definition.push_str(": ");
+        definition.push_str(&shadow_functions.join(if uses_box_shadow { ", " } else { " " }));
         definition.push(';');
         if point.local_time_us < duration_us {
             definition.push_str(" animation-timing-function: ");
@@ -899,6 +922,7 @@ fn qicut_openfilm_identity_drop_shadow() -> QiCutValue {
         offset_x_px: 0.0,
         offset_y_px: 0.0,
         sigma_px: 0.0,
+        spread_px: 0.0,
         red: 0.0,
         green: 0.0,
         blue: 0.0,
@@ -911,6 +935,7 @@ fn qicut_openfilm_css_drop_shadow(value: &QiCutValue) -> Option<String> {
         offset_x_px,
         offset_y_px,
         sigma_px,
+        spread_px,
         red,
         green,
         blue,
@@ -923,6 +948,7 @@ fn qicut_openfilm_css_drop_shadow(value: &QiCutValue) -> Option<String> {
         *offset_x_px,
         *offset_y_px,
         *sigma_px,
+        *spread_px,
         *red,
         *green,
         *blue,
@@ -936,6 +962,46 @@ fn qicut_openfilm_css_drop_shadow(value: &QiCutValue) -> Option<String> {
         qicut_openfilm_animation_number(*offset_x_px),
         qicut_openfilm_animation_number(*offset_y_px),
         qicut_openfilm_animation_number(*sigma_px),
+        qicut_openfilm_animation_number(*red),
+        qicut_openfilm_animation_number(*green),
+        qicut_openfilm_animation_number(*blue),
+        qicut_openfilm_animation_number(*alpha)
+    ))
+}
+
+fn qicut_openfilm_css_box_shadow(value: &QiCutValue) -> Option<String> {
+    let QiCutValue::DropShadow {
+        offset_x_px,
+        offset_y_px,
+        sigma_px,
+        spread_px,
+        red,
+        green,
+        blue,
+        alpha,
+    } = value
+    else {
+        return None;
+    };
+    let channels = [
+        *offset_x_px,
+        *offset_y_px,
+        *sigma_px,
+        *spread_px,
+        *red,
+        *green,
+        *blue,
+        *alpha,
+    ];
+    if !channels.into_iter().all(f64::is_finite) {
+        return None;
+    }
+    Some(format!(
+        "{}px {}px {}px {}px rgba({}, {}, {}, {})",
+        qicut_openfilm_animation_number(*offset_x_px),
+        qicut_openfilm_animation_number(*offset_y_px),
+        qicut_openfilm_animation_number(*sigma_px * 2.0),
+        qicut_openfilm_animation_number(*spread_px),
         qicut_openfilm_animation_number(*red),
         qicut_openfilm_animation_number(*green),
         qicut_openfilm_animation_number(*blue),
@@ -1583,6 +1649,7 @@ fn qicut_openfilm_animation_declaration(
             offset_x_px,
             offset_y_px,
             sigma_px,
+            spread_px,
             red,
             green,
             blue,
@@ -1591,6 +1658,7 @@ fn qicut_openfilm_animation_declaration(
             *offset_x_px,
             *offset_y_px,
             *sigma_px,
+            *spread_px,
             *red,
             *green,
             *blue,
@@ -1743,6 +1811,7 @@ fn qicut_openfilm_animation_declaration(
                 offset_x_px,
                 offset_y_px,
                 sigma_px,
+                spread_px: _,
                 red,
                 green,
                 blue,

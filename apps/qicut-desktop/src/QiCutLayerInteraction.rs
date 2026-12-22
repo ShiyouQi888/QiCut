@@ -623,9 +623,10 @@ fn qicut_composition_clip_shadow_padding(clip: &QiCutClip) -> Option<u32> {
                 offset_x_px,
                 offset_y_px,
                 sigma_px,
+                spread_px,
                 ..
             } if drop_shadow_track.is_none() => {
-                Some(offset_x_px.abs().max(offset_y_px.abs()) + sigma_px * 4.0)
+                Some(offset_x_px.abs().max(offset_y_px.abs()) + spread_px.abs() + sigma_px * 4.0)
             }
             _ => None,
         })

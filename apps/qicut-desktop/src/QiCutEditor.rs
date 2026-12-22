@@ -20783,12 +20783,13 @@ fn qicut_format_animation_value(value: QiCutValue) -> Option<String> {
             offset_x_px,
             offset_y_px,
             sigma_px,
+            spread_px,
             red,
             green,
             blue,
             alpha,
         } => Some(format!(
-            "{offset_x_px:.3}, {offset_y_px:.3}, {sigma_px:.3}, {red:.3}, {green:.3}, {blue:.3}, {alpha:.3}"
+            "{offset_x_px:.3}, {offset_y_px:.3}, {sigma_px:.3}, {spread_px:.3}, {red:.3}, {green:.3}, {blue:.3}, {alpha:.3}"
         )),
         QiCutValue::Text { .. } => None,
         QiCutValue::Color { value } => Some(value),
@@ -20881,6 +20882,7 @@ pub(super) fn qicut_selected_clip_static_transform_value(
                 offset_x_px,
                 offset_y_px,
                 sigma_px,
+                spread_px,
                 red,
                 green,
                 blue,
@@ -20893,7 +20895,7 @@ pub(super) fn qicut_selected_clip_static_transform_value(
                 return None;
             };
             Some(format!(
-                "{offset_x_px:.3}, {offset_y_px:.3}, {sigma_px:.3}, {red:.3}, {green:.3}, {blue:.3}, {alpha:.3}"
+                "{offset_x_px:.3}, {offset_y_px:.3}, {sigma_px:.3}, {spread_px:.3}, {red:.3}, {green:.3}, {blue:.3}, {alpha:.3}"
             ))
         }
         QiCutAnimatedProperty::FilterBrightness
@@ -22219,20 +22221,32 @@ fn qicut_parse_clip_keyframe_value(
                 .split(',')
                 .map(parse_number)
                 .collect::<Result<Vec<_>, _>>()?;
-            let [offset_x_px, offset_y_px, sigma_px, red, green, blue, alpha] = values.as_slice()
+            let [
+                offset_x_px,
+                offset_y_px,
+                sigma_px,
+                spread_px,
+                red,
+                green,
+                blue,
+                alpha,
+            ] = values.as_slice()
             else {
-                return Err("Enter shadow x, y, blur, red, green, blue, alpha values".to_owned());
+                return Err(
+                    "Enter shadow x, y, blur, spread, red, green, blue, alpha values".to_owned(),
+                );
             };
             if !(-4096.0..=4096.0).contains(offset_x_px)
                 || !(-4096.0..=4096.0).contains(offset_y_px)
                 || !(0.0..=64.0).contains(sigma_px)
+                || !(-256.0..=256.0).contains(spread_px)
                 || [red, green, blue]
                     .into_iter()
                     .any(|channel| !(0.0..=255.0).contains(channel))
                 || !(0.0..=1.0).contains(alpha)
             {
                 return Err(
-                    "Drop shadow offsets must be within ±4096 px, blur 0..64 px, RGB 0..255, and alpha 0..1"
+                    "Drop shadow offsets must be within ±4096 px, blur 0..64 px, spread -256..256 px, RGB 0..255, and alpha 0..1"
                         .to_owned(),
                 );
             }
@@ -22240,6 +22254,7 @@ fn qicut_parse_clip_keyframe_value(
                 offset_x_px: *offset_x_px,
                 offset_y_px: *offset_y_px,
                 sigma_px: *sigma_px,
+                spread_px: *spread_px,
                 red: *red,
                 green: *green,
                 blue: *blue,
@@ -28641,6 +28656,7 @@ fn qicut_composition_layer_static_transform_value(
                 offset_x_px,
                 offset_y_px,
                 sigma_px,
+                spread_px,
                 red,
                 green,
                 blue,
@@ -28653,7 +28669,7 @@ fn qicut_composition_layer_static_transform_value(
                 return None;
             };
             Some(format!(
-                "{offset_x_px:.3}, {offset_y_px:.3}, {sigma_px:.3}, {red:.3}, {green:.3}, {blue:.3}, {alpha:.3}"
+                "{offset_x_px:.3}, {offset_y_px:.3}, {sigma_px:.3}, {spread_px:.3}, {red:.3}, {green:.3}, {blue:.3}, {alpha:.3}"
             ))
         }
         QiCutAnimatedProperty::FilterBrightness
@@ -29437,12 +29453,14 @@ fn qicut_clip_drop_shadow_value_at(effects: &[QiCutEffect], shadow_index: usize)
                 offset_x_px,
                 offset_y_px,
                 sigma_px,
+                spread_px,
                 color,
                 alpha,
             } => Some(QiCutValue::DropShadow {
                 offset_x_px: *offset_x_px,
                 offset_y_px: *offset_y_px,
                 sigma_px: *sigma_px,
+                spread_px: *spread_px,
                 red: parse_channel(color, 0)?,
                 green: parse_channel(color, 2)?,
                 blue: parse_channel(color, 4)?,
@@ -29458,6 +29476,7 @@ fn qicut_clip_drop_shadow_value_at(effects: &[QiCutEffect], shadow_index: usize)
                         offset_x_px: 0.0,
                         offset_y_px: 0.0,
                         sigma_px: *sigma_px,
+                        spread_px: 0.0,
                         red: 255.0,
                         green: 255.0,
                         blue: 255.0,
@@ -29473,6 +29492,7 @@ fn qicut_clip_drop_shadow_value_at(effects: &[QiCutEffect], shadow_index: usize)
         offset_x_px: 0.0,
         offset_y_px: 0.0,
         sigma_px: 0.0,
+        spread_px: 0.0,
         red: 0.0,
         green: 0.0,
         blue: 0.0,
@@ -29645,6 +29665,7 @@ fn qicut_set_clip_drop_shadow_effect_at(
         offset_x_px,
         offset_y_px,
         sigma_px,
+        spread_px,
         red,
         green,
         blue,
@@ -29659,6 +29680,8 @@ fn qicut_set_clip_drop_shadow_effect_at(
         || !(-4096.0..=4096.0).contains(&offset_y_px)
         || !sigma_px.is_finite()
         || !(0.0..=64.0).contains(&sigma_px)
+        || !spread_px.is_finite()
+        || !(-256.0..=256.0).contains(&spread_px)
         || [red, green, blue]
             .into_iter()
             .any(|channel| !channel.is_finite() || !(0.0..=255.0).contains(&channel))
@@ -29677,6 +29700,7 @@ fn qicut_set_clip_drop_shadow_effect_at(
         offset_x_px,
         offset_y_px,
         sigma_px,
+        spread_px,
         color,
         alpha,
     };
