@@ -5906,6 +5906,12 @@ pub(super) fn qicut_open_project_state(path: PathBuf) -> Result<QiCutDesktopStat
         .map(|(_, clip, start_us)| (Some(clip), start_us))
         .unwrap_or((None, 0));
     let selected_canvas_board_id = project.canvases.first().map(|board| board.id.clone());
+    let timeline_zoom = project
+        .sequences
+        .first()
+        .map(super::qicut_timeline::qicut_timeline_display_duration_us)
+        .map(super::qicut_timeline::qicut_timeline_initial_zoom)
+        .unwrap_or(1.0);
     Ok(QiCutDesktopState {
         store: Some(store),
         project: Some(project),
@@ -5915,6 +5921,7 @@ pub(super) fn qicut_open_project_state(path: PathBuf) -> Result<QiCutDesktopStat
         selected_clip_ids: selected_clip_id.into_iter().collect(),
         selected_track_id,
         playhead_us,
+        timeline_zoom,
         selected_canvas_board_id,
         timeline_snap_enabled: true,
         timeline_magnet_enabled: qicut_timeline_magnet_preference(),

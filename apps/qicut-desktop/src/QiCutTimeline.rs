@@ -27,6 +27,7 @@ const QICUT_TIMELINE_THUMBNAIL_CANDIDATE_LIMIT: usize = 96;
 const QICUT_TIMELINE_PANEL_HEIGHT_DEFAULT_PX: i32 = 340;
 const QICUT_TIMELINE_TRACK_AREA_CHROME_PX: i32 = QICUT_TIMELINE_TRACK_AREA_TOP_PX + 3;
 const QICUT_EMPTY_TIMELINE_VIEW_DURATION_US: u64 = 30_000_000;
+const QICUT_TIMELINE_INITIAL_VISIBLE_DURATION_US: u64 = 60_000_000;
 static QICUT_TIMELINE_PANEL_HEIGHT_PX: AtomicI32 =
     AtomicI32::new(QICUT_TIMELINE_PANEL_HEIGHT_DEFAULT_PX);
 static QICUT_TIMELINE_CLIENT_HEIGHT_PX: AtomicI32 = AtomicI32::new(900);
@@ -509,6 +510,10 @@ pub(super) fn qicut_timeline_display_duration_us(sequence: &QiCutSequence) -> u6
     } else {
         qicut_sequence_duration_us(sequence)
     }
+}
+
+pub(super) fn qicut_timeline_initial_zoom(duration_us: u64) -> f64 {
+    (duration_us.max(1) as f64 / QICUT_TIMELINE_INITIAL_VISIBLE_DURATION_US as f64).clamp(1.0, 32.0)
 }
 
 pub(super) fn qicut_timeline_top(client_height: i32) -> i32 {
