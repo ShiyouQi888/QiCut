@@ -8129,6 +8129,20 @@ fn qicut_page_push_background_layers(
         gradient_animations,
         line,
     } = background;
+    if visual.width_px == Some(0) || visual.height_px == Some(0) {
+        let has_box_shadow_animation = animations
+            .iter()
+            .any(|track| qicut_is_css_box_shadow_animation(track.property));
+        if !shadow_effects.is_empty() || has_box_shadow_animation {
+            qicut_push_diagnostic(
+                diagnostics,
+                "page_zero_area_box_shadow_not_imported",
+                line,
+                "CSS box-shadow on a page background with a zero resolved border-box dimension cannot be represented as a visible native shadow layer.",
+            );
+        }
+        return;
+    }
     let shadow_effects = if animations
         .iter()
         .any(|track| qicut_is_css_box_shadow_animation(track.property))
