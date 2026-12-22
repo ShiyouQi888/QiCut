@@ -339,6 +339,8 @@ struct QiCutCaptionTransform {
     scale_x_percent: f64,
     scale_y_percent: f64,
     rotation_deg: f64,
+    translate_x_px: f64,
+    translate_y_px: f64,
 }
 
 impl QiCutCaptionTransform {
@@ -346,6 +348,8 @@ impl QiCutCaptionTransform {
         scale_x_percent: 100.0,
         scale_y_percent: 100.0,
         rotation_deg: 0.0,
+        translate_x_px: 0.0,
+        translate_y_px: 0.0,
     };
 }
 
@@ -1407,7 +1411,7 @@ fn qicut_caption_animation_transform(value: &str) -> Option<QiCutCaptionTransfor
         return Some(QiCutCaptionTransform::IDENTITY);
     }
 
-    let mut matrix = [1.0_f64, 0.0, 0.0, 1.0];
+    let mut matrix = [1.0_f64, 0.0, 0.0, 1.0, 0.0, 0.0];
     // A matrix loses full turns, so retain explicit rotate() winding for keyframe interpolation.
     let mut rotation_hint_deg = 0.0;
     let mut cursor = 0;
@@ -1470,7 +1474,9 @@ fn qicut_caption_animation_transform(value: &str) -> Option<QiCutCaptionTransfor
         .then_some(transform)
 }
 
-pub(super) fn qicut_caption_animation_static_transform(value: &str) -> Option<(String, f64)> {
+pub(super) fn qicut_caption_animation_static_transform(
+    value: &str,
+) -> Option<(String, f64, f64, f64)> {
     let transform = qicut_caption_animation_transform(value)?;
     Some((
         format!(
@@ -1478,10 +1484,12 @@ pub(super) fn qicut_caption_animation_static_transform(value: &str) -> Option<(S
             transform.scale_x_percent, transform.scale_y_percent, transform.rotation_deg,
         ),
         transform.scale_x_percent,
+        transform.translate_x_px,
+        transform.translate_y_px,
     ))
 }
 
-fn qicut_caption_animation_transform_function(name: &str, arguments: &str) -> Option<[f64; 4]> {
+fn qicut_caption_animation_transform_function(name: &str, arguments: &str) -> Option<[f64; 6]> {
     let values = if arguments.contains(',') {
         arguments.split(',').map(str::trim).collect::<Vec<_>>()
     } else {
@@ -1500,19 +1508,21 @@ fn qicut_caption_animation_transform_function(name: &str, arguments: &str) -> Op
                     if !(0.0..=10.0).contains(&scale_x) || !(0.0..=10.0).contains(&scale_y) {
                         return None;
                     }
-                    Some([scale_x, 0.0, 0.0, scale_y])
+                    Some([scale_x, 0.0, 0.0, scale_y, 0.0, 0.0])
                 }
                 "scalex" if numbers.len() == 1 && (0.0..=10.0).contains(&numbers[0]) => {
-                    Some([numbers[0], 0.0, 0.0, 1.0])
+                    Some([numbers[0], 0.0, 0.0, 1.0, 0.0, 0.0])
                 }
                 "scaley" if numbers.len() == 1 && (0.0..=10.0).contains(&numbers[0]) => {
-                    Some([1.0, 0.0, 0.0, numbers[0]])
+                    Some([1.0, 0.0, 0.0, numbers[0], 0.0, 0.0])
                 }
                 "matrix" if numbers.len() == 6 => {
-                    if numbers[4].abs() > 1e-6 || numbers[5].abs() > 1e-6 {
+                    if numbers[4].abs() > 16_384.0 || numbers[5].abs() > 16_384.0 {
                         return None;
                     }
-                    Some([numbers[0], numbers[1], numbers[2], numbers[3]])
+                    Some([
+                        numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5],
+                    ])
                 }
                 _ => None,
             }
@@ -1520,41 +1530,73 @@ fn qicut_caption_animation_transform_function(name: &str, arguments: &str) -> Op
         "rotate" | "rotatez" if values.len() == 1 => {
             let rotation_deg = qicut_caption_animation_angle_degrees(values[0])?;
             let radians = rotation_deg.to_radians();
-            Some([radians.cos(), radians.sin(), -radians.sin(), radians.cos()])
+            Some([
+                radians.cos(),
+                radians.sin(),
+                -radians.sin(),
+                radians.cos(),
+                0.0,
+                0.0,
+            ])
         }
+        "translate" if (1..=2).contains(&values.len()) => {
+            let translate_x = qicut_caption_animation_translate_length_px(values[0])?;
+            let translate_y = values.get(1).map_or(Some(0.0), |value| {
+                qicut_caption_animation_translate_length_px(value)
+            })?;
+            Some([1.0, 0.0, 0.0, 1.0, translate_x, translate_y])
+        }
+        "translatex" if values.len() == 1 => Some([
+            1.0,
+            0.0,
+            0.0,
+            1.0,
+            qicut_caption_animation_translate_length_px(values[0])?,
+            0.0,
+        ]),
+        "translatey" if values.len() == 1 => Some([
+            1.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            qicut_caption_animation_translate_length_px(values[0])?,
+        ]),
+        "translatez" | "translate3d" => None,
         _ => None,
     }
 }
 
-fn qicut_caption_animation_angle_degrees(value: &str) -> Option<f64> {
+fn qicut_caption_animation_translate_length_px(value: &str) -> Option<f64> {
     let value = value.trim().to_ascii_lowercase();
-    let angle = if let Some(value) = value.strip_suffix("deg") {
-        value.trim().parse::<f64>().ok()?
-    } else if let Some(value) = value.strip_suffix("rad") {
-        value.trim().parse::<f64>().ok()?.to_degrees()
-    } else if let Some(value) = value.strip_suffix("turn") {
-        value.trim().parse::<f64>().ok()? * 360.0
+    let length = if let Some(px) = value.strip_suffix("px") {
+        px.trim().parse::<f64>().ok()?
     } else if value == "0" {
         0.0
     } else {
         return None;
     };
-    (angle.is_finite() && angle.abs() <= 36_000.0).then_some(angle)
+    (length.is_finite() && length.abs() <= 16_384.0).then_some(length)
 }
 
-fn qicut_caption_animation_matrix_multiply(left: [f64; 4], right: [f64; 4]) -> [f64; 4] {
-    // Matrices store the 2D linear portion as [a, b, c, d], matching CSS matrix(a,b,c,d,tx,ty).
+fn qicut_caption_animation_matrix_multiply(left: [f64; 6], right: [f64; 6]) -> [f64; 6] {
+    // Matrices store CSS matrix(a,b,c,d,tx,ty) in the order used by the 2D affine transform.
     [
         left[0] * right[0] + left[2] * right[1],
         left[1] * right[0] + left[3] * right[1],
         left[0] * right[2] + left[2] * right[3],
         left[1] * right[2] + left[3] * right[3],
+        left[0] * right[4] + left[2] * right[5] + left[4],
+        left[1] * right[4] + left[3] * right[5] + left[5],
     ]
 }
 
-fn qicut_caption_animation_decompose_transform(matrix: [f64; 4]) -> Option<QiCutCaptionTransform> {
+fn qicut_caption_animation_decompose_transform(matrix: [f64; 6]) -> Option<QiCutCaptionTransform> {
     // Reject reflections and skew because ASS has independent scale and rotation tags only.
-    if matrix.iter().any(|value| !value.is_finite()) {
+    if matrix.iter().any(|value| !value.is_finite())
+        || matrix[4].abs() > 16_384.0
+        || matrix[5].abs() > 16_384.0
+    {
         return None;
     }
     let scale_x = matrix[0].hypot(matrix[1]);
@@ -1581,7 +1623,24 @@ fn qicut_caption_animation_decompose_transform(matrix: [f64; 4]) -> Option<QiCut
         scale_x_percent,
         scale_y_percent,
         rotation_deg,
+        translate_x_px: matrix[4],
+        translate_y_px: matrix[5],
     })
+}
+fn qicut_caption_animation_angle_degrees(value: &str) -> Option<f64> {
+    let value = value.trim().to_ascii_lowercase();
+    let angle = if let Some(value) = value.strip_suffix("deg") {
+        value.trim().parse::<f64>().ok()?
+    } else if let Some(value) = value.strip_suffix("rad") {
+        value.trim().parse::<f64>().ok()?.to_degrees()
+    } else if let Some(value) = value.strip_suffix("turn") {
+        value.trim().parse::<f64>().ok()? * 360.0
+    } else if value == "0" {
+        0.0
+    } else {
+        return None;
+    };
+    (angle.is_finite() && angle.abs() <= 36_000.0).then_some(angle)
 }
 
 fn qicut_caption_keyframe_progress(selector: &str) -> Option<f64> {
@@ -1931,6 +1990,84 @@ pub(super) fn qicut_caption_animation_for_cue(
         return Vec::new();
     }
     animations
+}
+
+fn qicut_caption_animation_transform_translation_varies(animation: &QiCutCaptionAnimation) -> bool {
+    let mut first = None;
+    for transform in animation
+        .keyframes
+        .iter()
+        .filter_map(|frame| frame.transform)
+    {
+        let current = (transform.translate_x_px, transform.translate_y_px);
+        if let Some((first_x, first_y)) = first
+            && (first_x != current.0 || first_y != current.1)
+        {
+            return true;
+        }
+        first.get_or_insert(current);
+    }
+    false
+}
+
+pub(super) fn qicut_caption_root_transform_is_important(
+    rules: &[QiCutCaptionRule],
+    cue_id: &str,
+    style: &QiCutCaptionStyle,
+) -> bool {
+    qicut_caption_important_animation_properties(rules, cue_id, &[], None, false, style).transform
+}
+
+pub(super) fn qicut_caption_animation_transform_translation_ranges(
+    animations: &[QiCutCaptionAnimation],
+) -> Vec<(u64, u64)> {
+    animations
+        .iter()
+        .filter(|animation| {
+            animation.animate_transform
+                && animation.has_iterations
+                && animation.play_state == QiCutCaptionAnimationPlayState::Running
+                && animation.active_duration_us > 0
+                && qicut_caption_animation_transform_translation_varies(animation)
+        })
+        .map(|animation| {
+            (
+                animation.delay_us,
+                animation
+                    .delay_us
+                    .saturating_add(animation.active_duration_us),
+            )
+        })
+        .collect()
+}
+
+pub(super) fn qicut_caption_animation_transform_translation_at(
+    style: &QiCutCaptionStyle,
+    base_style: &QiCutCaptionStyle,
+    animations: &[QiCutCaptionAnimation],
+    elapsed_us: u64,
+    important_transform: bool,
+) -> (f64, f64) {
+    let static_translation = || {
+        (
+            f64::from(style.static_transform_translate_x_hundredths_px) / 100.0,
+            f64::from(style.static_transform_translate_y_hundredths_px) / 100.0,
+        )
+    };
+    if important_transform
+        || !animations.iter().any(|animation| {
+            animation.animate_transform
+                && qicut_caption_animation_progress_at(animation, elapsed_us).is_some()
+        })
+    {
+        return static_translation();
+    }
+    let (_, values) =
+        qicut_caption_animation_group_values_at(animations, style, base_style, elapsed_us);
+    (
+        values.transform.translate_x_px,
+        values.transform.translate_y_px,
+    )
 }
 
 pub(super) fn qicut_caption_animation_discrete_boundaries(
@@ -3795,6 +3932,8 @@ fn qicut_caption_animation_values_at(
             scale_x_percent: component(100.0, |transform| transform.scale_x_percent),
             scale_y_percent: component(100.0, |transform| transform.scale_y_percent),
             rotation_deg: component(0.0, |transform| transform.rotation_deg),
+            translate_x_px: component(0.0, |transform| transform.translate_x_px),
+            translate_y_px: component(0.0, |transform| transform.translate_y_px),
         }
     } else {
         QiCutCaptionTransform::IDENTITY

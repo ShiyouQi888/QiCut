@@ -7393,7 +7393,15 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
             SW_HIDE,
         );
         let share = GetDlgItem(hwnd, i32::from(QICUT_BUTTON_SHARE));
-        MoveWindow(share, (client.right - 204).max(left + 4), 8, 82, 30, 1);
+        let share_bounds = qicut_workspace_layout::qicut_header_share_bounds(client.right);
+        MoveWindow(
+            share,
+            share_bounds.left.max(left + 4),
+            share_bounds.top,
+            share_bounds.right - share_bounds.left,
+            share_bounds.bottom - share_bounds.top,
+            1,
+        );
         ShowWindow(
             share,
             if has_project && client.right > left + 280 {
@@ -7471,12 +7479,13 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
             GetDlgItem(hwnd, i32::from(QICUT_BUTTON_MORE_COMMANDS)),
             SW_HIDE,
         );
+        let export_bounds = qicut_workspace_layout::qicut_header_export_bounds(client.right);
         MoveWindow(
             GetDlgItem(hwnd, i32::from(QICUT_BUTTON_EXPORT)),
-            (client.right - 116).max(90),
-            8,
-            104,
-            30,
+            export_bounds.left,
+            export_bounds.top,
+            export_bounds.right - export_bounds.left,
+            export_bounds.bottom - export_bounds.top,
             1,
         );
         ShowWindow(

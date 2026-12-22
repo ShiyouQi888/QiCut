@@ -4189,6 +4189,7 @@ impl QiCutRenderEngine {
                             &document,
                             sequence.width,
                             sequence.height,
+                            sequence.frame_rate,
                             track_index,
                         )
                         .map_err(QiCutRenderError::Media)?,

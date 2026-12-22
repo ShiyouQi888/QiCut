@@ -15,15 +15,19 @@
 
 use std::collections::{HashMap, HashSet};
 
-use qicut_project::{QiCutCaptionCue, QiCutWebVttDocument, qicut_caption_font_stretch_percent};
+use qicut_project::{
+    QiCutCaptionCue, QiCutRational, QiCutWebVttDocument, qicut_caption_font_stretch_percent,
+};
 #[path = "QiCutCaptionAnimation.rs"]
 mod qicut_caption_animation;
 use qicut_caption_animation::{
     QiCutCaptionAnimation, QiCutCaptionAnimationShadowTarget,
     qicut_caption_animation_discrete_boundaries, qicut_caption_animation_for_cue,
     qicut_caption_animation_static_transform, qicut_caption_animation_tags,
-    qicut_caption_has_state_animation, qicut_caption_important_animation_properties,
-    qicut_caption_keyframes,
+    qicut_caption_animation_transform_translation_at,
+    qicut_caption_animation_transform_translation_ranges, qicut_caption_has_state_animation,
+    qicut_caption_important_animation_properties, qicut_caption_keyframes,
+    qicut_caption_root_transform_is_important,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -150,6 +154,8 @@ struct QiCutCaptionStyle {
     wrap_mode: u8,
     static_transform_tags: Option<String>,
     static_transform_scale_x_hundredths_percent: u32,
+    static_transform_translate_x_hundredths_px: i32,
+    static_transform_translate_y_hundredths_px: i32,
 }
 
 impl QiCutCaptionStyle {
@@ -189,6 +195,8 @@ impl QiCutCaptionStyle {
             wrap_mode: 0,
             static_transform_tags: None,
             static_transform_scale_x_hundredths_percent: 10_000,
+            static_transform_translate_x_hundredths_px: 0,
+            static_transform_translate_y_hundredths_px: 0,
         }
     }
 
@@ -341,14 +349,20 @@ impl QiCutCaptionStyle {
                 "transform" if value.eq_ignore_ascii_case("none") => {
                     self.static_transform_tags = None;
                     self.static_transform_scale_x_hundredths_percent = 10_000;
+                    self.static_transform_translate_x_hundredths_px = 0;
+                    self.static_transform_translate_y_hundredths_px = 0;
                 }
                 "transform" => {
-                    if let Some((tags, scale_x_percent)) =
+                    if let Some((tags, scale_x_percent, translate_x_px, translate_y_px)) =
                         qicut_caption_animation_static_transform(value)
                     {
                         self.static_transform_tags = Some(tags);
                         self.static_transform_scale_x_hundredths_percent =
                             (scale_x_percent * 100.0).round().clamp(0.0, 100_000.0) as u32;
+                        self.static_transform_translate_x_hundredths_px =
+                            (translate_x_px * 100.0).round() as i32;
+                        self.static_transform_translate_y_hundredths_px =
+                            (translate_y_px * 100.0).round() as i32;
                     }
                 }
                 _ => {}
@@ -636,10 +650,13 @@ pub(super) fn qicut_webvtt_to_ass(
     document: &QiCutWebVttDocument,
     canvas_width: u32,
     canvas_height: u32,
+    frame_rate: QiCutRational,
     track_index: usize,
 ) -> Result<String, String> {
-    if canvas_width == 0 || canvas_height == 0 {
-        return Err("caption canvas dimensions must be positive".to_owned());
+    if canvas_width == 0 || canvas_height == 0 || !frame_rate.is_valid() {
+        return Err(
+            "caption canvas dimensions and sequence frame rate must be positive".to_owned(),
+        );
     }
     let mut default_style = QiCutCaptionStyle::default_for_canvas(canvas_width, canvas_height);
     let rules = qicut_caption_rules(&document.styles);
@@ -697,6 +714,8 @@ pub(super) fn qicut_webvtt_to_ass(
             cue.end_us - cue.start_us,
             None,
         );
+        let cue_transform_is_important =
+            qicut_caption_root_transform_is_important(&rules, source_id, &cue_style);
         let past_style = qicut_caption_state_style(
             &cue_style,
             &rules,
@@ -799,6 +818,8 @@ pub(super) fn qicut_webvtt_to_ass(
             qicut_caption_animation_discrete_boundaries(&past_animations);
         let future_discrete_boundaries =
             qicut_caption_animation_discrete_boundaries(&future_animations);
+        let transform_translation_ranges =
+            qicut_caption_animation_transform_translation_ranges(&animations);
         let mut segment_start_set = segment_starts.iter().copied().collect::<HashSet<_>>();
         let add_discrete_animation_boundaries = |segment_starts: &mut Vec<u64>,
                                                  segment_start_set: &mut HashSet<u64>,
@@ -877,6 +898,14 @@ pub(super) fn qicut_webvtt_to_ass(
                     .map(|event| event.start_us),
             );
         }
+        qicut_caption_add_transform_translation_frame_samples(
+            &mut segment_starts,
+            cue.start_us,
+            cue.end_us,
+            frame_rate,
+            &transform_translation_ranges,
+            &cue.id,
+        )?;
         segment_starts.sort_unstable();
         segment_starts.dedup();
         if segment_starts.len() > QICUT_CAPTION_MAX_SEGMENTS_PER_CUE {
@@ -967,12 +996,18 @@ pub(super) fn qicut_webvtt_to_ass(
             };
             let placement = qicut_ass_placement(
                 cue,
-                canvas_width,
-                canvas_height,
+                (canvas_width, canvas_height),
                 &cue_style,
                 track_index,
                 &regions,
                 scroll_placement,
+                qicut_caption_animation_transform_translation_at(
+                    &cue_style,
+                    &cue_style,
+                    &animations,
+                    segment_start_us.saturating_sub(cue.start_us),
+                    cue_transform_is_important,
+                ),
             );
             let rounded_box_clip = if cue_style.background.is_some()
                 && cue_style.background_radius_css.is_some()
@@ -1145,6 +1180,63 @@ pub(super) fn qicut_webvtt_to_ass(
     output.push_str("\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
     output.push_str(&events);
     Ok(output)
+}
+
+fn qicut_caption_add_transform_translation_frame_samples(
+    segment_starts: &mut Vec<u64>,
+    cue_start_us: u64,
+    cue_end_us: u64,
+    frame_rate: QiCutRational,
+    animation_ranges: &[(u64, u64)],
+    cue_id: &str,
+) -> Result<(), String> {
+    if animation_ranges.is_empty() {
+        return Ok(());
+    }
+    let frame_rate_numerator = u128::from(frame_rate.numerator);
+    let frame_period_numerator = u128::from(frame_rate.denominator) * 1_000_000;
+    let mut frame_samples = HashSet::new();
+    for (animation_start_us, animation_end_us) in animation_ranges {
+        let start_us = cue_start_us.saturating_add(*animation_start_us);
+        let end_us = cue_start_us
+            .saturating_add(*animation_end_us)
+            .min(cue_end_us);
+        if end_us <= start_us {
+            continue;
+        }
+        let mut frame_index =
+            (u128::from(start_us) * frame_rate_numerator).div_ceil(frame_period_numerator);
+        loop {
+            let frame_time_numerator = frame_index
+                .checked_mul(frame_period_numerator)
+                .and_then(|time| time.checked_add(frame_rate_numerator / 2))
+                .ok_or_else(|| {
+                    format!("caption {cue_id} has a transform sample outside the supported range")
+                })?;
+            let frame_time_us = u64::try_from(frame_time_numerator / frame_rate_numerator)
+                .map_err(|_| {
+                    format!("caption {cue_id} has a transform sample outside the supported range")
+                })?;
+            if frame_time_us >= end_us {
+                break;
+            }
+            if frame_time_us > cue_start_us && frame_time_us < cue_end_us {
+                frame_samples.insert(frame_time_us);
+                if frame_samples.len().saturating_add(segment_starts.len())
+                    > QICUT_CAPTION_MAX_SEGMENTS_PER_CUE
+                {
+                    return Err(format!(
+                        "caption {cue_id} exceeds the {QICUT_CAPTION_MAX_SEGMENTS_PER_CUE} timed style segments"
+                    ));
+                }
+            }
+            frame_index = frame_index.checked_add(1).ok_or_else(|| {
+                format!("caption {cue_id} has a transform sample outside the supported range")
+            })?;
+        }
+    }
+    segment_starts.extend(frame_samples);
+    Ok(())
 }
 
 fn qicut_resolve_cue_style(
@@ -2204,13 +2296,18 @@ fn qicut_decode_vtt_entities(input: &str) -> String {
 
 fn qicut_ass_placement(
     cue: &QiCutCaptionCue,
-    canvas_width: u32,
-    canvas_height: u32,
+    canvas_size: (u32, u32),
     style: &QiCutCaptionStyle,
     track_index: usize,
     regions: &HashMap<String, QiCutCaptionRegion>,
     scroll_rows: Option<(u32, u32, bool)>,
+    animated_transform_translation: (f64, f64),
 ) -> QiCutCaptionPlacement {
+    let (canvas_width, canvas_height) = canvas_size;
+    let translation_x = f64::from(style.static_transform_translate_x_hundredths_px) / 100.0
+        + animated_transform_translation.0;
+    let translation_y = f64::from(style.static_transform_translate_y_hundredths_px) / 100.0
+        + animated_transform_translation.1;
     let settings = cue
         .settings
         .split_ascii_whitespace()
@@ -2251,19 +2348,23 @@ fn qicut_ass_placement(
             let (rows, previous_rows, animate) = scroll_rows.unwrap_or_default();
             let position_y = (region_bottom - f64::from(rows) * line_height)
                 .clamp(region_top, region_bottom)
-                .round() as u32;
+                + translation_y;
+            let position_y = position_y.round() as i32;
             let previous_y = (region_bottom - f64::from(previous_rows) * line_height)
                 .clamp(region_top, region_bottom)
-                .round() as u32;
-            let position_x = text_align.anchor_x(region_left, region_right).round() as i32;
+                + translation_y;
+            let previous_y = previous_y.round() as i32;
+            let position_x =
+                (text_align.anchor_x(region_left, region_right) + translation_x).round() as i32;
             if animate && previous_y != position_y {
                 format!("\\move({position_x},{previous_y},{position_x},{position_y},0,180)")
             } else {
                 format!("\\pos({position_x},{position_y})")
             }
         } else {
-            let position_x = text_align.anchor_x(region_left, region_right).round() as i32;
-            let position_y = viewport_y.round() as u32;
+            let position_x =
+                (text_align.anchor_x(region_left, region_right) + translation_x).round() as i32;
+            let position_y = (viewport_y + translation_y).round() as i32;
             format!("\\pos({position_x},{position_y})")
         };
         return QiCutCaptionPlacement {
@@ -2340,7 +2441,7 @@ fn qicut_ass_placement(
     let vertical_anchor = vertical.1;
     let alignment = vertical_anchor + text_align.ass_horizontal_alignment();
     let position_x = horizontal.clamp(0.0, 100.0) * f64::from(canvas_width) / 100.0;
-    let y = (vertical.0.clamp(0.0, 100.0) * f64::from(canvas_height) / 100.0).round() as u32;
+    let y = vertical.0.clamp(0.0, 100.0) * f64::from(canvas_height) / 100.0;
     let available_width = settings
         .get("size")
         .and_then(|size| qicut_percentage(size))
@@ -2355,7 +2456,8 @@ fn qicut_ass_placement(
     };
     let box_left = box_left.clamp(0.0, f64::from(canvas_width) - available_width);
     let box_right = (box_left + available_width).min(f64::from(canvas_width));
-    let x = text_align.anchor_x(box_left, box_right).round() as u32;
+    let x = (text_align.anchor_x(box_left, box_right) + translation_x).round() as i32;
+    let y = (y + translation_y).round() as i32;
     QiCutCaptionPlacement {
         override_tags: format!(
             "{{\\an{alignment}\\pos({x},{y})\\scaps{}\\q{}}}",
@@ -2364,7 +2466,7 @@ fn qicut_ass_placement(
         ),
         margin_left: box_left.round() as u32,
         margin_right: (f64::from(canvas_width) - box_right).round() as u32,
-        position: Some((x, y, alignment)),
+        position: Some((x.max(0) as u32, y.max(0) as u32, alignment)),
     }
 }
 

@@ -17,6 +17,12 @@ pub(super) const QICUT_BRAND_MARK_TOP_PX: i32 = 11;
 pub(super) const QICUT_BRAND_MARK_SIZE_PX: i32 = 22;
 pub(super) const QICUT_BRAND_WORDMARK_LEFT_PX: i32 = 113;
 pub(super) const QICUT_WORKSPACE_MENU_START_PX: i32 = 166;
+pub(super) const QICUT_HEADER_ACTION_TOP_PX: i32 = 8;
+pub(super) const QICUT_HEADER_ACTION_HEIGHT_PX: i32 = 30;
+pub(super) const QICUT_HEADER_ACTION_GAP_PX: i32 = 10;
+pub(super) const QICUT_HEADER_RIGHT_MARGIN_PX: i32 = 12;
+pub(super) const QICUT_HEADER_SHARE_WIDTH_PX: i32 = 82;
+pub(super) const QICUT_HEADER_EXPORT_WIDTH_PX: i32 = 88;
 pub(super) const QICUT_PREVIEW_CONTROLS_MIN_PREVIEW_WIDTH: i32 = 480;
 pub(super) const QICUT_WORKSPACE_FONT_HEIGHT: i32 = -16;
 
@@ -197,6 +203,27 @@ pub(super) fn qicut_inspector_tab_bounds(left: i32, right: i32, index: usize) ->
         right: left + 12 + width * (index as i32 + 1) / count,
         top: 54,
         bottom: QICUT_WORKSPACE_TAB_BOTTOM,
+    }
+}
+
+pub(super) fn qicut_header_export_bounds(client_right: i32) -> RECT {
+    let right = client_right - QICUT_HEADER_RIGHT_MARGIN_PX;
+    RECT {
+        left: right - QICUT_HEADER_EXPORT_WIDTH_PX,
+        top: QICUT_HEADER_ACTION_TOP_PX,
+        right,
+        bottom: QICUT_HEADER_ACTION_TOP_PX + QICUT_HEADER_ACTION_HEIGHT_PX,
+    }
+}
+
+pub(super) fn qicut_header_share_bounds(client_right: i32) -> RECT {
+    let export = qicut_header_export_bounds(client_right);
+    let right = export.left - QICUT_HEADER_ACTION_GAP_PX;
+    RECT {
+        left: right - QICUT_HEADER_SHARE_WIDTH_PX,
+        top: QICUT_HEADER_ACTION_TOP_PX,
+        right,
+        bottom: QICUT_HEADER_ACTION_TOP_PX + QICUT_HEADER_ACTION_HEIGHT_PX,
     }
 }
 

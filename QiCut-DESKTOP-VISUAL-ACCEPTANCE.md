@@ -28,7 +28,7 @@
 
 ## 当前视觉实现更新
 
-- 2026-12-22 最新参考图复核：用户这次附带的 2880 × 1800 图延续同一工作区目标。已有 Release 原生截图 `target\QiCut-Workspace-User-Reference-Current-Release.png` 折算到 1440 × 900 后，品牌/菜单/工程状态顶栏、28% Media、50% Program、22% Inspector、播放控制和五轨时间线均与参考结构对应。标题、素材、轨道和参数来自真实审阅工程；参考图中的协作者头像只在实际共享会话存在时显示，不填充假数据。此次复核确认结构和视觉层级，不作为分享/多人实时协作或所有剪辑操作验收。
+- 2026-12-22 最新参考图复核：用户这次附带的 2880 × 1800 图延续同一工作区目标。已有 Release 原生截图 `target\QiCut-Workspace-User-Reference-Current-Release.png` 折算到 1440 × 900 后，品牌/菜单/工程状态顶栏、28% Media、50% Program、22% Inspector、播放控制和五轨时间线均与参考结构对应。顶栏 Share / Export 控件按同一 2× 比例统一为 82 × 30 px 和 88 × 30 px，右侧留 12 px，按钮间距 10 px。标题、素材、轨道和参数来自真实审阅工程；参考图中的协作者头像只在实际共享会话存在时显示，不填充假数据。此次复核确认结构和视觉层级，不作为分享/多人实时协作或所有剪辑操作验收。
 
 - 2026-12-22 按用户最新参考图复核 1440 × 900 原生工作区比例：未设置自定义轨道高度时使用 52 px 默认行高，首屏时间线按约 346 px 预留，使 Media / Program / Inspector 工作区延伸到 y≈554。`target\QiCut-Workspace-Reference-Current-User-Design-1440.png` 使用真实五轨审阅工程确认三栏比例、节目画面、素材缩略图、检查器与底部时间线；工程素材和片段仍由审阅工程提供。
 
@@ -59,7 +59,7 @@
 - Win32 截图 `target\QiCut-Project-Hub-Reference-1440.png` 核对了无工程状态下的 Hub 层级和控件；从首条最近工程卡片点击打开后，`target\QiCut-Project-Hub-Recent-Open-1440.png` 确认回到原有五轨编辑布局，工程名、Program 监视器、素材库和检查器均来自实际工程。
 - 640 px 高度下，最近工程列表按可见行数分页；滚轮滚动后点击卡片可打开对应工程。`target\QiCut-Project-Hub-Scroll-Open-1440x640.png` 核对了紧凑窗口中的滚动和打开路径。
 - File → Close project 在停止播放/素材预听后返回 Hub；命令入口使用与菜单相同的窗口处理路径。Hub 中的 File 菜单保留项目/工程包导入，同时隐藏依赖活动工程的媒体导入、生成和导出项。`target\QiCut-Project-Close-Returns-Hub-1440.png` 确认编辑器回到主页并保留最近工程顺序。
-- 顶部 Media、Program、Inspector 三块面板使用内嵌的圆角填充和边框，外侧留出窗口底色；底部时间线增加圆角面板边框。Share 与 Export 复用原生 owner-draw 按钮绘制上传图标，Export 入口为 104 px 并去除省略号。
+- 顶部 Media、Program、Inspector 三块面板使用内嵌的圆角填充和边框，外侧留出窗口底色；底部时间线增加圆角面板边框。Share 与 Export 复用原生 owner-draw 按钮绘制上传图标；Export 入口按 2880 × 1800 参考图折算为 88 px，并去除省略号。
 - 顶栏按用户参考图收紧品牌标记：22 px 圆角播放图标、紧邻的 QiCut 字标和菜单起点共同对齐，保留居中工程状态及右侧 Share / Export 操作区。
 - Canvas History 次级窗口沿用 QiCut 深色面板、输入区、正文/次级文字和蓝紫选中状态；筛选器、状态栏、缩略图卡片及 Add/Close 操作共用同一桌面字级与颜色 token。
 - 工程名现在从窗口中轴开始排布，贴近参考图将工程信息放在菜单与右侧动作区之间的样式；普通操作状态不再长期占用时间线底边，错误和不可用状态以带底色的提示条显示。
