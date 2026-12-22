@@ -13155,7 +13155,7 @@ fn qicut_caption_transcript_snapshot(
     })
 }
 
-pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 22]> {
+pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 23]> {
     let (track_id, styles, _) = qicut_selected_caption_styles()?;
     let state = qicut_lock_state()?;
     let sequence_id = state.selected_sequence_id.as_deref()?;
@@ -13313,6 +13313,14 @@ pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 22]> {
         visual
             .background_radius_em
             .map_or_else(String::new, |radius| format!("{radius:.3}")),
+        visual.text_align.map_or_else(String::new, |alignment| {
+            match alignment {
+                qicut_project::QiCutTextAlign::Left => "left",
+                qicut_project::QiCutTextAlign::Center => "center",
+                qicut_project::QiCutTextAlign::Right => "right",
+            }
+            .to_owned()
+        }),
         shadow_json,
     ])
 }
@@ -13322,7 +13330,7 @@ pub(super) fn qicut_selected_caption_shadow_layer_count() -> usize {
         return 0;
     };
     if let Ok(layers) =
-        serde_json::from_str::<Vec<qicut_project::QiCutCaptionVisualShadowLayer>>(&values[21])
+        serde_json::from_str::<Vec<qicut_project::QiCutCaptionVisualShadowLayer>>(&values[22])
     {
         return layers.len();
     }
@@ -13330,7 +13338,7 @@ pub(super) fn qicut_selected_caption_shadow_layer_count() -> usize {
 }
 
 pub(super) fn qicut_apply_selected_caption_visual_style(
-    values: [String; 22],
+    values: [String; 23],
 ) -> Result<(), String> {
     let [
         font_family,
@@ -13354,11 +13362,12 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
         small_caps,
         text_transform,
         background_radius,
+        text_align,
         shadow_layers_json,
     ] = values;
     let preserved_shadow_layers_json = if shadow_layers_json.trim().is_empty() {
         qicut_selected_caption_visual_values()
-            .and_then(|current| (!current[21].trim().is_empty()).then(|| current[21].clone()))
+            .and_then(|current| (!current[22].trim().is_empty()).then(|| current[22].clone()))
     } else {
         None
     };
@@ -13460,6 +13469,17 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
     let underline = parse_optional_bool(&underline, "Underline")?;
     let strike = parse_optional_bool(&strike, "Strike")?;
     let small_caps = parse_optional_bool(&small_caps, "Small caps")?;
+    let text_align = match text_align.trim().to_ascii_lowercase().as_str() {
+        "" => None,
+        "left" => Some(qicut_project::QiCutTextAlign::Left),
+        "center" => Some(qicut_project::QiCutTextAlign::Center),
+        "right" => Some(qicut_project::QiCutTextAlign::Right),
+        _ => {
+            return Err(
+                "Caption text alignment must be Default, left, center, or right".to_owned(),
+            );
+        }
+    };
     let text_transform = match text_transform.trim().to_ascii_lowercase().as_str() {
         "" => None,
         "none" => Some(QiCutTextTransform::None),
@@ -13669,6 +13689,7 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
         font_size_px: font_size,
         font_stretch_percent,
         line_height_multiplier,
+        text_align,
         text_color,
         background_color,
         background_padding_x_em: existing_padding_style.background_padding_x_em,

@@ -442,6 +442,8 @@ const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS: u16 = 14452;
 const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS_LABEL: u16 = 14453;
 const QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS: u16 = 14454;
 const QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS_LABEL: u16 = 14455;
+const QICUT_CONTROL_CAPTION_VISUAL_TEXT_ALIGN: u16 = 14456;
+const QICUT_CONTROL_CAPTION_VISUAL_TEXT_ALIGN_LABEL: u16 = 14457;
 const QICUT_CONTROL_CAPTION_VISUAL_TOGGLE: u16 = 14495;
 const QICUT_OWNER_DRAW_CAPTION_BUTTONS: [u16; 10] = [
     QICUT_CONTROL_CAPTION_SAVE,
@@ -3702,6 +3704,35 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
             );
         }
     }
+    let text_align_class = qicut_wide("COMBOBOX");
+    let text_align_control = unsafe {
+        CreateWindowExW(
+            0,
+            text_align_class.as_ptr(),
+            null(),
+            WS_CHILD | WS_TABSTOP | WS_VSCROLL | (CBS_DROPDOWNLIST | CBS_HASSTRINGS) as u32,
+            0,
+            0,
+            0,
+            0,
+            hwnd,
+            QICUT_CONTROL_CAPTION_VISUAL_TEXT_ALIGN as usize as *mut _,
+            GetModuleHandleW(null()),
+            null(),
+        )
+    };
+    for alignment in ["Default", "Left", "Center", "Right"] {
+        let alignment = qicut_wide(alignment);
+        unsafe {
+            SendMessageW(
+                text_align_control,
+                CB_ADDSTRING,
+                0,
+                alignment.as_ptr() as LPARAM,
+            );
+        }
+    }
+    unsafe { SendMessageW(text_align_control, CB_SETCURSEL, 0, 0) };
     let shadow_layers = unsafe {
         CreateWindowExW(
             WS_EX_CLIENTEDGE,
@@ -3767,9 +3798,10 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
             QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS_LABEL,
             "Radius",
         ),
+        (QICUT_CONTROL_CAPTION_VISUAL_TEXT_ALIGN_LABEL, "Text align"),
         (
             QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS_LABEL,
-            "Shadow JSON ([] clears)",
+            "Shadow layers",
         ),
     ] {
         let class = qicut_wide("STATIC");
@@ -5243,6 +5275,8 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS,
         QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM,
         QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS,
+        QICUT_CONTROL_CAPTION_VISUAL_TEXT_ALIGN,
+        QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS,
     ]
     .map(|id| unsafe { GetDlgItem(hwnd, i32::from(id)) });
     let visual_labels = [
@@ -5267,17 +5301,11 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS_LABEL,
         QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM_LABEL,
         QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS_LABEL,
+        QICUT_CONTROL_CAPTION_VISUAL_TEXT_ALIGN_LABEL,
+        QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS_LABEL,
     ]
     .map(|id| unsafe { GetDlgItem(hwnd, i32::from(id)) });
     let visual_apply = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_VISUAL_APPLY)) };
-    let shadow_layers =
-        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS)) };
-    let shadow_layers_label = unsafe {
-        GetDlgItem(
-            hwnd,
-            i32::from(QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS_LABEL),
-        )
-    };
     let field_width = ((available_width - 38) / 2).max(1);
     let styles_text_top = 136;
     let styles_height = if show_styles_editor {
@@ -5285,8 +5313,10 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
     } else {
         0
     };
-    let styles_button_y = if style_editor_open || visual_editor_open {
+    let styles_button_y = if style_editor_open {
         timeline_top - 74
+    } else if visual_editor_open {
+        (timeline_top - 74).max(458)
     } else if has_caption {
         304
     } else {
@@ -5452,15 +5482,6 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
             24,
             1,
         );
-        MoveWindow(shadow_layers_label, left + 16, 426, 120, 22, 1);
-        MoveWindow(
-            shadow_layers,
-            left + 140,
-            422,
-            (available_width - 124).max(1),
-            24,
-            1,
-        );
         let shadow_count = qicut_editor::qicut_selected_caption_shadow_layer_count();
         for id in [
             QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET,
@@ -5476,13 +5497,23 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
             let row_y = if visual_editor_open { 142 } else { 136 } + (index / 2) as i32 * 26;
             let column = (index % 2) as i32;
             let cell_width = ((available_width - 8) / 2).max(1);
-            let cell_left = left + 16 + column * (cell_width + 8);
+            let spans_columns = index + 1 == visual_fields.len();
+            let cell_left = if spans_columns {
+                left + 16
+            } else {
+                left + 16 + column * (cell_width + 8)
+            };
+            let control_width = if spans_columns {
+                (available_width - 78).max(1)
+            } else {
+                (cell_width - 78).max(1)
+            };
             MoveWindow(visual_labels[index], cell_left, row_y + 4, 74, 22, 1);
             MoveWindow(
                 visual_fields[index],
                 cell_left + 76,
                 row_y,
-                (cell_width - 78).max(1),
+                control_width,
                 if index == 0 { 160 } else { 24 },
                 1,
             );
@@ -5587,22 +5618,6 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         );
         ShowWindow(
             visual_apply,
-            if show_visual_style_controls {
-                SW_SHOW
-            } else {
-                SW_HIDE
-            },
-        );
-        ShowWindow(
-            shadow_layers_label,
-            if show_visual_style_controls {
-                SW_SHOW
-            } else {
-                SW_HIDE
-            },
-        );
-        ShowWindow(
-            shadow_layers,
             if show_visual_style_controls {
                 SW_SHOW
             } else {
@@ -6530,9 +6545,18 @@ unsafe fn qicut_sync_caption_visual_controls(hwnd: HWND) {
         let control = unsafe { GetDlgItem(hwnd, i32::from(id)) };
         unsafe { SetWindowTextW(control, qicut_wide(value).as_ptr()) };
     }
+    let text_align_index = match values[21].as_str() {
+        "left" => 1,
+        "center" => 2,
+        "right" => 3,
+        _ => 0,
+    };
+    let text_align =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_VISUAL_TEXT_ALIGN)) };
+    unsafe { SendMessageW(text_align, CB_SETCURSEL, text_align_index as usize, 0) };
     let shadow_layers =
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS)) };
-    unsafe { SetWindowTextW(shadow_layers, qicut_wide(&values[21]).as_ptr()) };
+    unsafe { SetWindowTextW(shadow_layers, qicut_wide(&values[22]).as_ptr()) };
 }
 
 unsafe fn qicut_save_caption_styles_from_controls(hwnd: HWND) -> Result<(), String> {
@@ -6564,6 +6588,16 @@ unsafe fn qicut_save_caption_visual_from_controls(hwnd: HWND) -> Result<(), Stri
         read(QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS)?,
         read(QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM)?,
         read(QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND_RADIUS)?,
+        {
+            let text_align =
+                unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_VISUAL_TEXT_ALIGN)) };
+            match unsafe { SendMessageW(text_align, CB_GETCURSEL, 0, 0) } {
+                1 => "left".to_owned(),
+                2 => "center".to_owned(),
+                3 => "right".to_owned(),
+                _ => String::new(),
+            }
+        },
         read(QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS)?,
     ];
     let family = values[0].clone();

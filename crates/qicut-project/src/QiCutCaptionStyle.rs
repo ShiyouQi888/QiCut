@@ -9,8 +9,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    QICUT_CAPTION_LOOK_MARKER, QiCutCaptionCue, QiCutFontStyle, QiCutTextTransform, QiCutTrack,
-    qicut_caption_scope_key, qicut_caption_selector_id, qicut_is_project_id,
+    QICUT_CAPTION_LOOK_MARKER, QiCutCaptionCue, QiCutFontStyle, QiCutTextAlign, QiCutTextTransform,
+    QiCutTrack, qicut_caption_scope_key, qicut_caption_selector_id, qicut_is_project_id,
 };
 
 pub const QICUT_CAPTION_VISUAL_STYLE_MARKER: &str = "/* QiCut visual caption style */";
@@ -67,6 +67,9 @@ pub struct QiCutCaptionVisualStyle {
     #[schemars(range(min = 0.5, max = 5))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_height_multiplier: Option<f64>,
+    /// Align cue text inside its resolved WebVTT cue box without changing cue placement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_align: Option<QiCutTextAlign>,
     /// Text color as a supported CSS name, hexadecimal, rgb(), or rgba() value.
     #[schemars(length(max = 32))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -251,6 +254,17 @@ fn qicut_caption_visual_style_parse_block(style: &str, visual: &mut QiCutCaption
             "line-height" => {
                 if let Some(multiplier) = qicut_caption_visual_line_height_multiplier(value) {
                     visual.line_height_multiplier = multiplier;
+                }
+            }
+            "text-align" => {
+                let text_align = match normalized_value.as_str() {
+                    "left" | "start" => Some(QiCutTextAlign::Left),
+                    "center" => Some(QiCutTextAlign::Center),
+                    "right" | "end" => Some(QiCutTextAlign::Right),
+                    _ => None,
+                };
+                if let Some(text_align) = text_align {
+                    visual.text_align = Some(text_align);
                 }
             }
             "color" => {
@@ -642,6 +656,7 @@ pub fn qicut_update_caption_visual_styles(
         && visual.font_size_px.is_none()
         && visual.font_stretch_percent.is_none()
         && visual.line_height_multiplier.is_none()
+        && visual.text_align.is_none()
         && text_color.is_none()
         && background_color.is_none()
         && visual.background_padding_x_em.is_none()
@@ -685,6 +700,14 @@ pub fn qicut_update_caption_visual_styles(
     }
     if let Some(line_height_multiplier) = visual.line_height_multiplier {
         declarations.push(format!("  line-height: {line_height_multiplier:.3};"));
+    }
+    if let Some(text_align) = visual.text_align {
+        let value = match text_align {
+            QiCutTextAlign::Left => "left",
+            QiCutTextAlign::Center => "center",
+            QiCutTextAlign::Right => "right",
+        };
+        declarations.push(format!("  text-align: {value};"));
     }
     if let Some(text_color) = text_color {
         declarations.push(format!("  color: {text_color};"));
