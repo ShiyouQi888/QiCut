@@ -469,6 +469,12 @@ fn qicut_helpers_supported(
         && (!expressions.contains("easeBack(")
             || script
                 .contains("consteaseBack=(x,s=1.9)=>(x<=0?0:x>=1?1:1+(s+1)*(x-1)**3+s*(x-1)**2)"))
+        && (!expressions.contains("inQuad(") || script.contains("constinQuad=(x)=>x*x"))
+        && (!expressions.contains("outQuad(") || script.contains("constoutQuad=(x)=>1-(1-x)*(1-x)"))
+        && (!expressions.contains("inCubic(") || script.contains("constinCubic=(x)=>x*x*x"))
+        && (!expressions.contains("outCubic(") || script.contains("constoutCubic=(x)=>1-(1-x)**3"))
+        && (!expressions.contains("inOut(")
+            || script.contains("constinOut=(x)=>(x<0.5?4*x*x*x:1-(-2*x+2)**3/2)"))
 }
 
 fn qicut_frame_body(input: &str) -> Option<&str> {

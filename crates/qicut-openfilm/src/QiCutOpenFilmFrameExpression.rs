@@ -169,6 +169,15 @@ fn qicut_math_function(name: &str, arguments: &[f64]) -> Option<f64> {
         ("easeOut", [value]) => Some(1.0 - (1.0 - value).powi(3)),
         ("easeBack", [value]) => Some(qicut_ease_back(*value, 1.9)),
         ("easeBack", [value, overshoot]) => Some(qicut_ease_back(*value, *overshoot)),
+        ("inQuad", [value]) => Some(value.powi(2)),
+        ("outQuad", [value]) => Some(1.0 - (1.0 - value).powi(2)),
+        ("inCubic", [value]) => Some(value.powi(3)),
+        ("outCubic", [value]) => Some(1.0 - (1.0 - value).powi(3)),
+        ("inOut", [value]) => Some(if *value < 0.5 {
+            4.0 * value.powi(3)
+        } else {
+            1.0 - (-2.0 * value + 2.0).powi(3) / 2.0
+        }),
         ("Math.atan2", [y, x]) => Some(y.atan2(*x)),
         ("Math.pow", [base, exponent]) => Some(base.powf(*exponent)),
         ("Math.imul", [left, right]) => {
