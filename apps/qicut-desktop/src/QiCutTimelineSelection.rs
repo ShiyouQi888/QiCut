@@ -232,6 +232,7 @@ pub(super) fn qicut_finish_timeline_marquee(cursor_x: i32, cursor_y: i32) {
         state.selected_clip_id = None;
         state.selected_clip_ids.clear();
         state.selected_caption_id = None;
+        state.selected_timeline_caption_ids.clear();
         let playhead_us = qicut_marquee_time_us(&marquee, cursor_x)
             .min(marquee.sequence_duration_us.saturating_sub(1));
         state.selected_track_id = Some(marquee.start_track_id.clone());
@@ -277,6 +278,7 @@ pub(super) fn qicut_finish_timeline_marquee(cursor_x: i32, cursor_y: i32) {
     });
     if !marquee.additive || !state.selected_clip_ids.is_empty() {
         state.selected_caption_id = None;
+        state.selected_timeline_caption_ids.clear();
     }
     state.status = if state.selected_clip_ids.is_empty() {
         "No clips in selection".to_owned()
@@ -305,7 +307,7 @@ pub(super) fn qicut_select_timeline_clips_side(direction: i8) -> Result<(), Stri
         .ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
     let sequence_id = state
         .selected_sequence_id
-        .as_deref()
+        .clone()
         .ok_or_else(|| "Select a sequence before selecting timeline clips".to_owned())?;
     let sequence = state
         .project
@@ -313,32 +315,116 @@ pub(super) fn qicut_select_timeline_clips_side(direction: i8) -> Result<(), Stri
         .and_then(|project| project.sequences.iter().find(|item| item.id == sequence_id))
         .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
     let playhead_us = state.playhead_us;
-    let clip_ids = sequence
-        .tracks
-        .iter()
-        .filter(|track| !track.locked)
-        .flat_map(|track| {
-            track.clips.iter().filter_map(move |clip| {
-                let duration_us = clip.timeline_duration_us()?;
-                let end_us = clip.start_us.checked_add(duration_us)?;
+    let mut side_items = Vec::<(usize, u64, bool, String, String)>::new();
+    for (track_index, track) in sequence.tracks.iter().enumerate() {
+        if track.locked {
+            continue;
+        }
+        for clip in &track.clips {
+            let Some(duration_us) = clip.timeline_duration_us() else {
+                continue;
+            };
+            let Some(end_us) = clip.start_us.checked_add(duration_us) else {
+                continue;
+            };
+            let intersects_side = if direction < 0 {
+                clip.start_us < playhead_us.saturating_sub(1_000)
+            } else {
+                end_us > playhead_us.saturating_add(1_000)
+            };
+            if intersects_side {
+                side_items.push((
+                    track_index,
+                    clip.start_us,
+                    false,
+                    track.id.clone(),
+                    clip.id.clone(),
+                ));
+            }
+        }
+        if track.kind == qicut_project::QiCutTrackKind::Captions {
+            for cue in &track.captions {
                 let intersects_side = if direction < 0 {
-                    clip.start_us < playhead_us.saturating_sub(1_000)
+                    cue.start_us < playhead_us.saturating_sub(1_000)
                 } else {
-                    end_us > playhead_us.saturating_add(1_000)
+                    cue.end_us > playhead_us.saturating_add(1_000)
                 };
-                intersects_side.then(|| (clip.id.clone(), track.id.clone()))
-            })
-        })
+                if intersects_side {
+                    side_items.push((
+                        track_index,
+                        cue.start_us,
+                        true,
+                        track.id.clone(),
+                        cue.id.clone(),
+                    ));
+                }
+            }
+        }
+    }
+    side_items.sort_by_key(|(track_index, start_us, is_caption, _, _)| {
+        (*track_index, *start_us, *is_caption)
+    });
+    let clip_ids = side_items
+        .iter()
+        .filter(|(_, _, is_caption, _, _)| !is_caption)
+        .map(|(_, _, _, _, id)| id.clone())
         .collect::<Vec<_>>();
-    let primary_clip_id = clip_ids.last().map(|(clip_id, _)| clip_id.clone());
-    let primary_track_id = clip_ids.last().map(|(_, track_id)| track_id.clone());
-    let count = clip_ids.len();
+    let caption_ids = side_items
+        .iter()
+        .filter(|(_, _, is_caption, _, _)| *is_caption)
+        .map(|(_, _, _, track_id, caption_id)| (track_id.clone(), caption_id.clone()))
+        .collect::<Vec<_>>();
+    let primary_clip_id = clip_ids.last().cloned();
+    let primary_clip_track_id = side_items
+        .iter()
+        .rev()
+        .find(|(_, _, is_caption, _, _)| !is_caption)
+        .map(|(_, _, _, track_id, _)| track_id.clone());
+    let primary_caption = caption_ids.last();
+    let caption_batch: Option<(String, String, Vec<String>)> =
+        if clip_ids.is_empty() && caption_ids.len() > 1 {
+            let first_track_id = &caption_ids[0].0;
+            caption_ids
+                .iter()
+                .all(|(track_id, _)| track_id == first_track_id)
+                .then(|| {
+                    (
+                        sequence_id.clone(),
+                        first_track_id.clone(),
+                        caption_ids
+                            .iter()
+                            .map(|(_, caption_id)| caption_id.clone())
+                            .collect::<Vec<_>>(),
+                    )
+                })
+        } else {
+            None
+        };
+    let primary_track_id = primary_clip_track_id.or_else(|| {
+        caption_batch
+            .as_ref()
+            .map(|(_, track_id, _)| track_id.clone())
+            .or_else(|| primary_caption.map(|(track_id, _)| track_id.clone()))
+    });
+    let primary_caption_id = if clip_ids.is_empty() {
+        caption_batch
+            .as_ref()
+            .and_then(|(_, _, caption_ids)| caption_ids.first().cloned())
+            .or_else(|| primary_caption.map(|(_, caption_id)| caption_id.clone()))
+    } else {
+        None
+    };
+    let clip_count = clip_ids.len();
+    let caption_count = caption_ids.len();
+    let total_count = clip_count + caption_count;
     qicut_editor::qicut_stop_playback_locked(&mut state);
     state.selected_timeline_transition_id = None;
-    state.selected_clip_ids = clip_ids.into_iter().map(|(clip_id, _)| clip_id).collect();
+    state.selected_clip_ids = clip_ids;
     state.selected_clip_id = primary_clip_id;
     state.selected_track_id = primary_track_id;
-    state.selected_caption_id = None;
+    state.selected_caption_id = primary_caption_id;
+    state.selected_caption_batch = caption_batch;
+    state.selected_timeline_caption_ids = caption_ids;
     state.timeline_speed_mode_clip_id = None;
     state.timeline_drag = None;
     state.timeline_caption_drag = None;
@@ -346,13 +432,16 @@ pub(super) fn qicut_select_timeline_clips_side(direction: i8) -> Result<(), Stri
     state.timeline_selected_keyframes.clear();
     state.timeline_marquee = None;
     state.timeline_snap_guide_us = None;
-    state.status = match (count, direction) {
-        (0, -1) => "No clips before the playhead".to_owned(),
-        (0, _) => "No clips after the playhead".to_owned(),
-        (1, -1) => "Selected the clip before the playhead".to_owned(),
-        (1, _) => "Selected the clip after the playhead".to_owned(),
-        (count, -1) => format!("Selected {count} clips before the playhead"),
-        (count, _) => format!("Selected {count} clips after the playhead"),
+    let side_name = if direction < 0 { "before" } else { "after" };
+    state.status = match (clip_count, caption_count) {
+        (0, 0) => format!("No clips or captions {side_name} the playhead"),
+        (1, 0) => format!("Selected the clip {side_name} the playhead"),
+        (count, 0) => format!("Selected {count} clips {side_name} the playhead"),
+        (0, 1) => format!("Selected the caption {side_name} the playhead"),
+        (0, count) => format!("Selected {count} captions {side_name} the playhead"),
+        _ => format!(
+            "Selected {total_count} timeline items ({clip_count} clips, {caption_count} captions) {side_name} the playhead"
+        ),
     };
     Ok(())
 }

@@ -156,8 +156,9 @@ use qicut_core::{
     QiCutMediaAssetInfo, QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions,
     QiCutMediaImportRequest, QiCutMediaTimelineImport, QiCutMutationResult, QiCutProjectStore,
     QiCutRippleTrimEdge, QiCutSavedTimelinePayload, QiCutTimelineClipKeyframesBatch,
-    QiCutTimelineClipboard, QiCutTimelineKeyframeMutation, QiCutTimelineKeyframeRef,
-    QiCutTimelinePasteMode, QiCutTrackCaptionBatch, QiCutTrackClipBatch, QiCutTrackTransitionBatch,
+    QiCutTimelineClipboard, QiCutTimelineDeleteMode, QiCutTimelineKeyframeMutation,
+    QiCutTimelineKeyframeRef, QiCutTimelinePasteMode, QiCutTrackCaptionBatch,
+    QiCutTrackCaptionDeleteBatch, QiCutTrackClipBatch, QiCutTrackTransitionBatch,
     QiCutUserMediaLocationStore, qicut_create_project_directory, qicut_plan_media_import_timeline,
     qicut_remap_saved_timeline, qicut_timeline_clipboard_with_captions,
 };
@@ -5183,6 +5184,36 @@ pub struct QiCutTimelineRippleDeleteClipsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTimelineCaptionDeleteBatchInput {
+    #[schemars(length(min = 1, max = 128))]
+    pub track_id: String,
+    #[schemars(length(min = 1, max = 4096))]
+    pub caption_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTimelineDeleteSelectionInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub sequence_id: String,
+    /// Selected clip IDs, up to 999. This can be empty when deleting captions only.
+    #[serde(default)]
+    #[schemars(length(max = 999))]
+    pub clip_ids: Vec<String>,
+    /// Selected caption cues grouped by captions track, with at most 4096 cue IDs total.
+    #[serde(default)]
+    #[schemars(length(max = 999))]
+    pub caption_batches: Vec<QiCutTimelineCaptionDeleteBatchInput>,
+    pub mode: QiCutTimelineDeleteMode,
+    /// Preserve host/rider linkage for deleted and shifted picture clips; defaults to true.
+    #[serde(default)]
+    pub linkage: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutTrackStateInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -8027,6 +8058,7 @@ impl QiCutMcpServer {
                 "timeline.detach_audio",
                 "timeline.cut_range",
                 "timeline.delete_clips",
+                "timeline.delete_selection",
                 "timeline.ripple_delete_clips",
                 "timeline.clipboard.get",
                 "timeline.clipboard.paste",
@@ -31714,8 +31746,45 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "timeline.delete_selection",
+        description = "Atomically delete a mixed selection of up to 999 clips and 4096 caption cues from one sequence in one undoable revision-checked mutation. Caption cues are grouped by captions track. mode=gap leaves timing gaps, mode=magnet closes only deleted main-video-track gaps, and mode=ripple closes deleted time spans on each affected track, including caption tracks, as far as the free room before surviving clips or cues allows. Occupied spans may close only partially or stay open. Linkage defaults to true for eligible picture and caption rides. Missing items, duplicate IDs, or locked affected tracks reject the whole selection."
+    )]
+    async fn timeline_delete_selection(
+        &self,
+        Parameters(input): Parameters<QiCutTimelineDeleteSelectionInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::DeleteTimelineSelection {
+            sequence_id: input.sequence_id,
+            clip_ids: input.clip_ids,
+            caption_batches: input
+                .caption_batches
+                .into_iter()
+                .map(|batch| QiCutTrackCaptionDeleteBatch {
+                    track_id: batch.track_id,
+                    caption_ids: batch.caption_ids,
+                })
+                .collect(),
+            mode: input.mode,
+            linkage: input.linkage.unwrap_or(true),
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
         name = "timeline.ripple_delete_clips",
-        description = "Atomically delete 1-999 clips from one sequence, expanding each selection to its link group and transition-linked source IDs, then close each deleted interval on its own unlocked track. Linkage defaults to true: eligible non-audio clips and caption cues riding a deleted main-track clip are deleted, while music/voice stay; remaining riders follow shifted footage and settle same-lane collisions. Set linkage=false to preserve rider positions. The expanded delete must fit within 999 clips. Rejects a ripple that would cut through an unselected clip. The revision-checked command is undoable and idempotent."
+        description = "Atomically delete 1-999 clips from one sequence, expanding each selection to its link group and transition-linked source IDs, then close each deleted interval on its own unlocked track by as much as neighboring clips allow. If an unselected clip occupies part of a deleted interval, the operation closes only the available gap before it and leaves the remaining time open. Linkage defaults to true: eligible non-audio clips and caption cues riding a deleted main-track clip are deleted, while music/voice stay; remaining riders follow shifted footage and settle same-lane collisions. Set linkage=false to preserve rider positions. The expanded delete must fit within 999 clips. The revision-checked command is undoable and idempotent."
     )]
     async fn timeline_ripple_delete_clips(
         &self,

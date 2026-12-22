@@ -10583,7 +10583,11 @@ unsafe fn qicut_draw_track_row(
             let cue_right = content_left
                 + ((visible_cue_end - layout.view_start_us) as f64 / layout.view_duration_us as f64
                     * layout.timeline_width) as i32;
-            let selected = Some(&cue.id) == state.selected_caption_id.as_ref();
+            let selected = Some(&cue.id) == state.selected_caption_id.as_ref()
+                || state
+                    .selected_timeline_caption_ids
+                    .iter()
+                    .any(|(track_id, caption_id)| track_id == &track.id && caption_id == &cue.id);
             let cue_color = if selected {
                 QICUT_CLIP_SELECTED
             } else {

@@ -120,12 +120,12 @@ use qicut_core::{
     QiCutEditCommand, QiCutFreezeFrameMode, QiCutFreezeFrameRequest, QiCutLinkedAssetRelink,
     QiCutMediaAssetInfo, QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions,
     QiCutMediaImportRequest, QiCutMutationResult, QiCutProjectStore, QiCutRippleTrimEdge,
-    QiCutTimelineClipboard, QiCutTimelineKeyframeRef, QiCutTimelinePasteMode,
-    QiCutTimelineRiderTrackPreview, QiCutUserMediaLocationStore,
-    qicut_clip_asset_replacement_available, qicut_plan_media_import_timeline,
-    qicut_plan_timeline_linkage_move, qicut_plan_timeline_magnet_move,
-    qicut_plan_timeline_rider_track_preview, qicut_resolve_timeline_magnet_insert_us,
-    qicut_timeline_clipboard_with_captions,
+    QiCutTimelineClipboard, QiCutTimelineDeleteMode, QiCutTimelineKeyframeRef,
+    QiCutTimelinePasteMode, QiCutTimelineRiderTrackPreview, QiCutTrackCaptionDeleteBatch,
+    QiCutUserMediaLocationStore, qicut_clip_asset_replacement_available,
+    qicut_plan_media_import_timeline, qicut_plan_timeline_linkage_move,
+    qicut_plan_timeline_magnet_move, qicut_plan_timeline_rider_track_preview,
+    qicut_resolve_timeline_magnet_insert_us, qicut_timeline_clipboard_with_captions,
 };
 use qicut_ipc::{
     QICUT_DESKTOP_IPC_SCHEMA_VERSION, QICUT_DESKTOP_PLAYBACK_SOLO_TRACK_LIMIT,
@@ -1058,6 +1058,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) composition_layer_animation_target: bool,
     pub(super) selected_caption_id: Option<String>,
     pub(super) selected_caption_batch: Option<(String, String, Vec<String>)>,
+    pub(super) selected_timeline_caption_ids: Vec<(String, String)>,
     pub(super) selected_review_annotation_id: Option<String>,
     pub(super) selected_review_reply_id: Option<String>,
     pub(super) review_panel_open: bool,
@@ -2643,6 +2644,22 @@ fn qicut_accept_external_project(
         })
     }) {
         state.selected_caption_id = None;
+        state.selected_timeline_caption_ids.clear();
+    }
+    if let Some(sequence) = sequence {
+        state
+            .selected_timeline_caption_ids
+            .retain(|(track_id, caption_id)| {
+                sequence.tracks.iter().any(|track| {
+                    track.id == *track_id
+                        && track
+                            .captions
+                            .iter()
+                            .any(|caption| caption.id == *caption_id)
+                })
+            });
+    } else {
+        state.selected_timeline_caption_ids.clear();
     }
     if state
         .selected_review_annotation_id
@@ -5677,6 +5694,7 @@ pub(super) fn qicut_toggle_review_panel() {
             state.selected_clip_id = None;
             state.selected_clip_ids.clear();
             state.selected_caption_id = None;
+            state.selected_timeline_caption_ids.clear();
             state.review_region_drag = None;
             state.review_region_preview = None;
         }
@@ -5713,6 +5731,7 @@ pub(super) fn qicut_toggle_canvas_panel() {
             state.selected_clip_id = None;
             state.selected_clip_ids.clear();
             state.selected_caption_id = None;
+            state.selected_timeline_caption_ids.clear();
         }
         state.status = if state.canvas_panel_open {
             "Canvas workspace opened".to_owned()
@@ -9247,6 +9266,7 @@ pub(super) fn qicut_create_review_annotation() -> Result<(), String> {
         state.selected_clip_id = None;
         state.selected_clip_ids.clear();
         state.selected_caption_id = None;
+        state.selected_timeline_caption_ids.clear();
         let note_count = state.project.as_ref().map_or(0, |project| {
             project
                 .review_annotations
@@ -9283,6 +9303,7 @@ pub(super) fn qicut_select_review_annotation(annotation_id: String) -> Result<u6
     state.selected_clip_ids.clear();
     state.selected_timeline_marker_id = None;
     state.selected_caption_id = None;
+    state.selected_timeline_caption_ids.clear();
     state.review_region_drag = None;
     state.review_region_preview = None;
     state.playhead_us = start_us;
@@ -9847,6 +9868,7 @@ fn qicut_switch_sequence_by_id(sequence_id: &str) -> Result<(), String> {
     state.selected_clip_ids.clear();
     state.selected_timeline_marker_id = None;
     state.selected_caption_id = None;
+    state.selected_timeline_caption_ids.clear();
     state.selected_review_annotation_id = None;
     state.review_annotation_scroll = 0;
     state.review_region_drag = None;
@@ -9878,6 +9900,7 @@ pub(super) fn qicut_set_playhead(playhead_us: u64) {
         state.timeline_marquee = None;
         state.timeline_scrub = None;
         state.selected_caption_id = None;
+        state.selected_timeline_caption_ids.clear();
         state.status = format!("Playhead: {:.3} seconds", playhead_us as f64 / 1_000_000.0);
     }
 }
@@ -10716,6 +10739,7 @@ pub(super) fn qicut_select_timeline_context_clip(track_id: String, clip_id: Stri
     state.selected_clip_id = Some(clip_id.clone());
     state.selected_track_id = Some(track_id);
     state.selected_caption_id = None;
+    state.selected_timeline_caption_ids.clear();
     state.timeline_drag = None;
     state.timeline_caption_drag = None;
     state.timeline_keyframe_drag = None;
@@ -10739,6 +10763,7 @@ pub(super) fn qicut_select_track(track_id: String, preserve_clip_selection: bool
             state.selected_clip_ids.clear();
         }
         state.selected_caption_id = None;
+        state.selected_timeline_caption_ids.clear();
     }
 }
 
@@ -10786,6 +10811,7 @@ pub(super) fn qicut_select_clip_keyframe(
     state.selected_clip_id = Some(clip_id.clone());
     state.selected_clip_ids = vec![clip_id];
     state.selected_caption_id = None;
+    state.selected_timeline_caption_ids.clear();
     state.playhead_us = playhead_us;
     state.timeline_drag = None;
     state.timeline_caption_drag = None;
@@ -11308,6 +11334,7 @@ pub(super) fn qicut_begin_timeline_audio_gain_drag(start: QiCutTimelineAudioGain
     state.selected_clip_id = Some(start.clip_id.clone());
     state.selected_clip_ids = vec![start.clip_id.clone()];
     state.selected_caption_id = None;
+    state.selected_timeline_caption_ids.clear();
     state.timeline_audio_gain_drag = Some(QiCutTimelineAudioGainDrag {
         sequence_id,
         track_id: start.track_id,
@@ -11672,6 +11699,9 @@ pub(super) fn qicut_cancel_timeline_fade_drag() {
 
 pub(super) fn qicut_clear_deleted_caption_selection(caption_ids: &[String]) {
     if let Some(mut state) = qicut_lock_state() {
+        state
+            .selected_timeline_caption_ids
+            .retain(|(_, selected_id)| !caption_ids.iter().any(|id| id == selected_id));
         if state
             .selected_caption_batch
             .as_ref()
@@ -11692,7 +11722,11 @@ pub(super) fn qicut_clear_deleted_caption_selection(caption_ids: &[String]) {
                     .any(|caption_id| caption_id == selected_id)
             })
         {
-            state.selected_caption_id = None;
+            let next = state.selected_timeline_caption_ids.first().cloned();
+            state.selected_caption_id = next.as_ref().map(|(_, caption_id)| caption_id.clone());
+            if let Some((track_id, _)) = next {
+                state.selected_track_id = Some(track_id);
+            }
         }
     }
 }
@@ -11700,6 +11734,7 @@ pub(super) fn qicut_clear_deleted_caption_selection(caption_ids: &[String]) {
 pub(super) fn qicut_select_caption(caption_id: String, start_us: u64) {
     if let Some(mut state) = qicut_lock_state() {
         state.selected_caption_batch = None;
+        state.selected_timeline_caption_ids.clear();
         state.selected_caption_id = Some(caption_id);
         state.selected_clip_id = None;
         state.selected_clip_ids.clear();
@@ -11769,6 +11804,7 @@ pub(super) fn qicut_begin_caption_timeline_drag(start: QiCutCaptionTimelineDragS
     state.selected_sequence_id = Some(start.sequence_id.clone());
     state.selected_track_id = Some(start.track_id.clone());
     state.selected_caption_batch = None;
+    state.selected_timeline_caption_ids.clear();
     state.selected_caption_id = Some(start.caption_id);
     state.selected_clip_id = None;
     state.selected_clip_ids.clear();
@@ -12368,6 +12404,10 @@ pub(super) fn qicut_select_caption_batch_for_visual_style(
     state.selected_sequence_id = Some(sequence_id.clone());
     state.selected_track_id = Some(track_id.clone());
     state.selected_caption_id = caption_ids.first().cloned();
+    state.selected_timeline_caption_ids = caption_ids
+        .iter()
+        .map(|caption_id| (track_id.clone(), caption_id.clone()))
+        .collect();
     state.selected_caption_batch = Some((sequence_id, track_id, caption_ids));
     state.selected_clip_id = None;
     state.selected_clip_ids.clear();
@@ -13428,6 +13468,7 @@ pub(super) fn qicut_create_caption_at_playhead() -> Result<(), String> {
         state.selected_clip_id = None;
         state.selected_clip_ids.clear();
         state.selected_caption_batch = None;
+        state.selected_timeline_caption_ids.clear();
         state.selected_caption_id = Some(caption_id);
     }
     Ok(())
@@ -13511,6 +13552,7 @@ pub(super) fn qicut_create_caption_at_track_time(
         state.selected_clip_id = None;
         state.selected_clip_ids.clear();
         state.selected_caption_batch = None;
+        state.selected_timeline_caption_ids.clear();
         state.selected_caption_id = Some(caption_id);
         state.playhead_us = start_us;
     }
@@ -13617,6 +13659,7 @@ pub(super) fn qicut_create_track(kind: QiCutTrackKind) -> Result<(), String> {
         state.selected_clip_id = None;
         state.selected_clip_ids.clear();
         state.selected_caption_id = None;
+        state.selected_timeline_caption_ids.clear();
     }
     Ok(())
 }
@@ -13791,6 +13834,7 @@ pub(super) fn qicut_toggle_visible_track_state(
         state.selected_clip_id = None;
         state.selected_clip_ids.clear();
         state.selected_caption_id = None;
+        state.selected_timeline_caption_ids.clear();
     }
     Ok(())
 }
@@ -14021,6 +14065,7 @@ pub(super) fn qicut_add_track_above_visible_row(
         state.selected_clip_id = None;
         state.selected_clip_ids.clear();
         state.selected_caption_id = None;
+        state.selected_timeline_caption_ids.clear();
     }
     Ok(())
 }
@@ -14081,6 +14126,7 @@ pub(super) fn qicut_delete_visible_track(visible_row: usize) -> Result<(), Strin
         state.selected_clip_id = None;
         state.selected_clip_ids.clear();
         state.selected_caption_id = None;
+        state.selected_timeline_caption_ids.clear();
     }
     Ok(())
 }
@@ -14801,6 +14847,7 @@ fn qicut_add_asset_clip_to_track(
         state.selected_clip_id = Some(clip_id.clone());
         state.selected_clip_ids = vec![clip_id];
         state.selected_caption_id = None;
+        state.selected_timeline_caption_ids.clear();
     }
     Ok(())
 }
@@ -15117,6 +15164,7 @@ fn qicut_reset_selection_after_history() {
         state.selected_clip_id = None;
         state.selected_clip_ids.clear();
         state.selected_caption_id = None;
+        state.selected_timeline_caption_ids.clear();
         state.timeline_drag = None;
         state.timeline_caption_drag = None;
         state.timeline_marquee = None;
@@ -15188,6 +15236,7 @@ pub(super) fn qicut_delete_selected_track() -> Result<(), String> {
         state.selected_clip_id = None;
         state.selected_clip_ids.clear();
         state.selected_caption_id = None;
+        state.selected_timeline_caption_ids.clear();
     }
     Ok(())
 }
@@ -15589,6 +15638,7 @@ pub(super) fn qicut_begin_clip_drag(drag_start: QiCutTimelineDragStart) -> bool 
             };
         }
         state.selected_caption_id = None;
+        state.selected_timeline_caption_ids.clear();
         state.timeline_scrub = None;
         state.playhead_us = drag_start.start_us;
         let snap_enabled = state.timeline_snap_enabled;
@@ -16853,6 +16903,7 @@ pub(super) fn qicut_begin_timeline_scrub(
         state.timeline_caption_drag = None;
         state.timeline_marquee = None;
         state.selected_caption_id = None;
+        state.selected_timeline_caption_ids.clear();
         state.timeline_scrub = Some(QiCutTimelineScrub {
             timeline_left,
             timeline_width_px,
@@ -17328,6 +17379,7 @@ pub(super) fn qicut_begin_timeline_range_drag(start: QiCutTimelineRangeDragStart
         state.timeline_caption_drag = None;
         state.timeline_marquee = None;
         state.selected_caption_id = None;
+        state.selected_timeline_caption_ids.clear();
         let anchor_us = qicut_timeline_range_time_at_x(
             cursor_x,
             timeline_left,
@@ -18906,6 +18958,7 @@ fn qicut_paste_timeline_clipboard(
     state.selected_clip_id = pasted_ids.last().cloned();
     state.selected_clip_ids = pasted_ids;
     state.selected_caption_id = None;
+    state.selected_timeline_caption_ids.clear();
     state.playhead_us = at_us;
     if let Some(project) = state.project.as_ref()
         && let Some(clip_id) = state.selected_clip_id.as_deref()
@@ -19241,6 +19294,59 @@ pub(super) fn qicut_cut_marked_timeline_range() -> Result<(), String> {
 
 fn qicut_delete_selected_clip_with_ripple(ripple: bool) -> Result<(), String> {
     let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if !state.selected_timeline_caption_ids.is_empty() {
+        let sequence_id = state
+            .selected_sequence_id
+            .clone()
+            .ok_or_else(|| "Select a sequence before deleting timeline items".to_owned())?;
+        let mut caption_groups = BTreeMap::<String, Vec<String>>::new();
+        for (track_id, caption_id) in &state.selected_timeline_caption_ids {
+            caption_groups
+                .entry(track_id.clone())
+                .or_default()
+                .push(caption_id.clone());
+        }
+        let caption_count = state.selected_timeline_caption_ids.len();
+        let clip_ids = state.selected_clip_ids.clone();
+        let magnet_enabled = state.timeline_magnet_enabled;
+        let linkage_enabled = state.timeline_linkage_enabled;
+        drop(state);
+        let caption_batches = caption_groups
+            .into_iter()
+            .map(|(track_id, caption_ids)| QiCutTrackCaptionDeleteBatch {
+                track_id,
+                caption_ids,
+            })
+            .collect();
+        let mode = if ripple {
+            QiCutTimelineDeleteMode::Ripple
+        } else if magnet_enabled {
+            QiCutTimelineDeleteMode::Magnet
+        } else {
+            QiCutTimelineDeleteMode::Gap
+        };
+        qicut_apply_command(
+            QiCutEditCommand::DeleteTimelineSelection {
+                sequence_id,
+                clip_ids: clip_ids.clone(),
+                caption_batches,
+                mode,
+                linkage: linkage_enabled,
+            },
+            format!(
+                "Deleted {} clips and {caption_count} captions",
+                clip_ids.len()
+            ),
+        )?;
+        if let Some(mut state) = qicut_lock_state() {
+            state.selected_clip_id = None;
+            state.selected_clip_ids.clear();
+            state.selected_caption_id = None;
+            state.selected_caption_batch = None;
+            state.selected_timeline_caption_ids.clear();
+        }
+        return Ok(());
+    }
     if let Some(caption_id) = state.selected_caption_id.clone() {
         let sequence_id = state
             .selected_sequence_id
@@ -19261,6 +19367,7 @@ fn qicut_delete_selected_clip_with_ripple(ripple: bool) -> Result<(), String> {
         )?;
         if let Some(mut state) = qicut_lock_state() {
             state.selected_caption_id = None;
+            state.selected_timeline_caption_ids.clear();
         }
         return Ok(());
     }
@@ -19324,6 +19431,7 @@ fn qicut_delete_selected_clip_with_ripple(ripple: bool) -> Result<(), String> {
         state.selected_clip_id = None;
         state.selected_clip_ids.clear();
         state.selected_caption_id = None;
+        state.selected_timeline_caption_ids.clear();
     }
     Ok(())
 }
@@ -22719,6 +22827,7 @@ pub(super) fn qicut_complete_color_shot_pick(
     state.selected_clip_id = Some(source_clip_id.clone());
     state.selected_clip_ids = vec![source_clip_id, target.clip_id.clone()];
     state.selected_caption_id = None;
+    state.selected_timeline_caption_ids.clear();
     state.timeline_selected_keyframes.clear();
     state.timeline_drag = None;
     state.timeline_caption_drag = None;
@@ -22774,6 +22883,7 @@ pub(super) fn qicut_prepare_color_shot_copy_all() -> Result<(), String> {
         .chain(target_clip_ids.iter().cloned())
         .collect();
     state.selected_caption_id = None;
+    state.selected_timeline_caption_ids.clear();
     state.timeline_selected_keyframes.clear();
     state.timeline_drag = None;
     state.timeline_caption_drag = None;
@@ -22851,6 +22961,7 @@ pub(super) fn qicut_select_color_shot(clip_id: String, additive: bool) -> Result
         state.selected_clip_ids = vec![clip_id];
     }
     state.selected_caption_id = None;
+    state.selected_timeline_caption_ids.clear();
     state.timeline_selected_keyframes.clear();
     state.timeline_drag = None;
     state.timeline_caption_drag = None;
@@ -35777,6 +35888,7 @@ fn qicut_finish_operation_for_manifest(
                         state.selected_clip_id = None;
                         state.selected_clip_ids.clear();
                         state.selected_caption_id = None;
+                        state.selected_timeline_caption_ids.clear();
                     }
                     if let Some(clip_id) = result.selected_clip_id {
                         state.selected_clip_id = Some(clip_id.clone());

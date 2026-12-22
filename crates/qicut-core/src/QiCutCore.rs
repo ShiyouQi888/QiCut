@@ -119,6 +119,7 @@ const QICUT_PROJECT_LOCK_FILE_NAME: &str = "QiCut-Project.lock";
 const QICUT_HISTORY_SCHEMA_VERSION: u32 = 1;
 const QICUT_TRANSACTION_SCHEMA_VERSION: u32 = 1;
 const QICUT_EDIT_CLIP_BATCH_LIMIT: usize = 999;
+const QICUT_TIMELINE_RIPPLE_TOUCH_US: u64 = 1_000;
 const QICUT_TIMELINE_CLIPBOARD_BYTE_LIMIT: usize = 16 << 20;
 const QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT: usize = 32;
 
@@ -152,6 +153,14 @@ pub struct QiCutMediaImportRequest {
 pub enum QiCutFreezeFrameMode {
     Insert,
     Overwrite,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutTimelineDeleteMode {
+    Gap,
+    Magnet,
+    Ripple,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -832,6 +841,14 @@ pub enum QiCutEditCommand {
         #[serde(default = "qicut_linkage_enabled_default")]
         linkage: bool,
     },
+    DeleteTimelineSelection {
+        sequence_id: String,
+        clip_ids: Vec<String>,
+        caption_batches: Vec<QiCutTrackCaptionDeleteBatch>,
+        mode: QiCutTimelineDeleteMode,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
+    },
     MagnetDeleteClips {
         sequence_id: String,
         clip_ids: Vec<String>,
@@ -1387,6 +1404,13 @@ pub struct QiCutTrackCaptionBatch {
     pub language: Option<String>,
     #[serde(default)]
     pub label: Option<String>,
+}
+
+/// Caption cue IDs removed from one captions track as part of a mixed timeline selection.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct QiCutTrackCaptionDeleteBatch {
+    pub track_id: String,
+    pub caption_ids: Vec<String>,
 }
 
 /// One supported paired transition to apply after imported clips have been appended.
@@ -7781,6 +7805,20 @@ fn apply_command(
             }
             Ok(changed_ids)
         }
+        QiCutEditCommand::DeleteTimelineSelection {
+            sequence_id,
+            clip_ids,
+            caption_batches,
+            mode,
+            linkage,
+        } => qicut_delete_timeline_selection(
+            project,
+            &sequence_id,
+            &clip_ids,
+            &caption_batches,
+            mode,
+            linkage,
+        ),
         QiCutEditCommand::MagnetDeleteClips {
             sequence_id,
             clip_ids,
@@ -15324,7 +15362,7 @@ fn qicut_apply_clip_ripple_deletes(
         let mut merged = Vec::<(u64, u64)>::with_capacity(spans.len());
         for (start_us, end_us) in spans.drain(..) {
             if let Some(last) = merged.last_mut()
-                && start_us <= last.1
+                && start_us <= last.1.saturating_add(QICUT_TIMELINE_RIPPLE_TOUCH_US)
             {
                 last.1 = last.1.max(end_us);
             } else {
@@ -15343,48 +15381,51 @@ fn qicut_apply_clip_ripple_deletes(
         let Some(spans) = spans_by_track.get(&track.id) else {
             continue;
         };
-        for clip in &mut track.clips {
-            if requested_ids.contains(clip.id.as_str()) {
+        track
+            .clips
+            .retain(|clip| !requested_ids.contains(clip.id.as_str()));
+        for (span_start_us, span_end_us) in spans.iter().rev() {
+            let requested_shift_us = span_end_us - span_start_us;
+            let ripple_point_us = span_end_us.saturating_sub(QICUT_TIMELINE_RIPPLE_TOUCH_US);
+            let mut floor_us = 0_u64;
+            let mut first_after_us = None::<u64>;
+            for clip in &track.clips {
+                if clip.start_us >= ripple_point_us {
+                    first_after_us = Some(
+                        first_after_us.map_or(clip.start_us, |first| first.min(clip.start_us)),
+                    );
+                } else {
+                    let duration_us = clip.timeline_duration_us().ok_or_else(|| {
+                        QiCutCoreError::InvalidOperation(format!(
+                            "clip '{}' has an invalid timeline duration",
+                            clip.id
+                        ))
+                    })?;
+                    let end_us = clip.start_us.checked_add(duration_us).ok_or_else(|| {
+                        QiCutCoreError::InvalidOperation(format!(
+                            "clip '{}' timeline end overflows",
+                            clip.id
+                        ))
+                    })?;
+                    floor_us = floor_us.max(end_us);
+                }
+            }
+            let available_room_us = first_after_us
+                .map(|first| first.saturating_sub(floor_us))
+                .unwrap_or(requested_shift_us);
+            let shift_us = requested_shift_us.min(available_room_us);
+            if shift_us == 0 {
                 continue;
             }
-            let duration_us = clip.timeline_duration_us().ok_or_else(|| {
-                QiCutCoreError::InvalidOperation(format!(
-                    "clip '{}' has an invalid timeline duration",
-                    clip.id
-                ))
-            })?;
-            let end_us = clip.start_us.checked_add(duration_us).ok_or_else(|| {
-                QiCutCoreError::InvalidOperation(format!(
-                    "clip '{}' timeline end overflows",
-                    clip.id
-                ))
-            })?;
-            let mut shift_us = 0_u64;
-            for (span_start_us, span_end_us) in spans {
-                if end_us <= *span_start_us {
-                    break;
-                }
-                if clip.start_us >= *span_end_us {
-                    shift_us = shift_us
-                        .checked_add(span_end_us - span_start_us)
-                        .ok_or_else(|| {
-                            QiCutCoreError::InvalidOperation(
-                                "ripple delete duration exceeds the timeline range".to_owned(),
-                            )
-                        })?;
-                } else {
-                    return Err(QiCutCoreError::InvalidOperation(format!(
-                        "ripple delete span intersects unselected clip '{}'; select or trim it first",
-                        clip.id
-                    )));
-                }
+            if track.locked {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "ripple delete would move clips on locked track: {}",
+                    track.id
+                )));
             }
-            if shift_us > 0 {
-                if track.locked {
-                    return Err(QiCutCoreError::InvalidOperation(format!(
-                        "ripple delete would move clips on locked track: {}",
-                        track.id
-                    )));
+            for clip in &mut track.clips {
+                if clip.start_us < ripple_point_us {
+                    continue;
                 }
                 clip.start_us = clip.start_us.checked_sub(shift_us).ok_or_else(|| {
                     QiCutCoreError::InvalidOperation(format!(
@@ -15395,9 +15436,271 @@ fn qicut_apply_clip_ripple_deletes(
                 changed_ids.push(clip.id.clone());
             }
         }
+    }
+    Ok(changed_ids)
+}
+
+fn qicut_delete_timeline_selection(
+    project: &mut QiCutProject,
+    sequence_id: &str,
+    clip_ids: &[String],
+    caption_batches: &[QiCutTrackCaptionDeleteBatch],
+    mode: QiCutTimelineDeleteMode,
+    linkage: bool,
+) -> Result<Vec<String>, QiCutCoreError> {
+    let caption_count = caption_batches
+        .iter()
+        .try_fold(0_usize, |count, batch| {
+            count.checked_add(batch.caption_ids.len())
+        })
+        .ok_or_else(|| {
+            QiCutCoreError::InvalidOperation("caption selection is too large".to_owned())
+        })?;
+    if clip_ids.is_empty() && caption_count == 0 {
+        return Err(QiCutCoreError::InvalidOperation(
+            "timeline selection must contain at least one clip or caption cue".to_owned(),
+        ));
+    }
+    if clip_ids.len() > QICUT_EDIT_CLIP_BATCH_LIMIT {
+        return Err(QiCutCoreError::InvalidOperation(format!(
+            "timeline clip selection must contain at most {QICUT_EDIT_CLIP_BATCH_LIMIT} clips"
+        )));
+    }
+    if caption_batches.len() > QICUT_EDIT_CLIP_BATCH_LIMIT || caption_count > 4_096 {
+        return Err(QiCutCoreError::InvalidOperation(
+            "timeline caption selection must contain at most 4096 cues across at most 999 tracks"
+                .to_owned(),
+        ));
+    }
+
+    let mut unique_clip_ids = HashSet::with_capacity(clip_ids.len());
+    if clip_ids
+        .iter()
+        .any(|clip_id| !unique_clip_ids.insert(clip_id.as_str()))
+    {
+        return Err(QiCutCoreError::InvalidOperation(
+            "timeline selection contains a duplicate clip ID".to_owned(),
+        ));
+    }
+    let mut unique_track_ids = HashSet::with_capacity(caption_batches.len());
+    let mut caption_spans = HashMap::<String, Vec<(u64, u64)>>::new();
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.to_owned()))?;
+    for clip_id in clip_ids {
+        let track = sequence
+            .tracks
+            .iter()
+            .find(|track| track.clips.iter().any(|clip| clip.id == *clip_id))
+            .ok_or_else(|| QiCutCoreError::NotFound(clip_id.clone()))?;
+        if track.locked {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "track is locked: {}",
+                track.id
+            )));
+        }
+    }
+    for batch in caption_batches {
+        if batch.caption_ids.is_empty() {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "caption delete batch is empty for track {}",
+                batch.track_id
+            )));
+        }
+        if !unique_track_ids.insert(batch.track_id.as_str()) {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "caption delete selection contains track more than once: {}",
+                batch.track_id
+            )));
+        }
+        let track = sequence
+            .tracks
+            .iter()
+            .find(|track| track.id == batch.track_id)
+            .ok_or_else(|| QiCutCoreError::NotFound(batch.track_id.clone()))?;
+        if track.kind != QiCutTrackKind::Captions {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "track {} is not a captions track",
+                track.id
+            )));
+        }
+        if track.locked {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "track is locked: {}",
+                track.id
+            )));
+        }
+        let mut unique_caption_ids = HashSet::with_capacity(batch.caption_ids.len());
+        let mut spans = Vec::with_capacity(batch.caption_ids.len());
+        for caption_id in &batch.caption_ids {
+            if !unique_caption_ids.insert(caption_id.as_str()) {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "caption delete selection repeats cue ID {caption_id} on track {}",
+                    batch.track_id
+                )));
+            }
+            let cue = track
+                .captions
+                .iter()
+                .find(|cue| cue.id == *caption_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(caption_id.clone()))?;
+            if mode == QiCutTimelineDeleteMode::Ripple {
+                if cue.end_us <= cue.start_us {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "caption cue '{}' has an invalid timeline duration",
+                        cue.id
+                    )));
+                }
+                spans.push((cue.start_us, cue.end_us));
+            }
+        }
+        if mode == QiCutTimelineDeleteMode::Ripple {
+            spans.sort_unstable();
+            let mut merged = Vec::<(u64, u64)>::with_capacity(spans.len());
+            for (start_us, end_us) in spans {
+                if let Some(last) = merged.last_mut()
+                    && start_us <= last.1.saturating_add(QICUT_TIMELINE_RIPPLE_TOUCH_US)
+                {
+                    last.1 = last.1.max(end_us);
+                } else {
+                    merged.push((start_us, end_us));
+                }
+            }
+            caption_spans.insert(batch.track_id.clone(), merged);
+        }
+    }
+
+    let mut changed_ids = qicut_apply_timeline_caption_deletes(
+        project,
+        sequence_id,
+        caption_batches,
+        &caption_spans,
+    )?;
+    if !clip_ids.is_empty() {
+        let (expanded_clip_ids, rides) =
+            qicut_plan_linked_clip_deletes(project, sequence_id, clip_ids, linkage)?;
+        changed_ids.extend(
+            qicut_timeline_transitions::qicut_remove_transitions_referencing_clips(
+                project,
+                &expanded_clip_ids,
+            )?,
+        );
+        match mode {
+            QiCutTimelineDeleteMode::Gap => changed_ids.extend(qicut_apply_clip_deletes(
+                project,
+                sequence_id.to_owned(),
+                expanded_clip_ids.clone(),
+            )?),
+            QiCutTimelineDeleteMode::Magnet => {
+                changed_ids.extend(qicut_timeline_magnet::qicut_apply_clip_magnet_deletes(
+                    project,
+                    sequence_id.to_owned(),
+                    expanded_clip_ids.clone(),
+                )?);
+            }
+            QiCutTimelineDeleteMode::Ripple => changed_ids.extend(qicut_apply_clip_ripple_deletes(
+                project,
+                sequence_id.to_owned(),
+                expanded_clip_ids.clone(),
+            )?),
+        }
+        if linkage {
+            if mode != QiCutTimelineDeleteMode::Gap {
+                changed_ids.extend(qicut_carry_rides_after_delete(
+                    project,
+                    sequence_id,
+                    &expanded_clip_ids,
+                    &rides.clip_rides,
+                )?);
+            }
+            changed_ids.extend(qicut_carry_caption_rides_after_delete(
+                project,
+                sequence_id,
+                &expanded_clip_ids,
+                &rides.caption_rides,
+            )?);
+        }
+    }
+    let mut seen_ids = HashSet::with_capacity(changed_ids.len());
+    changed_ids.retain(|id| seen_ids.insert(id.clone()));
+    Ok(changed_ids)
+}
+
+fn qicut_apply_timeline_caption_deletes(
+    project: &mut QiCutProject,
+    sequence_id: &str,
+    caption_batches: &[QiCutTrackCaptionDeleteBatch],
+    spans_by_track: &HashMap<String, Vec<(u64, u64)>>,
+) -> Result<Vec<String>, QiCutCoreError> {
+    if caption_batches.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sequence = project
+        .sequences
+        .iter_mut()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.to_owned()))?;
+    let mut changed_ids = Vec::new();
+    for batch in caption_batches {
+        let track = sequence
+            .tracks
+            .iter_mut()
+            .find(|track| track.id == batch.track_id)
+            .ok_or_else(|| QiCutCoreError::NotFound(batch.track_id.clone()))?;
+        let deleted_ids = batch
+            .caption_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<HashSet<_>>();
+        changed_ids.push(track.id.clone());
+        changed_ids.extend(batch.caption_ids.iter().cloned());
         track
-            .clips
-            .retain(|clip| !requested_ids.contains(clip.id.as_str()));
+            .captions
+            .retain(|cue| !deleted_ids.contains(cue.id.as_str()));
+        if let Some(spans) = spans_by_track.get(&track.id) {
+            for (span_start_us, span_end_us) in spans.iter().rev() {
+                let requested_shift_us = span_end_us - span_start_us;
+                let ripple_point_us = span_end_us.saturating_sub(QICUT_TIMELINE_RIPPLE_TOUCH_US);
+                let mut floor_us = 0_u64;
+                let mut first_after_us = None::<u64>;
+                for cue in &mut track.captions {
+                    if cue.start_us >= ripple_point_us {
+                        first_after_us = Some(
+                            first_after_us.map_or(cue.start_us, |first| first.min(cue.start_us)),
+                        );
+                    } else {
+                        floor_us = floor_us.max(cue.end_us);
+                    }
+                }
+                let available_room_us = first_after_us
+                    .map(|first| first.saturating_sub(floor_us))
+                    .unwrap_or(requested_shift_us);
+                let shift_us = requested_shift_us.min(available_room_us);
+                if shift_us == 0 {
+                    continue;
+                }
+                for cue in &mut track.captions {
+                    if cue.start_us < ripple_point_us {
+                        continue;
+                    }
+                    cue.start_us = cue.start_us.checked_sub(shift_us).ok_or_else(|| {
+                        QiCutCoreError::InvalidOperation(format!(
+                            "ripple delete would move caption cue '{}' before the sequence start",
+                            cue.id
+                        ))
+                    })?;
+                    cue.end_us = cue.end_us.checked_sub(shift_us).ok_or_else(|| {
+                        QiCutCoreError::InvalidOperation(format!(
+                            "ripple delete would move caption cue '{}' before the sequence start",
+                            cue.id
+                        ))
+                    })?;
+                    changed_ids.push(cue.id.clone());
+                }
+            }
+        }
     }
     Ok(changed_ids)
 }
