@@ -2401,7 +2401,7 @@ impl QiCutOpenFilmImporter {
                 );
                 continue;
             }
-            let flattened_group = qicut_page_flattenable_single_child_animation_group(
+            let mut flattened_group = qicut_page_flattenable_single_child_animation_group(
                 node_index,
                 &page.nodes,
                 &css_node_styles,
@@ -2409,6 +2409,57 @@ impl QiCutOpenFilmImporter {
                 &layout_font_database,
                 &layer_visual,
             );
+            let mut flattened_group_effects = Vec::new();
+            if let Some(group) = flattened_group {
+                let group_node = &page.nodes[group.node_index];
+                let group_declarations = &css_node_styles[group.node_index];
+                if let Some(filter) = qicut_page_css_value(group_declarations, "filter")
+                    && !filter.trim().eq_ignore_ascii_case("none")
+                {
+                    if filter.to_ascii_lowercase().contains("openfilm-mask-stroke") {
+                        flattened_group = None;
+                        qicut_push_diagnostic(
+                            &mut page.diagnostics,
+                            "page_group_filter_not_imported",
+                            group_node.element.line,
+                            "A CSS group filter URL mask cannot be flattened into a single child layer.",
+                        );
+                    } else {
+                        let mut filter_diagnostics = Vec::new();
+                        let group_font_size = qicut_page_computed_font_size_px(
+                            group.node_index,
+                            &page.nodes,
+                            &css_node_styles,
+                            (page_width, page_height),
+                        )
+                        .unwrap_or(16.0);
+                        let effects = qicut_parse_css_filter_effects(
+                            filter,
+                            group_declarations,
+                            &group_node.element,
+                            &mut filter_diagnostics,
+                            group_font_size,
+                            (page_width, page_height),
+                        );
+                        if filter_diagnostics.is_empty()
+                            && layer_visual.effects.len().saturating_add(effects.len()) <= 64
+                        {
+                            flattened_group_effects = effects;
+                        } else {
+                            flattened_group = None;
+                            page.diagnostics.extend(filter_diagnostics);
+                            if layer_visual.effects.len().saturating_add(effects.len()) > 64 {
+                                qicut_push_diagnostic(
+                                    &mut page.diagnostics,
+                                    "page_group_filter_not_imported",
+                                    group_node.element.line,
+                                    "The single-child CSS group filter exceeds the native 64-effect limit and was omitted.",
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             let child_static_opacity = layer_visual.opacity;
             if let Some(group) = flattened_group {
                 layer_visual.x_px = group.child_box.0;
@@ -2794,6 +2845,24 @@ impl QiCutOpenFilmImporter {
                             track
                         },
                     ));
+                }
+            }
+            if !flattened_group_effects.is_empty() {
+                if layer_visual
+                    .effects
+                    .len()
+                    .saturating_add(flattened_group_effects.len())
+                    <= 64
+                {
+                    layer_visual.effects.extend(flattened_group_effects);
+                    clip_visual.effects.clone_from(&layer_visual.effects);
+                } else {
+                    qicut_push_diagnostic(
+                        &mut page.diagnostics,
+                        "page_group_filter_not_imported",
+                        element.line,
+                        "The animated child filter stack leaves no room for the single-child CSS group filter; the group filter was omitted.",
+                    );
                 }
             }
             for track in script_tracks {
@@ -5339,7 +5408,6 @@ fn qicut_page_flattenable_single_child_animation_group(
                     .is_none_or(|value| value.trim().eq_ignore_ascii_case("none"))
             })
         || ![
-            "filter",
             "clip-path",
             "mask",
             "mask-image",

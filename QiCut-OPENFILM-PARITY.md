@@ -774,6 +774,8 @@ OpenFilm 工程导出闭环持续扩展：MCP `project.export_openfilm` 将选�
 2026-12-02 原生时间线面板尺寸增量：预览/时间线之间加入居中可见拖拽柄；拖动实时改变两区高度并重排依赖时间线顶部的 Win32 控件，鼠标抬起确认，Esc/捕获丢失还原；布局仅存于当前桌面会话。offline workspace 严格 Clippy 通过；未运行测试或人工 UI 验证。
 2026-12-02 OpenFilm 静态 CSS 圆角兼容增量：剪辑与静态页面图层导入 CSS 1–4 值及可选 slash 椭圆 border-radius，按边相邻和规则统一缩放 radii；QiCut 几何蒙版以向后兼容的 corner_radii_percent 保存矩形蒙版框内的四角 X/Y 百分比，signed-distance 同时驱动预览、导出和描边；MCP clip.set_mask/layer.set_mask 接受该字段，项目验证限制半径范围与边和。CSS border-radius 独立保存为 visual.border_radius_percent，并可与任意几何蒙版求交；其动画现支持 1–4 个水平半径及可选斜杠后的 1–4 个垂直半径，统一缩放规则逐关键帧执行；四角 X/Y 半径按 Linear/Hold/Bezier 曲线采样至共享预览/导出，并允许自定义四角基线。MCP `clip.set_keyframes`/`animation.set_keyframes` 和桌面关键帧面板支持 `border_radius_percent`。offline workspace 严格 Clippy 通过；未运行测试或 FFmpeg 实际画面对照。
 
+2026-12-22 OpenFilm single-child group filter import: positioned animated groups with exactly one representable child can now carry a fully supported static CSS `filter` chain into the child's native effect stack after child effects, preserving CSS filter order while retaining existing group geometry, opacity, and supported transform animation. The combined stack remains capped at 64 effects. Unsupported filter chains and URL-backed group masks retain explicit migration diagnostics; groups with multiple children remain unflattened. OpenFilm importer offline check and strict Clippy pass; no automated tests or rendered-frame comparison were run.
+
 ## 功能对照
 
 | OpenFilm 能力 | QiCut 完整目标 | 当前状态 |
