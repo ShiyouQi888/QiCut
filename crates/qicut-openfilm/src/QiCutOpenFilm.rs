@@ -113,7 +113,9 @@ use qicut_openfilm_css_layout::{
     qicut_expand_page_font_shorthand, qicut_page_computed_font_size_px, qicut_page_parse_font_size,
     qicut_page_pseudo_font_size_px, qicut_parse_page_css_drop_shadow,
 };
-use qicut_openfilm_css_variables::qicut_resolve_css_custom_properties;
+use qicut_openfilm_css_variables::{
+    qicut_css_value_references_custom_property, qicut_resolve_css_custom_properties,
+};
 pub use qicut_openfilm_export::{
     QiCutOpenFilmCompanionFile, QiCutOpenFilmExportDraft, qicut_export_openfilm_sequence,
     qicut_export_openfilm_sequence_with_compositions,
@@ -9909,7 +9911,7 @@ fn qicut_parse_css_keyframes(
                         }
                     });
             }
-            for (property, _) in declarations.iter().filter(|(property, _)| {
+            for (property, _) in keyframe_declarations.iter().filter(|(property, _)| {
                 !matches!(
                     property.as_str(),
                     "translate"
@@ -11208,6 +11210,38 @@ fn qicut_css_transform_uses_font_relative_length(declarations: &[(String, String
         .any(|value| value.to_ascii_lowercase().contains("em"))
 }
 
+fn qicut_css_transform_uses_unresolved_variable(declarations: &[(String, String)]) -> bool {
+    ["transform", "translate", "rotate", "scale"]
+        .iter()
+        .filter_map(|property| qicut_page_css_value(declarations, property))
+        .any(|value| value.to_ascii_lowercase().contains("var("))
+}
+
+fn qicut_css_transform_references_keyframed_custom_property(
+    keyframe_declarations: &[(String, String)],
+) -> bool {
+    let variables = keyframe_declarations
+        .iter()
+        .filter(|(property, _)| property.starts_with("--"))
+        .map(|(property, _)| property.as_str())
+        .collect::<Vec<_>>();
+    !variables.is_empty()
+        && keyframe_declarations
+            .iter()
+            .filter(|(property, _)| {
+                matches!(
+                    property.as_str(),
+                    "transform" | "translate" | "rotate" | "scale"
+                )
+            })
+            .any(|(_, value)| {
+                value.to_ascii_lowercase().contains("var(")
+                    && variables
+                        .iter()
+                        .any(|variable| qicut_css_value_references_custom_property(value, variable))
+            })
+}
+
 fn qicut_parse_css_keyframe_values(
     declarations: &[(String, String)],
     keyframe_declarations: &[(String, String)],
@@ -11775,6 +11809,10 @@ fn qicut_parse_css_keyframe_values(
             .any(|property| declaration(property).is_some());
         let has_font_relative_transform_length =
             qicut_css_transform_uses_font_relative_length(declarations);
+        let has_unresolved_transform_variable =
+            qicut_css_transform_uses_unresolved_variable(declarations);
+        let has_keyframed_transform_custom_property =
+            qicut_css_transform_references_keyframed_custom_property(keyframe_declarations);
         let has_keyframed_font_size = keyframe_declarations
             .iter()
             .any(|(property, _)| property == "font-size");
@@ -11797,7 +11835,11 @@ fn qicut_parse_css_keyframe_values(
         let has_incompatible_3d_transform = include_3d_transform_channels
             && incompatible_3d_transform_keyframes
             && !identity_transform;
-        let parsed_transform = if has_font_relative_transform_length && has_keyframed_font_size {
+        let parsed_transform = if has_keyframed_transform_custom_property {
+            Err("transform depends on a custom property changed by CSS keyframes".to_owned())
+        } else if has_unresolved_transform_variable {
+            qicut_parse_css_transform("none", stage_dimensions)
+        } else if has_font_relative_transform_length && has_keyframed_font_size {
             Err(
                 "font-relative transform cannot be resolved alongside font-size keyframes"
                     .to_owned(),
@@ -11826,7 +11868,10 @@ fn qicut_parse_css_keyframe_values(
         };
         match parsed_transform {
             Ok(transform) => {
-                if has_percentage || has_font_relative_transform_length {
+                if has_percentage
+                    || has_font_relative_transform_length
+                    || has_unresolved_transform_variable
+                {
                     let declarations = ["transform", "translate", "rotate", "scale"]
                         .iter()
                         .filter_map(|property| {
@@ -14541,21 +14586,26 @@ fn qicut_parse_css_visual_animation_from_declarations(
         let mut deferred_transform_valid = true;
         if css_track.from_transform_property {
             for frame in &mut frames {
-                let Some(declarations) = frame.deferred_transform_declarations.take() else {
+                let Some(transform_declarations) = frame.deferred_transform_declarations.take()
+                else {
                     continue;
                 };
-                let has_individual_transform = ["translate", "rotate", "scale"]
-                    .iter()
-                    .any(|property| qicut_page_css_value(&declarations, property).is_some());
+                let mut resolved_transform_declarations = declarations.to_vec();
+                resolved_transform_declarations.extend(transform_declarations.iter().cloned());
+                qicut_resolve_css_custom_properties(&mut resolved_transform_declarations);
+                let has_individual_transform =
+                    ["translate", "rotate", "scale"].iter().any(|property| {
+                        qicut_page_css_value(&resolved_transform_declarations, property).is_some()
+                    });
                 let parsed_transform = if has_individual_transform {
                     qicut_parse_static_css_transform_with_font_size(
-                        &declarations,
+                        &resolved_transform_declarations,
                         context.stage_dimensions,
                         context.transform_reference_dimensions,
                         context.text_font_size_px,
                     )
                 } else {
-                    qicut_page_css_value(&declarations, "transform")
+                    qicut_page_css_value(&resolved_transform_declarations, "transform")
                         .map_or_else(
                             || qicut_parse_css_animation_transform_with_reference_dimensions_and_font_size(
                                 "none",

@@ -24,6 +24,37 @@ pub(super) fn qicut_resolve_css_custom_properties(declarations: &mut [(String, S
     }
 }
 
+pub(super) fn qicut_css_value_references_custom_property(value: &str, name: &str) -> bool {
+    qicut_css_value_references_custom_property_inner(value, name, 0)
+}
+
+fn qicut_css_value_references_custom_property_inner(value: &str, name: &str, depth: usize) -> bool {
+    if depth > QICUT_CSS_VARIABLE_MAX_DEPTH {
+        return false;
+    }
+    let mut cursor = 0;
+    loop {
+        let Ok(Some((_, end, content))) = qicut_css_next_var_function(value, cursor) else {
+            return false;
+        };
+        let Ok((candidate, fallback)) = qicut_css_split_var_arguments(content) else {
+            return false;
+        };
+        let candidate = candidate.trim();
+        if super::qicut_openfilm_stylesheets::qicut_decode_css_escapes(candidate)
+            .is_ok_and(|decoded| decoded == name)
+        {
+            return true;
+        }
+        if fallback.is_some_and(|fallback| {
+            qicut_css_value_references_custom_property_inner(fallback, name, depth + 1)
+        }) {
+            return true;
+        }
+        cursor = end;
+    }
+}
+
 fn qicut_css_resolve_value(
     value: &str,
     variables: &HashMap<String, String>,
