@@ -3570,7 +3570,16 @@ impl QiCutRenderEngine {
         &self,
         session: &QiCutRenderSession,
     ) -> Result<QiCutVideoFrameStream, QiCutRenderError> {
-        self.qicut_video_stream_at_size(session, None).await
+        self.qicut_video_stream_at_size(session, None, 0).await
+    }
+
+    pub async fn render_session_video_stream_from(
+        &self,
+        session: &QiCutRenderSession,
+        start_us: u64,
+    ) -> Result<QiCutVideoFrameStream, QiCutRenderError> {
+        self.qicut_video_stream_at_size(session, None, start_us)
+            .await
     }
 
     /// Stream a small analysis raster through the same compositing graph as playback.
@@ -3578,7 +3587,7 @@ impl QiCutRenderEngine {
         &self,
         session: &QiCutRenderSession,
     ) -> Result<QiCutVideoFrameStream, QiCutRenderError> {
-        self.qicut_video_stream_at_size(session, Some((96, 54)))
+        self.qicut_video_stream_at_size(session, Some((96, 54)), 0)
             .await
     }
 
@@ -3586,6 +3595,7 @@ impl QiCutRenderEngine {
         &self,
         session: &QiCutRenderSession,
         analysis_size: Option<(u32, u32)>,
+        start_us: u64,
     ) -> Result<QiCutVideoFrameStream, QiCutRenderError> {
         let plan = &session.plan;
         if !plan.sequence.frame_rate.is_valid() || plan.duration_us == 0 {
@@ -3596,8 +3606,12 @@ impl QiCutRenderEngine {
         let frame_denominator = 1_000_000_u128 * u128::from(frame_rate.denominator);
         let frame_count = (u128::from(plan.duration_us) * u128::from(frame_rate.numerator))
             .div_ceil(frame_denominator);
-        let frame_count =
+        let total_frames =
             u64::try_from(frame_count).map_err(|_| QiCutRenderError::InvalidRenderRange)?;
+        let first_frame = ((u128::from(start_us) * u128::from(frame_rate.numerator))
+            / frame_denominator)
+            .min(u128::from(total_frames)) as u64;
+        let frame_count = total_frames - first_frame;
         if frame_count == 0 {
             return Err(QiCutRenderError::InvalidRenderRange);
         }
@@ -3661,7 +3675,7 @@ impl QiCutRenderEngine {
         let trimmed_length = filter_graph.trim_end_matches(';').len();
         filter_graph.truncate(trimmed_length);
         filter_graph.push_str(&format!(
-            ";[vout]scale={width}:{height}:flags=bicubic[qicut_stream_out]"
+            ";[vout]trim=start_frame={first_frame},setpts=PTS-STARTPTS,scale={width}:{height}:flags=bicubic[qicut_stream_out]"
         ));
         let mut filter_file = NamedTempFile::new()?;
         filter_file.write_all(filter_graph.as_bytes())?;
@@ -3708,8 +3722,8 @@ impl QiCutRenderEngine {
             _filter_file: filter_file,
             _caption_files: caption_files,
             timeout: self.timeout,
-            frame_count,
-            frames_read: 0,
+            frame_count: total_frames,
+            frames_read: first_frame,
             frame_bytes,
             pending_frame: vec![0; frame_bytes],
             pending_bytes: 0,

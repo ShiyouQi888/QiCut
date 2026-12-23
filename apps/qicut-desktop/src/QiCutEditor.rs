@@ -32768,14 +32768,15 @@ fn qicut_playback_worker(job: QiCutPlaybackJob) {
             sender: audio_job_sender,
         });
     });
-    let mut video_stream =
-        match runtime.block_on(renderer.render_session_video_stream(session.as_ref())) {
-            Ok(stream) => stream,
-            Err(error) => {
-                qicut_playback_audio_failure(&cancel, &sender, error.to_string());
-                return;
-            }
-        };
+    let mut video_stream = match runtime
+        .block_on(renderer.render_session_video_stream_from(session.as_ref(), start_us))
+    {
+        Ok(stream) => stream,
+        Err(error) => {
+            qicut_playback_audio_failure(&cancel, &sender, error.to_string());
+            return;
+        }
+    };
     let frame_step_us = (1_000_000_u128 * u128::from(frame_rate.denominator))
         .div_ceil(u128::from(frame_rate.numerator))
         .clamp(1, u128::from(u64::MAX)) as u64;
@@ -32872,8 +32873,24 @@ fn qicut_playback_audio_worker(job: QiCutPlaybackAudioJob) {
     }
     let mut output = match QiCutWaveAudioOutput::open() {
         Ok(output) => output,
-        Err(error) => {
-            qicut_playback_audio_failure(&cancel, &sender, error);
+        Err(_) => {
+            // Video preview must remain available when no audio device is present.
+            let started = std::time::Instant::now();
+            audio_started.store(true, Ordering::Release);
+            while !cancel.load(Ordering::Acquire) {
+                let elapsed = started
+                    .elapsed()
+                    .as_micros()
+                    .saturating_mul(u128::from(playback_rate));
+                let position = start_us
+                    .saturating_add(elapsed.min(u128::from(u64::MAX)) as u64)
+                    .min(duration_us);
+                clock_us.store(position, Ordering::Release);
+                if position >= duration_us {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(4));
+            }
             return;
         }
     };
