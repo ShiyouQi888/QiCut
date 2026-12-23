@@ -117,8 +117,10 @@ use qicut_project::qicut_timeline_marker_position_us;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
-        BeginPaint, ClientToScreen, CreateSolidBrush, EndPaint, HDC, InvalidateRect, PAINTSTRUCT,
-        ScreenToClient, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT, UpdateWindow,
+        BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC,
+        CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, HDC, InvalidateRect, PAINTSTRUCT,
+        SRCCOPY, ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
+        UpdateWindow,
     },
     System::{Com::CoTaskMemFree, LibraryLoader::GetModuleHandleW},
     UI::{
@@ -159,7 +161,8 @@ use windows_sys::Win32::{
             WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
             WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR,
             WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD,
-            WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+            WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+            WS_VSCROLL,
         },
     },
 };
@@ -587,6 +590,7 @@ fn qicut_relayout_workspace_children(hwnd: HWND) {
         qicut_layout_toolbar(hwnd);
         qicut_layout_preview_controls(hwnd);
         qicut_layout_media_controls(hwnd);
+        qicut_transform_inspector::qicut_layout_controls(hwnd);
         qicut_layout_sequence_controls(hwnd);
         qicut_layout_sequence_settings_controls(hwnd);
         qicut_layout_track_state_controls(hwnd);
@@ -681,7 +685,7 @@ pub(super) fn qicut_run(manifest_path: Option<PathBuf>) -> Result<(), String> {
             0,
             QICUT_CLASS_NAME.as_ptr(),
             title.as_ptr(),
-            WS_OVERLAPPEDWINDOW & !WS_CAPTION,
+            (WS_OVERLAPPEDWINDOW & !WS_CAPTION) | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             1440,
@@ -1609,6 +1613,7 @@ unsafe extern "system" fn qicut_window_proc(
                 }
                 let inspector_revision_before = qicut_active_project_revision();
                 if qicut_handle_inspector_click(hwnd, lparam) {
+                    qicut_transform_inspector::qicut_layout_controls(hwnd);
                     qicut_sync_playback_button(hwnd);
                     qicut_sync_keyframe_controls(hwnd);
                     qicut_sync_text_animation_controls(hwnd);
@@ -1660,6 +1665,7 @@ unsafe extern "system" fn qicut_window_proc(
                     qicut_editor::qicut_selected_caption_styles().map(|(track_id, _, _)| track_id);
                 if qicut_handle_timeline_click(hwnd, lparam) {
                     SetCapture(hwnd);
+                    qicut_transform_inspector::qicut_layout_controls(hwnd);
                     InvalidateRect(hwnd, null(), 0);
                 }
                 let caption_preview_context_after = qicut_editor::qicut_lock_state().map(|state| {
@@ -3225,8 +3231,6 @@ unsafe extern "system" fn qicut_window_proc(
                 DefWindowProcW(hwnd, message, wparam, lparam)
             }
             WM_PAINT => {
-                qicut_apply_preview_fullscreen_child_visibility(hwnd);
-                qicut_transform_inspector::qicut_layout_controls(hwnd);
                 qicut_editor::qicut_request_media_thumbnails(hwnd);
                 qicut_editor::qicut_request_color_shot_thumbnails(hwnd);
                 qicut_editor::qicut_request_local_media_grid_thumbnails(hwnd);
@@ -3234,6 +3238,7 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             QICUT_WM_REFRESH => {
+                qicut_transform_inspector::qicut_layout_controls(hwnd);
                 if qicut_editor::qicut_voice_over_recording_active() {
                     SetTimer(hwnd, QICUT_AUDIO_RECORDING_TIMER, 100, None);
                 }
@@ -14337,6 +14342,7 @@ unsafe fn qicut_begin_timeline_panel_resize(hwnd: HWND, lparam: LPARAM) -> bool 
 
 unsafe fn qicut_layout_timeline_dependent_controls(hwnd: HWND) {
     unsafe {
+        qicut_transform_inspector::qicut_layout_controls(hwnd);
         qicut_layout_toolbar(hwnd);
         qicut_layout_preview_controls(hwnd);
         qicut_layout_media_controls(hwnd);
@@ -20324,8 +20330,50 @@ unsafe fn qicut_paint_window(hwnd: HWND) {
     let hdc: HDC = unsafe { BeginPaint(hwnd, &mut paint) };
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    if let Some(state) = qicut_editor::qicut_lock_state() {
-        unsafe { qicut_paint::qicut_draw_workspace(hdc, &client, &state) };
+    if !hdc.is_null() && client.right > 0 && client.bottom > 0 {
+        // Draw the complete workspace off screen, then present it in one operation.
+        // Native child controls are excluded from the parent's paint region.
+        let buffer = unsafe { CreateCompatibleDC(hdc) };
+        let bitmap = if buffer.is_null() {
+            null_mut()
+        } else {
+            unsafe { CreateCompatibleBitmap(hdc, client.right, client.bottom) }
+        };
+        if !buffer.is_null() && !bitmap.is_null() {
+            let previous = unsafe { SelectObject(buffer, bitmap.cast()) };
+            if !previous.is_null() {
+                if let Some(state) = qicut_editor::qicut_lock_state() {
+                    unsafe {
+                        qicut_paint::qicut_draw_workspace(buffer, &client, &state);
+                        BitBlt(
+                            hdc,
+                            0,
+                            0,
+                            client.right,
+                            client.bottom,
+                            buffer,
+                            0,
+                            0,
+                            SRCCOPY,
+                        );
+                        SelectObject(buffer, previous);
+                    }
+                } else {
+                    unsafe { SelectObject(buffer, previous) };
+                }
+            }
+        } else if let Some(state) = qicut_editor::qicut_lock_state() {
+            // Keep the window usable if GDI cannot allocate a back buffer.
+            unsafe { qicut_paint::qicut_draw_workspace(hdc, &client, &state) };
+        }
+        unsafe {
+            if !bitmap.is_null() {
+                DeleteObject(bitmap.cast());
+            }
+            if !buffer.is_null() {
+                DeleteDC(buffer);
+            }
+        }
     }
     unsafe { EndPaint(hwnd, &paint) };
 }
