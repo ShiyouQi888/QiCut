@@ -183,7 +183,8 @@ pub(super) unsafe fn qicut_draw_workspace(
         lfWeight: 400,
         ..LOGFONTW::default()
     };
-    font.lfFaceName[..8].copy_from_slice(&[83, 101, 103, 111, 101, 32, 85, 73]);
+    let face = "Microsoft YaHei UI".encode_utf16().collect::<Vec<_>>();
+    font.lfFaceName[..face.len()].copy_from_slice(&face);
     let font = unsafe { CreateFontIndirectW(&font) };
     let previous = if font.is_null() {
         std::ptr::null_mut()
@@ -3236,8 +3237,8 @@ unsafe fn qicut_draw_preview_panel(
             top + 14,
             sequence
                 .map_or_else(
-                    || "Program · Preview".to_owned(),
-                    |sequence| format!("Program · {}", sequence.name),
+                    || "节目预览 · 预览".to_owned(),
+                    |sequence| format!("节目预览 · {}", sequence.name),
                 )
                 .as_str(),
             QICUT_TEXT,
@@ -12426,7 +12427,9 @@ unsafe fn qicut_draw_text(
     text: &str,
     color: COLORREF,
 ) {
-    let wide = text.encode_utf16().collect::<Vec<_>>();
+    let wide = super::qicut_localization::qicut_translate(text)
+        .encode_utf16()
+        .collect::<Vec<_>>();
     let length = wide.len().min(i32::MAX as usize) as i32;
     unsafe {
         SetTextColor(hdc, color);

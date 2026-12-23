@@ -42,6 +42,8 @@ mod qicut_editor;
 mod qicut_font_picker;
 #[path = "QiCutLibraryPreview.rs"]
 mod qicut_library_preview;
+#[path = "QiCutLocalization.rs"]
+mod qicut_localization;
 #[path = "QiCutMediaLocationManager.rs"]
 mod qicut_media_location_manager;
 #[path = "QiCutNativeDialogTheme.rs"]
@@ -3504,7 +3506,7 @@ unsafe fn qicut_create_preview_controls(hwnd: HWND) {
             CreateWindowExW(
                 0,
                 button_class.as_ptr(),
-                qicut_wide(label).as_ptr(),
+                qicut_ui_wide(label).as_ptr(),
                 WS_CHILD | WS_TABSTOP | 11,
                 0,
                 0,
@@ -3557,7 +3559,7 @@ unsafe fn qicut_create_sequence_settings_controls(hwnd: HWND) {
             CreateWindowExW(
                 0,
                 button_class.as_ptr(),
-                qicut_wide(label).as_ptr(),
+                qicut_ui_wide(label).as_ptr(),
                 WS_CHILD | WS_TABSTOP,
                 0,
                 0,
@@ -3604,7 +3606,7 @@ unsafe fn qicut_create_toolbar(hwnd: HWND) {
     ];
     for (id, label) in buttons {
         let button_class = qicut_wide("BUTTON");
-        let button_label = qicut_wide(label);
+        let button_label = qicut_ui_wide(label);
         // CreateWindowExW copies the class and label during this call.
         unsafe {
             CreateWindowExW(
@@ -3628,7 +3630,7 @@ unsafe fn qicut_create_toolbar(hwnd: HWND) {
             CreateWindowExW(
                 0,
                 qicut_wide("BUTTON").as_ptr(),
-                qicut_wide(label).as_ptr(),
+                qicut_ui_wide(label).as_ptr(),
                 WS_CHILD | WS_VISIBLE | 11,
                 0,
                 0,
@@ -3650,7 +3652,7 @@ unsafe fn qicut_create_toolbar(hwnd: HWND) {
             CreateWindowExW(
                 0,
                 qicut_wide("BUTTON").as_ptr(),
-                qicut_wide(label).as_ptr(),
+                qicut_ui_wide(label).as_ptr(),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | 11,
                 0,
                 0,
@@ -3894,7 +3896,7 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
         ),
     ] {
         let class = qicut_wide("STATIC");
-        let caption = qicut_wide(label);
+        let caption = qicut_ui_wide(label);
         unsafe {
             CreateWindowExW(
                 0,
@@ -3945,7 +3947,7 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
         (QICUT_CONTROL_CAPTION_STYLE_SCOPE, "Visual: All Cues"),
     ] {
         let class = qicut_wide("BUTTON");
-        let caption = qicut_wide(label);
+        let caption = qicut_ui_wide(label);
         unsafe {
             CreateWindowExW(
                 0,
@@ -4015,7 +4017,7 @@ unsafe fn qicut_create_review_controls(hwnd: HWND) {
             CreateWindowExW(
                 0,
                 button_class.as_ptr(),
-                qicut_wide(label).as_ptr(),
+                qicut_ui_wide(label).as_ptr(),
                 WS_CHILD | WS_TABSTOP,
                 0,
                 0,
@@ -4067,7 +4069,7 @@ unsafe fn qicut_create_canvas_controls(hwnd: HWND) {
             CreateWindowExW(
                 0,
                 button_class.as_ptr(),
-                qicut_wide(label).as_ptr(),
+                qicut_ui_wide(label).as_ptr(),
                 WS_CHILD | WS_TABSTOP,
                 0,
                 0,
@@ -4129,7 +4131,7 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
         "Custom CSS mask (JSON object or null)",
     ];
     for label in properties {
-        let value = qicut_wide(label);
+        let value = qicut_ui_wide(label);
         unsafe {
             SendMessageW(combo, CB_ADDSTRING, 0, value.as_ptr() as LPARAM);
         }
@@ -4148,7 +4150,7 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
         SendMessageW(combo, CB_ADDSTRING, 0, sepia_label.as_ptr() as LPARAM);
     }
     for label in ["Anchor X offset (px)", "Anchor Y offset (px)"] {
-        let value = qicut_wide(label);
+        let value = qicut_ui_wide(label);
         unsafe { SendMessageW(combo, CB_ADDSTRING, 0, value.as_ptr() as LPARAM) };
     }
     let trim_label = qicut_wide("Stroke trim (0–100%)");
@@ -4177,7 +4179,7 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
         "Protect glasses (0–1)",
         "Texture retention (0–1)",
     ] {
-        let value = qicut_wide(label);
+        let value = qicut_ui_wide(label);
         unsafe { SendMessageW(combo, CB_ADDSTRING, 0, value.as_ptr() as LPARAM) };
     }
     for label in [
@@ -4185,7 +4187,7 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
         "Face blush pigment (#RRGGBB)",
         "Face shadow pigment (#RRGGBB)",
     ] {
-        let value = qicut_wide(label);
+        let value = qicut_ui_wide(label);
         unsafe { SendMessageW(combo, CB_ADDSTRING, 0, value.as_ptr() as LPARAM) };
     }
     for label in [
@@ -4198,7 +4200,7 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
         "Background image size (%, x,y)",
         "Shape/background color (#RRGGBB or CSS color)",
     ] {
-        let value = qicut_wide(label);
+        let value = qicut_ui_wide(label);
         unsafe { SendMessageW(combo, CB_ADDSTRING, 0, value.as_ptr() as LPARAM) };
     }
     for stop_index in 0..16 {
@@ -4265,7 +4267,7 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
         )
     };
     for label in ["Linear", "Hold", "Ease in / out"] {
-        let value = qicut_wide(label);
+        let value = qicut_ui_wide(label);
         unsafe { SendMessageW(easing_combo, CB_ADDSTRING, 0, value.as_ptr() as LPARAM) };
     }
     unsafe { SendMessageW(easing_combo, CB_SETCURSEL, 0, 0) };
@@ -4312,7 +4314,7 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
         (QICUT_CONTROL_KEYFRAME_AUTO, "Auto Key: Off"),
     ] {
         let class = qicut_wide("BUTTON");
-        let caption = qicut_wide(label);
+        let caption = qicut_ui_wide(label);
         unsafe {
             CreateWindowExW(
                 0,
@@ -4406,7 +4408,7 @@ unsafe fn qicut_create_text_animation_controls(hwnd: HWND) {
         (QICUT_CONTROL_LAYER_MOVE_BACK, "Send back one"),
         (QICUT_CONTROL_LAYER_MOVE_FORWARD, "Bring forward one"),
     ] {
-        let caption = qicut_wide(label);
+        let caption = qicut_ui_wide(label);
         unsafe {
             CreateWindowExW(
                 0,
@@ -4446,7 +4448,7 @@ unsafe fn qicut_create_media_controls(hwnd: HWND) {
         );
     }
     let search = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_MEDIA_SEARCH)) };
-    let search_placeholder = qicut_wide("Search clips, folders...");
+    let search_placeholder = qicut_ui_wide("Search clips, folders...");
     QICUT_MEDIA_SEARCH_PLACEHOLDER.store(true, Ordering::Relaxed);
     unsafe {
         SetWindowTextW(search, search_placeholder.as_ptr());
@@ -4672,7 +4674,7 @@ unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), St
         ("Sound effects", Some(QiCutAudioRole::Sfx)),
         ("Footage", Some(QiCutAudioRole::Footage)),
     ]
-    .map(|(label, role)| (qicut_wide(label), role));
+    .map(|(label, role)| (qicut_ui_wide(label), role));
     let result = (|| {
         if unsafe { AppendMenuW(menu, MF_STRING, 1, collapse_label.as_ptr()) } == 0
             || unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0
@@ -4684,7 +4686,7 @@ unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), St
             (20, "Toggle solo"),
             (21, "Toggle track enabled"),
         ]
-        .map(|(id, label)| (id, qicut_wide(label)));
+        .map(|(id, label)| (id, qicut_ui_wide(label)));
         for (id, label) in &quick_state_labels {
             if unsafe { AppendMenuW(menu, MF_STRING, *id, label.as_ptr()) } == 0 {
                 return Err("Windows could not populate the track state menu".to_owned());
@@ -4730,7 +4732,7 @@ unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), St
             (14, "Add overlay track above"),
             (15, "Add captions track above"),
         ]
-        .map(|(id, label)| (id, qicut_wide(label)));
+        .map(|(id, label)| (id, qicut_ui_wide(label)));
         let delete_label = qicut_wide("Delete track");
         if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
             return Err("Windows could not populate the track management menu".to_owned());
@@ -4910,7 +4912,7 @@ unsafe fn qicut_layout_track_state_controls(hwnd: HWND) {
             unsafe {
                 MoveWindow(button, left, top, 20, 24, 1);
                 if let Some(label) = label.filter(|_| left > 0) {
-                    SetWindowTextW(button, qicut_wide(label).as_ptr());
+                    SetWindowTextW(button, qicut_ui_wide(label).as_ptr());
                     ShowWindow(button, SW_SHOW);
                 } else {
                     ShowWindow(button, SW_HIDE);
@@ -6788,7 +6790,7 @@ unsafe fn qicut_show_sequence_frame_preset_menu(hwnd: HWND) -> Result<(), String
     }
     let result = (|| {
         for (index, (_, _, label)) in FRAMES.iter().enumerate() {
-            let label = qicut_wide(label);
+            let label = qicut_ui_wide(label);
             if unsafe { AppendMenuW(menu, MF_STRING, index + 1, label.as_ptr()) } == 0 {
                 return Err("Windows could not populate the sequence frame menu".to_owned());
             }
@@ -7373,7 +7375,7 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
                     bounds.bottom - bounds.top,
                     1,
                 );
-                SetWindowTextW(button, qicut_wide(label).as_ptr());
+                SetWindowTextW(button, qicut_ui_wide(label).as_ptr());
                 ShowWindow(button, SW_SHOW);
             }
         }
@@ -7644,7 +7646,12 @@ fn qicut_show_toolbar_commands(hwnd: HWND) -> Result<(), String> {
     }
     for (id, label) in commands {
         unsafe {
-            AppendMenuW(menu, MF_STRING, usize::from(id), qicut_wide(label).as_ptr());
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                usize::from(id),
+                qicut_ui_wide(label).as_ptr(),
+            );
         }
     }
     let mut point = POINT::default();
@@ -7738,7 +7745,12 @@ fn qicut_show_workspace_menu(hwnd: HWND, index: usize) -> Result<(), String> {
     }
     for (id, label) in entries {
         unsafe {
-            AppendMenuW(menu, MF_STRING, usize::from(id), qicut_wide(label).as_ptr());
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                usize::from(id),
+                qicut_ui_wide(label).as_ptr(),
+            );
         }
     }
     let mut point = POINT::default();
@@ -7856,7 +7868,10 @@ unsafe fn qicut_layout_canvas_controls(hwnd: HWND) {
                     },
                 ),
             ] {
-                SetWindowTextW(GetDlgItem(hwnd, i32::from(id)), qicut_wide(label).as_ptr());
+                SetWindowTextW(
+                    GetDlgItem(hwnd, i32::from(id)),
+                    qicut_ui_wide(label).as_ptr(),
+                );
             }
         } else {
             for (id, label) in [
@@ -7883,7 +7898,10 @@ unsafe fn qicut_layout_canvas_controls(hwnd: HWND) {
                     },
                 ),
             ] {
-                SetWindowTextW(GetDlgItem(hwnd, i32::from(id)), qicut_wide(label).as_ptr());
+                SetWindowTextW(
+                    GetDlgItem(hwnd, i32::from(id)),
+                    qicut_ui_wide(label).as_ptr(),
+                );
             }
         }
         let mut left = QICUT_CANVAS_ORIGIN_X;
@@ -8062,7 +8080,7 @@ fn qicut_show_preview_zoom_menu(hwnd: HWND) -> Result<(), String> {
                 menu,
                 flags,
                 usize::from(QICUT_MENU_PREVIEW_ZOOM_BASE) + index,
-                qicut_wide(label).as_ptr(),
+                qicut_ui_wide(label).as_ptr(),
             );
         }
     }
@@ -8114,7 +8132,7 @@ fn qicut_show_preview_quality_menu(hwnd: HWND) -> Result<(), String> {
                 menu,
                 flags,
                 usize::from(QICUT_MENU_PREVIEW_QUALITY_BASE) + index,
-                qicut_wide(label).as_ptr(),
+                qicut_ui_wide(label).as_ptr(),
             );
         }
     }
@@ -8145,7 +8163,7 @@ fn qicut_show_preview_quality_menu(hwnd: HWND) -> Result<(), String> {
 }
 
 unsafe fn qicut_sync_playback_button(hwnd: HWND) {
-    let label = qicut_wide(if qicut_editor::qicut_playback_active() {
+    let label = qicut_ui_wide(if qicut_editor::qicut_playback_active() {
         "Pause"
     } else {
         "Play"
@@ -9472,7 +9490,7 @@ fn qicut_append_caption_placement_group(
     labels: [&str; 7],
 ) -> Result<(), String> {
     for (index, label) in labels.iter().enumerate() {
-        let label = qicut_wide(label);
+        let label = qicut_ui_wide(label);
         if unsafe {
             AppendMenuW(
                 menu,
@@ -10998,7 +11016,7 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
         for (index, plugin) in plugins.iter().enumerate() {
             let label = &plugin.label;
             let enabled = &plugin.enabled;
-            labels.push(qicut_wide(label));
+            labels.push(qicut_ui_wide(label));
             let flags = MF_STRING | if *enabled { MF_CHECKED } else { 0 };
             if unsafe {
                 AppendMenuW(
@@ -11402,7 +11420,7 @@ fn qicut_show_sound_library_menu(hwnd: HWND) -> Result<(), String> {
             (QICUT_MENU_LOCAL_INDEX_BUILD, "Index Local Media Folder…"),
             (QICUT_MENU_LOCAL_INDEX_BROWSE, "Browse Local Media Index…"),
         ] {
-            labels.push(qicut_wide(label));
+            labels.push(qicut_ui_wide(label));
             let menu_label = labels
                 .last()
                 .ok_or_else(|| "Local media menu label was not created".to_owned())?;
@@ -11592,7 +11610,7 @@ fn qicut_show_saved_media_menu(hwnd: HWND) -> Result<(), String> {
         }
         let result = (|| {
             let append = |flags, command: usize, label: &str| {
-                let label = qicut_wide(label);
+                let label = qicut_ui_wide(label);
                 if unsafe { AppendMenuW(menu, flags, command, label.as_ptr()) } == 0 {
                     Err("Windows could not populate the Saved media menu".to_owned())
                 } else {
@@ -11865,7 +11883,7 @@ fn qicut_saved_media_entry_action(
     }
     let result = (|| {
         for (command, label) in [(1, "Open / import"), (2, "Rename or move…"), (3, "Delete…")] {
-            let label = qicut_wide(label);
+            let label = qicut_ui_wide(label);
             if unsafe { AppendMenuW(menu, MF_STRING, command, label.as_ptr()) } == 0 {
                 return Err(format!(
                     "Windows could not create the menu for {}",
@@ -12924,7 +12942,12 @@ unsafe fn qicut_handle_media_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
             (QICUT_CONTROL_MEDIA_RELINK_LINK, "Relink as external link"),
             (QICUT_CONTROL_MEDIA_REMOVE, "Remove asset"),
         ] {
-            AppendMenuW(menu, MF_STRING, usize::from(id), qicut_wide(label).as_ptr());
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                usize::from(id),
+                qicut_ui_wide(label).as_ptr(),
+            );
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         AppendMenuW(
@@ -13476,7 +13499,7 @@ fn qicut_show_library_effects(hwnd: HWND) -> Result<(), String> {
             .or_else(|| filter.names.values().next())
             .unwrap_or(&filter.id);
         unsafe {
-            AppendMenuW(menu, MF_STRING, index + 1, qicut_wide(label).as_ptr());
+            AppendMenuW(menu, MF_STRING, index + 1, qicut_ui_wide(label).as_ptr());
         }
     }
     let mut point = POINT::default();
@@ -13802,7 +13825,7 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
         (QICUT_MENU_CANVAS_PASTE, "Paste", has_clipboard),
         (QICUT_MENU_CANVAS_DELETE, "Delete", has_selection),
     ]
-    .map(|(id, label, enabled)| (id, enabled, qicut_wide(label)));
+    .map(|(id, label, enabled)| (id, enabled, qicut_ui_wide(label)));
     let mut history_labels = Vec::new();
     let mut history_group_labels = Vec::new();
     let mut upload_labels = Vec::new();
@@ -13910,7 +13933,7 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
                     return Err("Windows could not attach a Canvas project history menu".to_owned());
                 }
                 for (index, label) in entries {
-                    history_labels.push(qicut_wide(label));
+                    history_labels.push(qicut_ui_wide(label));
                     if unsafe {
                         AppendMenuW(
                             project_menu,
@@ -13961,7 +13984,7 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
                 .take(QICUT_MENU_CANVAS_UPLOAD_COUNT)
                 .enumerate()
             {
-                upload_labels.push(qicut_wide(label));
+                upload_labels.push(qicut_ui_wide(label));
                 if unsafe {
                     AppendMenuW(
                         history_menu,
@@ -16028,7 +16051,7 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
         return true;
     }
     let append_action = |command: u32, label: &str, enabled: bool| {
-        let label = qicut_wide(label);
+        let label = qicut_ui_wide(label);
         unsafe {
             AppendMenuW(
                 menu,
@@ -16659,7 +16682,7 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             let current = qicut_editor::qicut_lock_state().map(|state| state.inspector_mode);
             for (index, (mode, label)) in modes.iter().enumerate() {
                 let flags = MF_STRING | if current == Some(*mode) { 8 } else { 0 };
-                unsafe { AppendMenuW(menu, flags, index + 1, qicut_wide(label).as_ptr()) };
+                unsafe { AppendMenuW(menu, flags, index + 1, qicut_ui_wide(label).as_ptr()) };
             }
             const QICUT_MENU_PROJECTION_PERSPECTIVE: u32 = 0xD541;
             const QICUT_MENU_PROJECTION_ORTHOGRAPHIC: u32 = 0xD542;
@@ -20386,4 +20409,8 @@ fn qicut_set_status(status: String) {
 
 fn qicut_wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn qicut_ui_wide(value: &str) -> Vec<u16> {
+    qicut_wide(qicut_localization::qicut_translate(value))
 }
