@@ -1846,7 +1846,7 @@ unsafe fn qicut_draw_media_panel(
                         right: rect.right - 4,
                         bottom: rect.bottom - 5,
                     },
-                    QICUT_CONTROL_HOVER,
+                    super::qicut_workspace_layout::QICUT_CONTROL_HOVER,
                     8,
                 );
             }
@@ -2237,9 +2237,21 @@ unsafe fn qicut_draw_media_panel(
             } else {
                 let visible_rows = ((list_bottom - media_list_top).max(0)
                     / super::qicut_media_row_height()) as usize;
+                let total_rows = filtered_count.div_ceil(super::QICUT_MEDIA_GRID_COLUMNS);
+                let scroll_row = state.media_asset_scroll / super::QICUT_MEDIA_GRID_COLUMNS;
+                qicut_draw_library_scrollbar(
+                    hdc,
+                    panel_width,
+                    media_list_top,
+                    list_bottom,
+                    total_rows,
+                    visible_rows,
+                    scroll_row,
+                );
                 let start = state.media_asset_scroll;
                 let visible_slots = visible_rows * super::QICUT_MEDIA_GRID_COLUMNS;
-                let cell_width = (panel_width - 16) / super::QICUT_MEDIA_GRID_COLUMNS as i32;
+                let cell_width = (panel_width - 16 - super::qicut_workspace_layout::QICUT_LIBRARY_SCROLLBAR_GUTTER)
+                    / super::QICUT_MEDIA_GRID_COLUMNS as i32;
                 for (index, (folder_id, name, item_count)) in
                     folders.iter().skip(start).take(visible_slots).enumerate()
                 {
