@@ -20,8 +20,9 @@ use windows_sys::Win32::{
 };
 
 use super::qicut_workspace_layout::{
-    QICUT_ACCENT, QICUT_ACCENT_PRESSED, QICUT_BORDER, QICUT_CANVAS, QICUT_PANEL_ALT, QICUT_TEXT,
-    QICUT_TEXT_MUTED,
+    QICUT_ACCENT, QICUT_ACCENT_PRESSED, QICUT_BORDER, QICUT_CANVAS, QICUT_CONTROL,
+    QICUT_CONTROL_DISABLED, QICUT_CONTROL_HOVER, QICUT_FOCUS, QICUT_ON_ACCENT, QICUT_PANEL_ALT,
+    QICUT_TEXT, QICUT_TEXT_MUTED,
 };
 
 static QICUT_NATIVE_DIALOG_PANEL_BRUSH: OnceLock<isize> = OnceLock::new();
@@ -98,7 +99,7 @@ pub(super) unsafe fn qicut_native_dialog_draw_button(
     let disabled = item.itemState & ODS_DISABLED != 0;
     let pressed = item.itemState & ODS_SELECTED != 0;
     let fill = if disabled {
-        QICUT_PANEL_ALT
+        QICUT_CONTROL_DISABLED
     } else if control_id == primary_control_id {
         if pressed {
             QICUT_ACCENT_PRESSED
@@ -107,11 +108,15 @@ pub(super) unsafe fn qicut_native_dialog_draw_button(
         }
     } else if pressed {
         QICUT_BORDER
+    } else if item.itemState & windows_sys::Win32::UI::Controls::ODS_HOTLIGHT != 0 {
+        QICUT_CONTROL_HOVER
     } else {
-        QICUT_PANEL_ALT
+        QICUT_CONTROL
     };
     let text = if disabled {
         QICUT_TEXT_MUTED
+    } else if control_id == primary_control_id {
+        QICUT_ON_ACCENT
     } else {
         QICUT_TEXT
     };
@@ -155,14 +160,35 @@ pub(super) unsafe fn qicut_native_dialog_draw_button(
             &mut text_bounds,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
-        if item.itemState & ODS_FOCUS != 0 {
+        if item.itemState & ODS_FOCUS != 0 && !disabled {
             let focus = RECT {
                 left: item.rcItem.left + 4,
                 top: item.rcItem.top + 4,
                 right: item.rcItem.right - 4,
                 bottom: item.rcItem.bottom - 4,
             };
-            windows_sys::Win32::Graphics::Gdi::DrawFocusRect(item.hDC, &focus);
+            let pen = CreatePen(PS_SOLID, 1, QICUT_FOCUS);
+            if !pen.is_null() {
+                let old_pen = SelectObject(item.hDC, pen.cast());
+                let old_brush = SelectObject(
+                    item.hDC,
+                    windows_sys::Win32::Graphics::Gdi::GetStockObject(
+                        windows_sys::Win32::Graphics::Gdi::NULL_BRUSH,
+                    ),
+                );
+                RoundRect(
+                    item.hDC,
+                    focus.left,
+                    focus.top,
+                    focus.right,
+                    focus.bottom,
+                    6,
+                    6,
+                );
+                SelectObject(item.hDC, old_brush);
+                SelectObject(item.hDC, old_pen);
+                DeleteObject(pen.cast());
+            }
         }
         DeleteObject(brush.cast());
         DeleteObject(pen.cast());

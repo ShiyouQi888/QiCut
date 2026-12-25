@@ -4,14 +4,20 @@ use super::qicut_editor::QiCutDesktopInspectorMode;
 use windows_sys::Win32::Foundation::{COLORREF, RECT};
 
 // Win32 COLORREF stores RGB bytes in reverse hexadecimal order.
-pub(super) const QICUT_ACCENT: COLORREF = 0x00FF_7C6B;
+pub(super) const QICUT_ACCENT: COLORREF = 0x00FF_776B;
 pub(super) const QICUT_ACCENT_PRESSED: COLORREF = 0x00E6_5959;
-pub(super) const QICUT_PANEL: COLORREF = 0x0010_0E0D;
-pub(super) const QICUT_PANEL_ALT: COLORREF = 0x001B_1716;
-pub(super) const QICUT_CANVAS: COLORREF = 0x000B_0909;
-pub(super) const QICUT_BORDER: COLORREF = 0x0032_2C29;
-pub(super) const QICUT_TEXT: COLORREF = 0x00EB_E8E6;
-pub(super) const QICUT_TEXT_MUTED: COLORREF = 0x009C_908B;
+pub(super) const QICUT_PANEL: COLORREF = 0x0012_1010;
+pub(super) const QICUT_PANEL_ALT: COLORREF = 0x001D_1A19;
+pub(super) const QICUT_CANVAS: COLORREF = 0x000D_0B0B;
+pub(super) const QICUT_BORDER: COLORREF = 0x0038_3330;
+pub(super) const QICUT_TEXT: COLORREF = 0x00F0_EDEA;
+pub(super) const QICUT_TEXT_MUTED: COLORREF = 0x00AC_A39B;
+pub(super) const QICUT_CONTROL: COLORREF = 0x0028_2523;
+pub(super) const QICUT_CONTROL_HOVER: COLORREF = 0x0035_312E;
+pub(super) const QICUT_CONTROL_DISABLED: COLORREF = 0x001A_1817;
+pub(super) const QICUT_FOCUS: COLORREF = 0x00FF_B5A8;
+pub(super) const QICUT_ON_ACCENT: COLORREF = 0x001A_1220;
+pub(super) const QICUT_CONTROL_RADIUS: i32 = 10;
 pub(super) const QICUT_BRAND_MARK_LEFT_PX: i32 = 84;
 pub(super) const QICUT_BRAND_MARK_TOP_PX: i32 = 11;
 pub(super) const QICUT_BRAND_MARK_SIZE_PX: i32 = 22;

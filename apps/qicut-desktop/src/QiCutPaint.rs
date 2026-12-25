@@ -688,14 +688,30 @@ unsafe fn qicut_draw_project_hub(
             .enumerate()
         {
             let card = super::qicut_project_hub::qicut_project_hub_recent_bounds(width, index);
-            qicut_fill_round_rect(hdc, card, QICUT_PANEL, 12);
-            qicut_draw_panel_border(hdc, card);
+            qicut_fill_round_rect(hdc, card, QICUT_PANEL_ALT, 12);
+            qicut_draw_panel_border_with_radius(hdc, card, 12);
             let title = qicut_canvas_truncate(&project.name, 48);
             qicut_draw_text(hdc, card.left + 18, card.top + 14, &title, QICUT_TEXT);
             let path =
                 super::qicut_project_hub::qicut_project_hub_display_path(&project.manifest_path);
             let path = qicut_canvas_truncate(&path, 66);
-            qicut_draw_text(hdc, card.left + 18, card.top + 42, &path, QICUT_TEXT_MUTED);
+            let path_wide: Vec<u16> = path.encode_utf16().collect();
+            let mut path_bounds = RECT {
+                left: card.left + 18,
+                top: card.top + 42,
+                right: card.right - 16,
+                bottom: card.bottom - 6,
+            };
+            SetTextColor(hdc, QICUT_TEXT_MUTED);
+            windows_sys::Win32::Graphics::Gdi::DrawTextW(
+                hdc,
+                path_wide.as_ptr(),
+                path_wide.len() as i32,
+                &mut path_bounds,
+                windows_sys::Win32::Graphics::Gdi::DT_SINGLELINE
+                    | windows_sys::Win32::Graphics::Gdi::DT_END_ELLIPSIS
+                    | windows_sys::Win32::Graphics::Gdi::DT_NOPREFIX,
+            );
             if !project.manifest_path.is_file() {
                 qicut_draw_text(
                     hdc,
@@ -741,7 +757,8 @@ unsafe fn qicut_draw_hub_heading(
         lfWeight: weight,
         ..LOGFONTW::default()
     };
-    description.lfFaceName[..8].copy_from_slice(&[83, 101, 103, 111, 101, 32, 85, 73]);
+    let face: Vec<u16> = "Microsoft YaHei UI".encode_utf16().collect();
+    description.lfFaceName[..face.len()].copy_from_slice(&face);
     let font = unsafe { CreateFontIndirectW(&description) };
     if font.is_null() {
         unsafe { qicut_draw_text(hdc, x, y, text, color) };
@@ -1864,8 +1881,8 @@ unsafe fn qicut_draw_media_panel(
             right: panel_width - 95,
             bottom: 126,
         };
-        qicut_fill_rect(hdc, search, QICUT_CANVAS);
-        qicut_draw_panel_border(hdc, search);
+        qicut_fill_round_rect(hdc, search, QICUT_CANVAS, 10);
+        qicut_draw_panel_border_with_radius(hdc, search, 10);
         qicut_draw_search_icon(hdc, 24, 101, QICUT_TEXT_MUTED);
         if let Some(project) = state.project.as_ref() {
             let filter = state.media_search.trim().to_lowercase();

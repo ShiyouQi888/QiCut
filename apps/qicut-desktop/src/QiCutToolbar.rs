@@ -6,8 +6,104 @@ use windows_sys::Win32::{
         GetStockObject, LOGFONTW, LineTo, MoveToEx, NULL_BRUSH, PS_SOLID, RoundRect, SelectObject,
         SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
     },
-    UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED},
+    UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_HOTLIGHT, ODS_SELECTED},
 };
+
+/// Draw compact toolbar glyphs with a consistent two-pixel stroke.
+unsafe fn qicut_draw_transport_glyph(item: &DRAWITEMSTRUCT, id: u16, color: u32) -> bool {
+    let paths: &[&[(i32, i32)]] = match id {
+        id if id == super::QICUT_BUTTON_TIMELINE_SELECT => &[&[
+            (-6, -7),
+            (-3, 6),
+            (0, 2),
+            (4, 7),
+            (6, 5),
+            (2, 0),
+            (7, -1),
+            (-6, -7),
+        ]],
+        id if id == super::QICUT_BUTTON_SPLIT => &[
+            &[(-2, -2), (6, 6)],
+            &[(-2, 2), (6, -6)],
+            &[
+                (-5, -5),
+                (-2, -5),
+                (-1, -3),
+                (-3, -1),
+                (-5, -1),
+                (-7, -3),
+                (-5, -5),
+            ],
+            &[
+                (-5, 1),
+                (-3, 1),
+                (-1, 3),
+                (-2, 5),
+                (-5, 5),
+                (-7, 3),
+                (-5, 1),
+            ],
+        ],
+        id if id == super::QICUT_BUTTON_TIMELINE_HAND => &[&[
+            (-6, 0),
+            (-4, 0),
+            (-2, 3),
+            (-2, -6),
+            (0, -7),
+            (1, -6),
+            (1, -2),
+            (2, -5),
+            (4, -5),
+            (4, -2),
+            (6, -3),
+            (7, -1),
+            (6, 4),
+            (3, 7),
+            (-2, 7),
+            (-6, 2),
+            (-6, 0),
+        ]],
+        id if id == super::QICUT_BUTTON_TIMELINE_TEXT => {
+            &[&[(-6, -6), (6, -6)], &[(0, -6), (0, 6)], &[(-3, 6), (3, 6)]]
+        }
+        id if id == super::QICUT_BUTTON_UNDO => &[
+            &[(-6, -1), (1, -1), (5, 1), (6, 5)],
+            &[(-2, -5), (-6, -1), (-2, 3)],
+        ],
+        id if id == super::QICUT_CONTROL_PREVIEW_PREV_FRAME => {
+            &[&[(-5, -6), (-5, 6)], &[(5, -6), (-2, 0), (5, 6), (5, -6)]]
+        }
+        id if id == super::QICUT_CONTROL_PREVIEW_NEXT_FRAME => {
+            &[&[(5, -6), (5, 6)], &[(-5, -6), (2, 0), (-5, 6), (-5, -6)]]
+        }
+        id if id == super::QICUT_CONTROL_PREVIEW_FULLSCREEN => &[
+            &[(-2, -6), (-6, -6), (-6, -2)],
+            &[(2, -6), (6, -6), (6, -2)],
+            &[(-6, 2), (-6, 6), (-2, 6)],
+            &[(6, 2), (6, 6), (2, 6)],
+        ],
+        _ => return false,
+    };
+    let x = (item.rcItem.left + item.rcItem.right) / 2;
+    let y = (item.rcItem.top + item.rcItem.bottom) / 2;
+    unsafe {
+        let pen = CreatePen(PS_SOLID, 2, color);
+        if pen.is_null() {
+            return false;
+        }
+        let previous = SelectObject(item.hDC, pen.cast());
+        for path in paths {
+            let (first, rest) = path.split_first().unwrap();
+            MoveToEx(item.hDC, x + first.0, y + first.1, std::ptr::null_mut());
+            for &(dx, dy) in rest {
+                LineTo(item.hDC, x + dx, y + dy);
+            }
+        }
+        SelectObject(item.hDC, previous);
+        DeleteObject(pen.cast());
+    }
+    true
+}
 
 unsafe fn qicut_draw_track_control_icon(item: &DRAWITEMSTRUCT, id: u16, label: &str) -> bool {
     let column = (id - super::QICUT_TRACK_CONTROL_BASE) % 5;
@@ -254,14 +350,28 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
         || id == super::QICUT_CONTROL_CAPTION_VISUAL_APPLY
         || caption_editor_active
         || active_timeline_tool;
-    let background = if pressed {
-        super::qicut_workspace_layout::QICUT_ACCENT_PRESSED
+    use super::qicut_workspace_layout::{
+        QICUT_ACCENT, QICUT_ACCENT_PRESSED, QICUT_BORDER, QICUT_CONTROL, QICUT_CONTROL_DISABLED,
+        QICUT_CONTROL_HOVER, QICUT_CONTROL_RADIUS, QICUT_FOCUS, QICUT_ON_ACCENT, QICUT_PANEL,
+    };
+    let disabled = item.itemState & ODS_DISABLED != 0;
+    let hot = item.itemState & ODS_HOTLIGHT != 0;
+    let background = if disabled {
+        QICUT_CONTROL_DISABLED
+    } else if pressed {
+        if accent {
+            QICUT_ACCENT_PRESSED
+        } else {
+            QICUT_BORDER
+        }
     } else if accent {
-        super::qicut_workspace_layout::QICUT_ACCENT
+        QICUT_ACCENT
     } else if is_menu_button {
-        super::qicut_workspace_layout::QICUT_PANEL
+        QICUT_PANEL
+    } else if hot {
+        QICUT_CONTROL_HOVER
     } else {
-        0x0024201F
+        QICUT_CONTROL
     };
     unsafe {
         let surface = CreateSolidBrush(super::qicut_workspace_layout::QICUT_PANEL);
@@ -271,22 +381,14 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
         }
         if !is_menu_button || pressed {
             let brush = CreateSolidBrush(background);
-            let pen = CreatePen(
-                PS_SOLID,
-                1,
-                if accent {
-                    background
-                } else {
-                    super::qicut_workspace_layout::QICUT_BORDER
-                },
-            );
+            let pen = CreatePen(PS_SOLID, 1, if accent { background } else { QICUT_BORDER });
             if !brush.is_null() && !pen.is_null() {
                 let previous_brush = SelectObject(item.hDC, brush.cast());
                 let previous_pen = SelectObject(item.hDC, pen.cast());
                 let diameter = if id == super::QICUT_BUTTON_PLAY_PAUSE {
                     40
                 } else {
-                    10
+                    QICUT_CONTROL_RADIUS
                 };
                 RoundRect(
                     item.hDC,
@@ -307,6 +409,31 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
                 DeleteObject(pen.cast());
             }
         }
+        if item.itemState & ODS_FOCUS != 0 && !disabled {
+            let focus = windows_sys::Win32::Foundation::RECT {
+                left: rect.left + 3,
+                top: rect.top + 3,
+                right: rect.right - 3,
+                bottom: rect.bottom - 3,
+            };
+            let pen = CreatePen(PS_SOLID, 1, QICUT_FOCUS);
+            if !pen.is_null() {
+                let old_pen = SelectObject(item.hDC, pen.cast());
+                let old_brush = SelectObject(item.hDC, GetStockObject(NULL_BRUSH));
+                RoundRect(
+                    item.hDC,
+                    focus.left,
+                    focus.top,
+                    focus.right,
+                    focus.bottom,
+                    6,
+                    6,
+                );
+                SelectObject(item.hDC, old_brush);
+                SelectObject(item.hDC, old_pen);
+                DeleteObject(pen.cast());
+            }
+        }
         let is_track_control = (super::QICUT_TRACK_CONTROL_BASE
             ..super::QICUT_TRACK_CONTROL_BASE + super::QICUT_TRACK_CONTROL_COUNT)
             .contains(&id);
@@ -324,11 +451,22 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
                 return true;
             }
         }
+        let glyph_color = if disabled {
+            super::qicut_workspace_layout::QICUT_TEXT_MUTED
+        } else if accent && !is_menu_button {
+            QICUT_ON_ACCENT
+        } else {
+            super::qicut_workspace_layout::QICUT_TEXT
+        };
+        if qicut_draw_transport_glyph(item, id, glyph_color) {
+            return true;
+        }
         let mut font = LOGFONTW {
             lfHeight: -15,
             ..LOGFONTW::default()
         };
-        font.lfFaceName[..8].copy_from_slice(&[83, 101, 103, 111, 101, 32, 85, 73]);
+        let face: Vec<u16> = "Microsoft YaHei UI".encode_utf16().collect();
+        font.lfFaceName[..face.len()].copy_from_slice(&face);
         let font = CreateFontIndirectW(&font);
         let old_font = if font.is_null() {
             std::ptr::null_mut()
@@ -354,7 +492,11 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
             super::QICUT_BUTTON_UNDO => Some("↶"),
             super::QICUT_BUTTON_PLAY_PAUSE => {
                 let label_text = String::from_utf16_lossy(&label[..count.max(0) as usize]);
-                Some(if label_text == "Pause" { "Ⅱ" } else { "▶" })
+                Some(if label_text == "Pause" || label_text == "暂停" {
+                    "Ⅱ"
+                } else {
+                    "▶"
+                })
             }
             _ => None,
         };
@@ -364,6 +506,8 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
         }
         let text_color = if item.itemState & ODS_DISABLED != 0 {
             0x00858079
+        } else if accent && !is_menu_button {
+            QICUT_ON_ACCENT
         } else {
             0x00ECE9E6
         };
