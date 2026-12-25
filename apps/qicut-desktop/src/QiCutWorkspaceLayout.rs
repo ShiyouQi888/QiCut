@@ -3,26 +3,26 @@
 use super::qicut_editor::QiCutDesktopInspectorMode;
 use windows_sys::Win32::Foundation::{COLORREF, RECT};
 
-// Win32 COLORREF stores RGB bytes in reverse hexadecimal order.
-pub(super) const QICUT_ACCENT: COLORREF = 0x00FF_776B;
-pub(super) const QICUT_ACCENT_PRESSED: COLORREF = 0x00E6_5959;
-pub(super) const QICUT_PANEL: COLORREF = 0x0012_1010;
-pub(super) const QICUT_PANEL_ALT: COLORREF = 0x001D_1A19;
-pub(super) const QICUT_CANVAS: COLORREF = 0x000D_0B0B;
-pub(super) const QICUT_BORDER: COLORREF = 0x0038_3330;
-pub(super) const QICUT_TEXT: COLORREF = 0x00F0_EDEA;
-pub(super) const QICUT_TEXT_MUTED: COLORREF = 0x00AC_A39B;
-pub(super) const QICUT_CONTROL: COLORREF = 0x0028_2523;
-pub(super) const QICUT_CONTROL_HOVER: COLORREF = 0x0035_312E;
-pub(super) const QICUT_CONTROL_DISABLED: COLORREF = 0x001A_1817;
-pub(super) const QICUT_FOCUS: COLORREF = 0x00FF_B5A8;
-pub(super) const QICUT_ON_ACCENT: COLORREF = 0x001A_1220;
-pub(super) const QICUT_CONTROL_RADIUS: i32 = 10;
-pub(super) const QICUT_BRAND_MARK_LEFT_PX: i32 = 84;
-pub(super) const QICUT_BRAND_MARK_TOP_PX: i32 = 11;
+// DaVinci Resolve-inspired neutral dark charcoal palette (Win32 COLORREF: 0x00BB_GGRR).
+pub(super) const QICUT_ACCENT: COLORREF = 0x0036_82D9; // #D98236 restrained Resolve amber
+pub(super) const QICUT_ACCENT_PRESSED: COLORREF = 0x0026_6BBD; // #BD6B26 pressed amber
+pub(super) const QICUT_PANEL: COLORREF = 0x001D_1918; // #18191D primary slate panel
+pub(super) const QICUT_PANEL_ALT: COLORREF = 0x0026_2120; // #202126 elevated card / control band
+pub(super) const QICUT_CANVAS: COLORREF = 0x0012_0F0F; // #0F0F12 deep workspace gutter / viewer
+pub(super) const QICUT_BORDER: COLORREF = 0x0038_302E; // #2E3038 quiet 1px hairline border
+pub(super) const QICUT_TEXT: COLORREF = 0x00EC_E8E6; // #E6E8EC crisp low-glare primary text
+pub(super) const QICUT_TEXT_MUTED: COLORREF = 0x009E_938E; // #8E939E balanced secondary label
+pub(super) const QICUT_CONTROL: COLORREF = 0x0030_2826; // #262830 resting control surface
+pub(super) const QICUT_CONTROL_HOVER: COLORREF = 0x003E_3431; // #31343E hover control surface
+pub(super) const QICUT_CONTROL_DISABLED: COLORREF = 0x0021_1C1B; // #1B1C21 disabled control
+pub(super) const QICUT_FOCUS: COLORREF = 0x0066_A8EC; // #ECA866 crisp amber focus ring
+pub(super) const QICUT_ON_ACCENT: COLORREF = 0x0010_1214; // #141210 high-contrast ink on amber
+pub(super) const QICUT_CONTROL_RADIUS: i32 = 5;
+pub(super) const QICUT_BRAND_MARK_LEFT_PX: i32 = 14;
+pub(super) const QICUT_BRAND_MARK_TOP_PX: i32 = 12;
 pub(super) const QICUT_BRAND_MARK_SIZE_PX: i32 = 22;
-pub(super) const QICUT_BRAND_WORDMARK_LEFT_PX: i32 = 113;
-pub(super) const QICUT_WORKSPACE_MENU_START_PX: i32 = 166;
+pub(super) const QICUT_BRAND_WORDMARK_LEFT_PX: i32 = 43;
+pub(super) const QICUT_WORKSPACE_MENU_START_PX: i32 = 104;
 pub(super) const QICUT_HEADER_ACTION_TOP_PX: i32 = 8;
 pub(super) const QICUT_HEADER_ACTION_HEIGHT_PX: i32 = 30;
 pub(super) const QICUT_HEADER_ACTION_GAP_PX: i32 = 10;
@@ -99,10 +99,13 @@ pub(super) const QICUT_LIBRARY_CARD_COLUMNS: usize = 2;
 pub(super) const QICUT_LIBRARY_CARD_PREVIEW_TOP: i32 = 230;
 pub(super) const QICUT_AUDIO_LIBRARY_CARD_RECORDING_TOP: i32 = 214;
 pub(super) const QICUT_MEDIA_BOTTOM_RESERVE: i32 = 16;
-pub(super) const QICUT_MEDIA_CARD_RADIUS_PX: i32 = 10;
-pub(super) const QICUT_MEDIA_DURATION_BADGE_RADIUS_PX: i32 = 5;
-pub(super) const QICUT_WORKSPACE_PANEL_CORNER_DIAMETER_PX: i32 = 16;
-pub(super) const QICUT_WORKSPACE_TAB_BOTTOM: i32 = 92;
+pub(super) const QICUT_MEDIA_CARD_RADIUS_PX: i32 = 5;
+pub(super) const QICUT_MEDIA_DURATION_BADGE_RADIUS_PX: i32 = 3;
+pub(super) const QICUT_WORKSPACE_PANEL_CORNER_DIAMETER_PX: i32 = 10;
+pub(super) const QICUT_WORKSPACE_TAB_BOTTOM: i32 = 88;
+pub(super) const QICUT_LIBRARY_SEARCH_TOP: i32 = 96;
+pub(super) const QICUT_LIBRARY_SEARCH_HEIGHT: i32 = 30;
+pub(super) const QICUT_LIBRARY_SCROLLBAR_GUTTER: i32 = 12;
 pub(super) const QICUT_CLIP_MOTION_SLOT_TOP: i32 = 432;
 pub(super) const QICUT_CLIP_MOTION_SLOT_HEIGHT: i32 = 22;
 pub(super) const QICUT_CLIP_MOTION_SLOT_GAP: i32 = 4;
@@ -118,23 +121,14 @@ pub(super) fn qicut_transform_inspector_scroll_limit(timeline_top: i32) -> i32 {
 }
 
 pub(super) fn qicut_library_tab_bounds(right: i32, index: usize) -> RECT {
-    let width = (right - 16).max(0);
-    let index = index.min(QICUT_LIBRARY_TABS.len().saturating_sub(1));
-    let (left, right) = if right < 400 {
-        (
-            8 + width * index as i32 / QICUT_LIBRARY_TABS.len() as i32,
-            8 + width * (index as i32 + 1) / QICUT_LIBRARY_TABS.len() as i32,
-        )
-    } else {
-        let boundaries = [15, 63, 120, 196, 240, 344];
-        (
-            8 + width * boundaries[index] / 344,
-            8 + width * boundaries[index + 1] / 344,
-        )
-    };
+    let count = QICUT_LIBRARY_TABS.len() as i32;
+    let left_edge = 14;
+    let right_edge = (right - 2).max(left_edge + count);
+    let width = right_edge - left_edge;
+    let index = index.min(QICUT_LIBRARY_TABS.len().saturating_sub(1)) as i32;
     RECT {
-        left,
-        right,
+        left: left_edge + width * index / count,
+        right: left_edge + width * (index + 1) / count,
         top: 54,
         bottom: QICUT_WORKSPACE_TAB_BOTTOM,
     }
@@ -162,41 +156,47 @@ pub(super) fn qicut_audio_library_card_top(preview_active: bool, recording_activ
 }
 
 pub(super) fn qicut_library_card_bounds_at(right: i32, slot: usize, top: i32) -> RECT {
-    let width = (right - 24).max(0);
+    let left_edge = 16;
+    let right_edge = (right - QICUT_LIBRARY_SCROLLBAR_GUTTER).max(left_edge + 10);
+    let width = right_edge - left_edge;
     let gap = QICUT_LIBRARY_CARD_GAP;
     let column_width = ((width - gap) / QICUT_LIBRARY_CARD_COLUMNS as i32).max(1);
     let column = slot % QICUT_LIBRARY_CARD_COLUMNS;
     let row = slot / QICUT_LIBRARY_CARD_COLUMNS;
-    let left = 12 + column as i32 * (column_width + gap);
+    let left = left_edge + column as i32 * (column_width + gap);
     let top = top + row as i32 * (QICUT_LIBRARY_CARD_HEIGHT + QICUT_LIBRARY_CARD_GAP);
     RECT {
         left,
         top,
-        right: (left + column_width).min(right - 12),
+        right: (left + column_width).min(right_edge),
         bottom: top + QICUT_LIBRARY_CARD_HEIGHT,
     }
 }
 
 pub(super) fn qicut_page_template_card_height(right: i32) -> i32 {
-    let width = (right - 24).max(0);
+    let left_edge = 16;
+    let right_edge = (right - QICUT_LIBRARY_SCROLLBAR_GUTTER).max(left_edge + 10);
+    let width = right_edge - left_edge;
     let column_width =
         ((width - QICUT_LIBRARY_CARD_GAP) / QICUT_LIBRARY_CARD_COLUMNS as i32).max(1);
     (column_width * 9 / 16 + 46).clamp(126, 252)
 }
 
 pub(super) fn qicut_page_template_card_bounds(right: i32, slot: usize) -> RECT {
-    let width = (right - 24).max(0);
+    let left_edge = 16;
+    let right_edge = (right - QICUT_LIBRARY_SCROLLBAR_GUTTER).max(left_edge + 10);
+    let width = right_edge - left_edge;
     let gap = QICUT_LIBRARY_CARD_GAP;
     let column_width = ((width - gap) / QICUT_LIBRARY_CARD_COLUMNS as i32).max(1);
     let height = qicut_page_template_card_height(right);
     let column = slot % QICUT_LIBRARY_CARD_COLUMNS;
     let row = slot / QICUT_LIBRARY_CARD_COLUMNS;
-    let left = 12 + column as i32 * (column_width + gap);
+    let left = left_edge + column as i32 * (column_width + gap);
     let top = QICUT_LIBRARY_CARD_TOP + row as i32 * (height + gap);
     RECT {
         left,
         top,
-        right: (left + column_width).min(right - 12),
+        right: (left + column_width).min(right_edge),
         bottom: top + height,
     }
 }

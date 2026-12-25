@@ -86,6 +86,17 @@ unsafe fn qicut_draw_transport_glyph(item: &DRAWITEMSTRUCT, id: u16, color: u32)
     };
     let x = (item.rcItem.left + item.rcItem.right) / 2;
     let y = (item.rcItem.top + item.rcItem.bottom) / 2;
+    if super::qicut_d2d::qicut_d2d_draw_stroke_paths(
+        item.hDC,
+        x as f32,
+        y as f32,
+        item.rcItem,
+        paths,
+        color,
+        1.75,
+    ) {
+        return true;
+    }
     unsafe {
         let pen = CreatePen(PS_SOLID, 2, color);
         if pen.is_null() {

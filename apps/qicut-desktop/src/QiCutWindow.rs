@@ -36,6 +36,8 @@ mod qicut_community_library_dialog;
 mod qicut_composition_workspace;
 #[path = "QiCutCustomMaskCssDialog.rs"]
 mod qicut_custom_mask_css_dialog;
+#[path = "QiCutD2D.rs"]
+mod qicut_d2d;
 #[path = "QiCutEditor.rs"]
 mod qicut_editor;
 #[path = "QiCutFontPicker.rs"]
@@ -4964,13 +4966,28 @@ unsafe fn qicut_layout_media_controls(hwnd: HWND) {
             })
             .as_ptr(),
         );
-        let search_width = if library_tab == 0 {
-            controls_width - 143
+        let search_top = qicut_workspace_layout::QICUT_LIBRARY_SEARCH_TOP;
+        let search_height = qicut_workspace_layout::QICUT_LIBRARY_SEARCH_HEIGHT;
+        let panel_right = qicut_media_panel_width() - 8;
+        let import_width = 78;
+        let search_right = if library_tab == 0 {
+            panel_right - import_width - 8
         } else {
-            controls_width - 40
+            panel_right
         };
-        MoveWindow(search, 48, 100, search_width.max(1), 24, 1);
-        MoveWindow(import, qicut_media_panel_width() - 87, 94, 80, 28, 1);
+        let search_edit_x = 46;
+        let search_edit_h = 22;
+        let search_edit_y = search_top + (search_height - search_edit_h) / 2;
+        let search_width = (search_right - search_edit_x - 8).max(1);
+        MoveWindow(search, search_edit_x, search_edit_y, search_width, search_edit_h, 1);
+        MoveWindow(
+            import,
+            panel_right - import_width,
+            search_top,
+            import_width,
+            search_height,
+            1,
+        );
         SetWindowTextW(import, qicut_wide("+ Import").as_ptr());
         ShowWindow(
             import,
@@ -7418,7 +7435,17 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
             },
         );
         let import = GetDlgItem(hwnd, i32::from(QICUT_BUTTON_IMPORT));
-        MoveWindow(import, qicut_media_panel_width() - 87, 94, 80, 28, 1);
+        let import_top = qicut_workspace_layout::QICUT_LIBRARY_SEARCH_TOP;
+        let import_height = qicut_workspace_layout::QICUT_LIBRARY_SEARCH_HEIGHT;
+        let import_width = 78;
+        MoveWindow(
+            import,
+            qicut_media_panel_width() - 8 - import_width,
+            import_top,
+            import_width,
+            import_height,
+            1,
+        );
         SetWindowTextW(import, qicut_wide("+ Import").as_ptr());
         let media_tab = qicut_editor::qicut_lock_state()
             .is_some_and(|state| state.library_tab == 0 && !state.canvas_panel_open);

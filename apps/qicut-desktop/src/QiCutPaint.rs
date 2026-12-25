@@ -30,23 +30,29 @@ use super::qicut_workspace_layout::{
     QICUT_WORKSPACE_PANEL_CORNER_DIAMETER_PX,
 };
 const QICUT_CLIP_SELECTED: COLORREF = QICUT_ACCENT;
-const QICUT_CAPTION: COLORREF = 0x003C7468;
-const QICUT_WAVEFORM: COLORREF = 0x0062CFC5;
-const QICUT_VIDEO_TRACK: COLORREF = 0x008D493B;
-const QICUT_AUDIO_TRACK: COLORREF = 0x005B711C;
-const QICUT_OVERLAY_TRACK: COLORREF = 0x001D79C4;
-const QICUT_CAPTION_TRACK: COLORREF = 0x003C7468;
-const QICUT_CLIP_IMAGE: COLORREF = 0x00705229;
-const QICUT_CLIP_COMPOSITION: COLORREF = 0x006B4A83;
-const QICUT_AUDIO_SFX_TRACK: COLORREF = 0x00563E12;
-const QICUT_AUDIO_MUSIC_TRACK: COLORREF = 0x006E203D;
-const QICUT_AUDIO_FOOTAGE_TRACK: COLORREF = 0x001F355B;
-const QICUT_CLIP_DISABLED: COLORREF = 0x003B3936;
-const QICUT_AUDIO_WAVEFORM: COLORREF = 0x00C2F59C;
+// DaVinci Resolve-inspired low-saturation semantic timeline palette (BGR COLORREF).
+const QICUT_CAPTION: COLORREF = 0x004E_522F; // #2F524E muted cyan-slate
+const QICUT_WAVEFORM: COLORREF = 0x0094_B566; // #66B594 calm sage-teal
+const QICUT_VIDEO_TRACK: COLORREF = 0x006E_4B2C; // #2C4B6E muted steel blue
+const QICUT_AUDIO_TRACK: COLORREF = 0x0047_592C; // #2C5947 muted forest sage
+const QICUT_OVERLAY_TRACK: COLORREF = 0x0063_3B4A; // #4A3B63 muted slate violet
+const QICUT_CAPTION_TRACK: COLORREF = 0x004E_522F; // #2F524E muted cyan-slate
+const QICUT_CLIP_IMAGE: COLORREF = 0x0038_4B59; // #594B38 muted bronze-slate
+const QICUT_CLIP_COMPOSITION: COLORREF = 0x0059_384E; // #4E3859 muted plum-slate
+const QICUT_AUDIO_SFX_TRACK: COLORREF = 0x002F_4B54; // #544B2F muted warm olive
+const QICUT_AUDIO_MUSIC_TRACK: COLORREF = 0x0066_3F38; // #383F66 muted indigo-slate
+const QICUT_AUDIO_FOOTAGE_TRACK: COLORREF = 0x0054_4332; // #324354 muted blue-gray
+const QICUT_CLIP_DISABLED: COLORREF = 0x0030_2C2A; // #2A2C30 desaturated disabled
+const QICUT_AUDIO_WAVEFORM: COLORREF = 0x0094_B566; // #66B594 calm sage-teal waveform
 const QICUT_TIMELINE_MEDIA_CLIP_COLORS: [COLORREF; 6] = [
-    0x003B4FBB, 0x006B348B, 0x007526A2, 0x00723D32, 0x003D52C5, 0x005C7627,
+    0x006E_4B2C, // steel blue
+    0x0060_4631, // slate blue
+    0x005E_3C47, // muted mauve-slate
+    0x003E_4E5C, // warm slate
+    0x0058_472E, // deep steel
+    0x0046_5437, // moss-slate
 ];
-const QICUT_SAVED_STATUS: COLORREF = 0x00A5D42D;
+const QICUT_SAVED_STATUS: COLORREF = 0x006B_B54F; // #4FB56B calm status green
 
 const QICUT_PANEL_EDGE: COLORREF = QICUT_BORDER;
 const QICUT_COLOR_SCOPE_SIDECAR_WIDTH: i32 = 232;
@@ -306,33 +312,37 @@ unsafe fn qicut_draw_workspace_contents(
             },
             QICUT_PANEL,
         );
-        let logo_brush = CreateSolidBrush(QICUT_ACCENT);
-        let logo_pen = CreatePen(PS_SOLID, 1, QICUT_ACCENT);
-        if !logo_brush.is_null() && !logo_pen.is_null() {
-            let old_brush = SelectObject(hdc, logo_brush.cast());
-            let old_pen = SelectObject(hdc, logo_pen.cast());
-            let mark_right = QICUT_BRAND_MARK_LEFT_PX + QICUT_BRAND_MARK_SIZE_PX;
-            let mark_bottom = QICUT_BRAND_MARK_TOP_PX + QICUT_BRAND_MARK_SIZE_PX;
-            RoundRect(
-                hdc,
-                QICUT_BRAND_MARK_LEFT_PX,
-                QICUT_BRAND_MARK_TOP_PX,
-                mark_right,
-                mark_bottom,
-                10,
-                10,
-            );
-            SelectObject(hdc, old_pen);
-            SelectObject(hdc, old_brush);
+        let mark_rect = RECT {
+            left: QICUT_BRAND_MARK_LEFT_PX,
+            top: QICUT_BRAND_MARK_TOP_PX,
+            right: QICUT_BRAND_MARK_LEFT_PX + QICUT_BRAND_MARK_SIZE_PX,
+            bottom: QICUT_BRAND_MARK_TOP_PX + QICUT_BRAND_MARK_SIZE_PX,
+        };
+        if !super::qicut_d2d::qicut_d2d_draw_brand_mark(
+            hdc,
+            mark_rect,
+            QICUT_ACCENT,
+            super::qicut_workspace_layout::QICUT_ON_ACCENT,
+        ) {
+            qicut_fill_round_rect(hdc, mark_rect, QICUT_ACCENT, 10);
+            qicut_draw_text(hdc, QICUT_BRAND_MARK_LEFT_PX + 4, 13, "▶", QICUT_TEXT);
         }
-        if !logo_brush.is_null() {
-            DeleteObject(logo_brush.cast());
+        let wordmark_rect = RECT {
+            left: QICUT_BRAND_WORDMARK_LEFT_PX,
+            top: 10,
+            right: QICUT_BRAND_WORDMARK_LEFT_PX + 58,
+            bottom: 36,
+        };
+        if !super::qicut_d2d::qicut_d2d_draw_text(
+            hdc,
+            wordmark_rect,
+            "QiCut",
+            QICUT_TEXT,
+            super::qicut_d2d::QiCutD2DTextStyle::Brand,
+            super::qicut_d2d::QiCutD2DTextAlign::Left,
+        ) {
+            qicut_draw_text(hdc, QICUT_BRAND_WORDMARK_LEFT_PX, 15, "QiCut", QICUT_TEXT);
         }
-        if !logo_pen.is_null() {
-            DeleteObject(logo_pen.cast());
-        }
-        qicut_draw_text(hdc, QICUT_BRAND_MARK_LEFT_PX + 4, 13, "▶", QICUT_TEXT);
-        qicut_draw_text(hdc, QICUT_BRAND_WORDMARK_LEFT_PX, 15, "QiCut", QICUT_TEXT);
         if let Some(project) = state.project.as_ref()
             && width >= 1150
         {
@@ -350,20 +360,25 @@ unsafe fn qicut_draw_workspace_contents(
                 } else {
                     QICUT_SAVED_STATUS
                 };
-                let status_brush = CreateSolidBrush(status_color);
-                let status_pen = CreatePen(PS_SOLID, 1, status_color);
-                if !status_brush.is_null() && !status_pen.is_null() {
-                    let old_brush = SelectObject(hdc, status_brush.cast());
-                    let old_pen = SelectObject(hdc, status_pen.cast());
-                    RoundRect(hdc, status_x, 19, status_x + 8, 27, 8, 8);
-                    SelectObject(hdc, old_pen);
-                    SelectObject(hdc, old_brush);
-                }
-                if !status_brush.is_null() {
-                    DeleteObject(status_brush.cast());
-                }
-                if !status_pen.is_null() {
-                    DeleteObject(status_pen.cast());
+                if !super::qicut_d2d::qicut_d2d_fill_circle(
+                    hdc,
+                    (status_x + 4) as f32,
+                    23.0,
+                    3.5,
+                    status_color,
+                    1.0,
+                ) {
+                    qicut_fill_round_rect(
+                        hdc,
+                        RECT {
+                            left: status_x,
+                            top: 19,
+                            right: status_x + 8,
+                            bottom: 27,
+                        },
+                        status_color,
+                        8,
+                    );
                 }
                 qicut_draw_text(
                     hdc,
@@ -610,19 +625,37 @@ unsafe fn qicut_draw_project_hub(
             },
             QICUT_PANEL,
         );
-        qicut_fill_round_rect(
+        let hub_mark = RECT {
+            left: QICUT_BRAND_MARK_LEFT_PX,
+            top: QICUT_BRAND_MARK_TOP_PX,
+            right: QICUT_BRAND_MARK_LEFT_PX + QICUT_BRAND_MARK_SIZE_PX,
+            bottom: QICUT_BRAND_MARK_TOP_PX + QICUT_BRAND_MARK_SIZE_PX,
+        };
+        if !super::qicut_d2d::qicut_d2d_draw_brand_mark(
             hdc,
-            RECT {
-                left: QICUT_BRAND_MARK_LEFT_PX,
-                top: QICUT_BRAND_MARK_TOP_PX,
-                right: QICUT_BRAND_MARK_LEFT_PX + QICUT_BRAND_MARK_SIZE_PX,
-                bottom: QICUT_BRAND_MARK_TOP_PX + QICUT_BRAND_MARK_SIZE_PX,
-            },
+            hub_mark,
             QICUT_ACCENT,
-            10,
-        );
-        qicut_draw_text(hdc, QICUT_BRAND_MARK_LEFT_PX + 4, 13, "▶", QICUT_TEXT);
-        qicut_draw_text(hdc, QICUT_BRAND_WORDMARK_LEFT_PX, 15, "QiCut", QICUT_TEXT);
+            super::qicut_workspace_layout::QICUT_ON_ACCENT,
+        ) {
+            qicut_fill_round_rect(hdc, hub_mark, QICUT_ACCENT, 10);
+            qicut_draw_text(hdc, QICUT_BRAND_MARK_LEFT_PX + 4, 13, "▶", QICUT_TEXT);
+        }
+        let hub_wordmark = RECT {
+            left: QICUT_BRAND_WORDMARK_LEFT_PX,
+            top: 10,
+            right: QICUT_BRAND_WORDMARK_LEFT_PX + 58,
+            bottom: 36,
+        };
+        if !super::qicut_d2d::qicut_d2d_draw_text(
+            hdc,
+            hub_wordmark,
+            "QiCut",
+            QICUT_TEXT,
+            super::qicut_d2d::QiCutD2DTextStyle::Brand,
+            super::qicut_d2d::QiCutD2DTextAlign::Left,
+        ) {
+            qicut_draw_text(hdc, QICUT_BRAND_WORDMARK_LEFT_PX, 15, "QiCut", QICUT_TEXT);
+        }
 
         qicut_fill_round_rect(hdc, hero, QICUT_PANEL, 16);
         qicut_draw_panel_border(hdc, hero);
@@ -1809,36 +1842,89 @@ unsafe fn qicut_draw_media_panel(
                     hdc,
                     RECT {
                         left: rect.left + 4,
-                        top: rect.top + 2,
+                        top: rect.top + 4,
                         right: rect.right - 4,
-                        bottom: rect.bottom - 4,
+                        bottom: rect.bottom - 5,
                     },
-                    QICUT_BORDER,
-                    10,
+                    QICUT_CONTROL_HOVER,
+                    8,
                 );
             }
-            qicut_draw_text(
+            let tab_text_rect = RECT {
+                left: rect.left + 2,
+                top: rect.top,
+                right: rect.right - 2,
+                bottom: rect.bottom - 2,
+            };
+            let tab_color = if index == state.library_tab || state.library_tab_hover == Some(index) {
+                QICUT_TEXT
+            } else {
+                QICUT_TEXT_MUTED
+            };
+            if !super::qicut_d2d::qicut_d2d_draw_text(
                 hdc,
-                rect.left + 2,
-                rect.top + 5,
+                tab_text_rect,
                 label,
-                if index == state.library_tab || state.library_tab_hover == Some(index) {
-                    QICUT_TEXT
+                tab_color,
+                if index == state.library_tab {
+                    super::qicut_d2d::QiCutD2DTextStyle::UiMedium
                 } else {
-                    QICUT_TEXT_MUTED
+                    super::qicut_d2d::QiCutD2DTextStyle::Ui
                 },
-            );
+                super::qicut_d2d::QiCutD2DTextAlign::Center,
+            ) {
+                qicut_draw_text(hdc, rect.left + 8, rect.top + 8, label, tab_color);
+            }
             if index == state.library_tab {
-                qicut_fill_rect(
-                    hdc,
-                    RECT {
-                        top: rect.bottom - 2,
-                        ..rect
-                    },
-                    QICUT_ACCENT,
-                );
+                let indicator = RECT {
+                    left: rect.left + 8,
+                    top: rect.bottom - 2,
+                    right: rect.right - 8,
+                    bottom: rect.bottom,
+                };
+                qicut_fill_round_rect(hdc, indicator, QICUT_ACCENT, 2);
             }
         }
+        // Subtle full-width hairline separating the tab bar from the search/content area.
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: 7,
+                top: super::qicut_workspace_layout::QICUT_WORKSPACE_TAB_BOTTOM,
+                right: panel_width + 5,
+                bottom: super::qicut_workspace_layout::QICUT_WORKSPACE_TAB_BOTTOM + 1,
+            },
+            QICUT_BORDER,
+        );
+        // Unified search box chrome shared by all five library tabs.
+        let search_top = super::qicut_workspace_layout::QICUT_LIBRARY_SEARCH_TOP;
+        let search_bottom =
+            search_top + super::qicut_workspace_layout::QICUT_LIBRARY_SEARCH_HEIGHT;
+        let search_right = if state.library_tab == 0 {
+            panel_width - 94
+        } else {
+            panel_width - 8
+        };
+        let search_rect = RECT {
+            left: 16,
+            top: search_top,
+            right: search_right,
+            bottom: search_bottom,
+        };
+        if !super::qicut_d2d::qicut_d2d_fill_stroke_rounded_rect(
+            hdc,
+            search_rect,
+            QICUT_CANVAS,
+            1.0,
+            QICUT_BORDER,
+            1.0,
+            5.0,
+            1.0,
+        ) {
+            qicut_fill_round_rect(hdc, search_rect, QICUT_CANVAS, 10);
+            qicut_draw_panel_border_with_radius(hdc, search_rect, 10);
+        }
+        qicut_draw_search_icon(hdc, 25, search_top + 8, QICUT_TEXT_MUTED);
         if state.library_tab != 0 {
             if state.library_tab == 1 {
                 qicut_draw_effect_library(hdc, state, panel_width, bottom);
@@ -1861,29 +1947,20 @@ unsafe fn qicut_draw_media_panel(
                 3 => ("Titles", "Create a title at the playhead"),
                 _ => ("Audio", "Browse sound library"),
             };
-            qicut_draw_text(hdc, 16, 104, heading, QICUT_TEXT);
+            qicut_draw_text(hdc, 16, 134, heading, QICUT_TEXT);
             qicut_draw_inspector_button(
                 hdc,
                 RECT {
-                    left: 12,
-                    top: 132,
-                    right: panel_width - 12,
-                    bottom: 164,
+                    left: 16,
+                    top: 158,
+                    right: panel_width - 10,
+                    bottom: 188,
                 },
                 action,
                 QICUT_ACCENT,
             );
             return;
         }
-        let search = RECT {
-            left: 16,
-            top: 94,
-            right: panel_width - 95,
-            bottom: 126,
-        };
-        qicut_fill_round_rect(hdc, search, QICUT_CANVAS, 10);
-        qicut_draw_panel_border_with_radius(hdc, search, 10);
-        qicut_draw_search_icon(hdc, 24, 101, QICUT_TEXT_MUTED);
         if let Some(project) = state.project.as_ref() {
             let filter = state.media_search.trim().to_lowercase();
             let assets: Vec<_> = project
@@ -1909,17 +1986,32 @@ unsafe fn qicut_draw_media_panel(
             qicut_draw_text(
                 hdc,
                 16,
-                media_list_top - 19,
+                media_list_top - 21,
                 &qicut_canvas_truncate(&bin_summary, ((panel_width - 120) / 7).max(8) as usize),
                 QICUT_TEXT,
             );
-            qicut_draw_text(
+            let sort_rect = RECT {
+                left: (panel_width - 120).max(16),
+                top: media_list_top - 24,
+                right: panel_width - 10,
+                bottom: media_list_top - 4,
+            };
+            if !super::qicut_d2d::qicut_d2d_draw_text(
                 hdc,
-                panel_width - 88,
-                media_list_top - 19,
-                "Sort: Name",
+                sort_rect,
+                super::qicut_localization::qicut_translate("Sort: Name"),
                 QICUT_TEXT_MUTED,
-            );
+                super::qicut_d2d::QiCutD2DTextStyle::UiSmall,
+                super::qicut_d2d::QiCutD2DTextAlign::Right,
+            ) {
+                qicut_draw_text(
+                    hdc,
+                    panel_width - 92,
+                    media_list_top - 21,
+                    "Sort: Name",
+                    QICUT_TEXT_MUTED,
+                );
+            }
             if let Some(title) = state.library_preview_title.as_deref() {
                 let preview_card = RECT {
                     left: 10,
@@ -2264,17 +2356,47 @@ unsafe fn qicut_draw_media_panel(
                             super::qicut_workspace_layout::QICUT_MEDIA_CARD_RADIUS_PX,
                         );
                     } else {
-                        qicut_draw_text(
+                        let center_x = (image.left + image.right) / 2;
+                        let center_y = (image.top + image.bottom) / 2;
+                        let glyph_paths: &[&[(i32, i32)]] = match asset.kind {
+                            QiCutAssetKind::Audio => &[
+                                &[(-8, 2), (-8, -2)],
+                                &[(-4, 6), (-4, -6)],
+                                &[(0, 9), (0, -9)],
+                                &[(4, 5), (4, -5)],
+                                &[(8, 3), (8, -3)],
+                            ],
+                            QiCutAssetKind::Video => &[
+                                &[(-9, -6), (5, -6), (5, 6), (-9, 6), (-9, -6)],
+                                &[(5, -2), (10, -5), (10, 5), (5, 2)],
+                            ],
+                            QiCutAssetKind::Image => &[
+                                &[(-9, -6), (9, -6), (9, 6), (-9, 6), (-9, -6)],
+                                &[(-8, 4), (-3, -1), (2, 3), (5, 0), (8, 4)],
+                            ],
+                        };
+                        let drew_icon = super::qicut_d2d::qicut_d2d_draw_stroke_paths(
                             hdc,
-                            x + 8,
-                            y + 24,
-                            match asset.kind {
-                                QiCutAssetKind::Audio => "AUDIO",
-                                QiCutAssetKind::Video => "VIDEO",
-                                QiCutAssetKind::Image => "IMAGE",
-                            },
+                            center_x as f32,
+                            (center_y - 4) as f32,
+                            image,
+                            glyph_paths,
                             QICUT_TEXT_MUTED,
+                            1.5,
                         );
+                        if !drew_icon {
+                            qicut_draw_text(
+                                hdc,
+                                x + 8,
+                                y + 24,
+                                match asset.kind {
+                                    QiCutAssetKind::Audio => "AUDIO",
+                                    QiCutAssetKind::Video => "VIDEO",
+                                    QiCutAssetKind::Image => "IMAGE",
+                                },
+                                QICUT_TEXT_MUTED,
+                            );
+                        }
                     }
                     if let Some(duration) = asset.duration_us {
                         let seconds = duration / 1_000_000;
@@ -2361,7 +2483,6 @@ unsafe fn qicut_draw_transition_library(
                 } else {
                     0
                 });
-        qicut_draw_search_icon(hdc, 24, 101, QICUT_TEXT_MUTED);
         let presets = qicut_editor::qicut_library_transitions(&state.library_catalog_search);
         qicut_draw_text(
             hdc,
@@ -2373,7 +2494,7 @@ unsafe fn qicut_draw_transition_library(
         qicut_draw_text(
             hdc,
             16,
-            156,
+            154,
             if selected_count == 2 {
                 "Two clips selected · choose a transition"
             } else {
@@ -2385,9 +2506,9 @@ unsafe fn qicut_draw_transition_library(
             hdc,
             RECT {
                 left: panel_width - 76,
-                top: 132,
-                right: panel_width - 12,
-                bottom: 164,
+                top: 134,
+                right: panel_width - 10,
+                bottom: 162,
             },
             "More…",
             QICUT_ACCENT,
@@ -2399,6 +2520,18 @@ unsafe fn qicut_draw_transition_library(
         let visible_rows =
             ((content_bottom - super::qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP).max(0)
                 / row_height) as usize;
+        let total_rows = presets
+            .len()
+            .div_ceil(super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS);
+        qicut_draw_library_scrollbar(
+            hdc,
+            panel_width,
+            super::qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP,
+            content_bottom,
+            total_rows,
+            visible_rows,
+            state.library_transition_scroll_rows,
+        );
         let first = state.library_transition_scroll_rows
             * super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS;
         for slot in 0..visible_rows * 2 {
@@ -2412,29 +2545,41 @@ unsafe fn qicut_draw_transition_library(
             if card.bottom > content_bottom {
                 continue;
             }
-            qicut_fill_rect(hdc, card, QICUT_PANEL_ALT);
-            qicut_draw_panel_border(hdc, card);
+            if !super::qicut_d2d::qicut_d2d_fill_stroke_rounded_rect(
+                hdc,
+                card,
+                QICUT_PANEL,
+                1.0,
+                QICUT_BORDER,
+                1.0,
+                5.0,
+                1.0,
+            ) {
+                qicut_fill_rect(hdc, card, QICUT_PANEL);
+                qicut_draw_panel_border_with_radius(hdc, card, 10);
+            }
             let preview = RECT {
                 left: card.left + 7,
                 top: card.top + 7,
                 right: card.left + 45,
                 bottom: card.bottom - 7,
             };
-            qicut_fill_rect(hdc, preview, QICUT_CANVAS);
+            qicut_fill_round_rect(hdc, preview, QICUT_CANVAS, 8);
             let inset = RECT {
                 left: preview.left + 5,
                 top: preview.top + 6,
                 right: preview.right - 5,
                 bottom: preview.bottom - 6,
             };
-            qicut_fill_rect(
+            qicut_fill_round_rect(
                 hdc,
                 inset,
                 if slot.is_multiple_of(2) {
-                    QICUT_ACCENT
-                } else {
                     QICUT_OVERLAY_TRACK
+                } else {
+                    QICUT_VIDEO_TRACK
                 },
+                6,
             );
             let direction = match preset {
                 QiCutTimelineMovePreset::PushLeft
@@ -2522,7 +2667,6 @@ unsafe fn qicut_draw_effect_library(
     bottom: i32,
 ) {
     unsafe {
-        qicut_draw_search_icon(hdc, 24, 101, QICUT_TEXT_MUTED);
         let templates = match qicut_editor::qicut_library_effects(&state.library_catalog_search) {
             Ok(templates) => templates,
             Err(error) => {
@@ -2541,7 +2685,7 @@ unsafe fn qicut_draw_effect_library(
         qicut_draw_text(
             hdc,
             16,
-            156,
+            154,
             if state.project.is_some() {
                 "Click a template to add an editable overlay effect"
             } else {
@@ -2553,9 +2697,9 @@ unsafe fn qicut_draw_effect_library(
             hdc,
             RECT {
                 left: panel_width - 76,
-                top: 132,
-                right: panel_width - 12,
-                bottom: 164,
+                top: 134,
+                right: panel_width - 10,
+                bottom: 162,
             },
             "Looks…",
             QICUT_ACCENT,
@@ -2568,6 +2712,18 @@ unsafe fn qicut_draw_effect_library(
         let visible_rows =
             ((content_bottom - super::qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP).max(0)
                 / row_height) as usize;
+        let total_rows = templates
+            .len()
+            .div_ceil(super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS);
+        qicut_draw_library_scrollbar(
+            hdc,
+            panel_width,
+            super::qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP,
+            content_bottom,
+            total_rows,
+            visible_rows,
+            state.library_effect_scroll_rows,
+        );
         let first = state.library_effect_scroll_rows
             * super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS;
         for slot in 0..visible_rows * super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS {
@@ -2582,16 +2738,28 @@ unsafe fn qicut_draw_effect_library(
             if card.bottom > content_bottom {
                 continue;
             }
-            qicut_fill_rect(hdc, card, QICUT_PANEL_ALT);
+            if !super::qicut_d2d::qicut_d2d_fill_stroke_rounded_rect(
+                hdc,
+                card,
+                QICUT_PANEL,
+                1.0,
+                QICUT_BORDER,
+                1.0,
+                5.0,
+                1.0,
+            ) {
+                qicut_fill_rect(hdc, card, QICUT_PANEL);
+                qicut_draw_panel_border_with_radius(hdc, card, 10);
+            }
             let preview = RECT {
                 left: card.left + 4,
                 top: card.top + 4,
                 right: card.right - 4,
                 bottom: card.top + 4 + (card.right - card.left - 8) * 9 / 16,
             };
-            qicut_fill_rect(hdc, preview, QICUT_CANVAS);
+            qicut_fill_round_rect(hdc, preview, QICUT_CANVAS, 8);
             if let Some(frame) = qicut_effect_template_poster_cache().get(&template.id) {
-                qicut_draw_frame_cover(hdc, frame, &preview);
+                qicut_draw_frame_cover_rounded(hdc, frame, &preview, 4);
             }
             let title_top = preview.bottom + 6;
             let text_width = ((card.right - card.left - 16) / 8).max(5) as usize;
@@ -2613,7 +2781,6 @@ unsafe fn qicut_draw_effect_library(
                 ),
                 QICUT_TEXT_MUTED,
             );
-            qicut_draw_panel_border(hdc, card);
         }
         let range_start = first + if templates.is_empty() { 0 } else { 1 };
         let range_end = (first + visible_rows * 2).min(templates.len());
@@ -2881,6 +3048,18 @@ unsafe fn qicut_draw_audio_library(
         let row_height = super::qicut_workspace_layout::QICUT_LIBRARY_CARD_HEIGHT
             + super::qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
         let visible_rows = ((content_bottom - card_top).max(0) / row_height) as usize;
+        let total_rows = sounds
+            .len()
+            .div_ceil(super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS);
+        qicut_draw_library_scrollbar(
+            hdc,
+            panel_width,
+            card_top,
+            content_bottom,
+            total_rows,
+            visible_rows,
+            state.library_audio_scroll_rows,
+        );
         let first = state.library_audio_scroll_rows
             * super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS;
         for slot in 0..visible_rows * super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS {
@@ -2896,46 +3075,19 @@ unsafe fn qicut_draw_audio_library(
                 continue;
             }
             let selected = previewed_builtin_sound == Some(sound.id);
-            qicut_fill_rect(
+            let card_border = if selected { QICUT_ACCENT } else { QICUT_BORDER };
+            if !super::qicut_d2d::qicut_d2d_fill_stroke_rounded_rect(
                 hdc,
                 card,
-                if selected {
-                    QICUT_PANEL
-                } else {
-                    QICUT_PANEL_ALT
-                },
-            );
-            if selected {
-                for border in [
-                    RECT {
-                        left: card.left,
-                        top: card.top,
-                        right: card.right,
-                        bottom: card.top + 1,
-                    },
-                    RECT {
-                        left: card.left,
-                        top: card.bottom - 1,
-                        right: card.right,
-                        bottom: card.bottom,
-                    },
-                    RECT {
-                        left: card.left,
-                        top: card.top,
-                        right: card.left + 1,
-                        bottom: card.bottom,
-                    },
-                    RECT {
-                        left: card.right - 1,
-                        top: card.top,
-                        right: card.right,
-                        bottom: card.bottom,
-                    },
-                ] {
-                    qicut_fill_rect(hdc, border, QICUT_ACCENT);
-                }
-            } else {
-                qicut_draw_panel_border(hdc, card);
+                QICUT_PANEL,
+                1.0,
+                card_border,
+                1.0,
+                5.0,
+                1.0,
+            ) {
+                qicut_fill_rect(hdc, card, QICUT_PANEL);
+                qicut_draw_panel_border_with_radius(hdc, card, 10);
             }
 
             let icon = RECT {
@@ -2948,10 +3100,19 @@ unsafe fn qicut_draw_audio_library(
                 "ambience" => QICUT_AUDIO_TRACK,
                 "foley" => QICUT_OVERLAY_TRACK,
                 "music" => QICUT_CLIP_COMPOSITION,
-                _ => QICUT_ACCENT,
+                _ => QICUT_VIDEO_TRACK,
             };
-            qicut_fill_rect(hdc, icon, icon_color);
-            qicut_draw_text(hdc, icon.left + 7, icon.top + 13, "SFX", QICUT_TEXT);
+            qicut_fill_round_rect(hdc, icon, icon_color, 8);
+            if !super::qicut_d2d::qicut_d2d_draw_text(
+                hdc,
+                icon,
+                "SFX",
+                QICUT_TEXT,
+                super::qicut_d2d::QiCutD2DTextStyle::UiSmall,
+                super::qicut_d2d::QiCutD2DTextAlign::Center,
+            ) {
+                qicut_draw_text(hdc, icon.left + 7, icon.top + 13, "SFX", QICUT_TEXT);
+            }
 
             let text_left = icon.right + 8;
             let text_width = ((card.right - text_left - 6) / 8).max(5) as usize;
@@ -3013,7 +3174,6 @@ unsafe fn qicut_draw_title_library(
     bottom: i32,
 ) {
     unsafe {
-        qicut_draw_search_icon(hdc, 24, 101, QICUT_TEXT_MUTED);
         let templates = match qicut_openfilm::qicut_openfilm_search_title_templates(
             &state.library_catalog_search,
         ) {
@@ -3040,7 +3200,7 @@ unsafe fn qicut_draw_title_library(
         qicut_draw_text(
             hdc,
             16,
-            156,
+            154,
             if state.project.is_some() {
                 "Click a template to add editable title layers"
             } else {
@@ -3051,10 +3211,10 @@ unsafe fn qicut_draw_title_library(
         qicut_draw_inspector_button(
             hdc,
             RECT {
-                left: panel_width - 100,
-                top: 132,
-                right: panel_width - 12,
-                bottom: 164,
+                left: panel_width - 96,
+                top: 134,
+                right: panel_width - 10,
+                bottom: 162,
             },
             "New title",
             QICUT_ACCENT,
@@ -3067,6 +3227,18 @@ unsafe fn qicut_draw_title_library(
         let visible_rows =
             ((content_bottom - super::qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP).max(0)
                 / row_height) as usize;
+        let total_rows = templates
+            .len()
+            .div_ceil(super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS);
+        qicut_draw_library_scrollbar(
+            hdc,
+            panel_width,
+            super::qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP,
+            content_bottom,
+            total_rows,
+            visible_rows,
+            state.library_title_scroll_rows,
+        );
         let first = state.library_title_scroll_rows
             * super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS;
         for slot in 0..visible_rows * super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS {
@@ -3081,7 +3253,19 @@ unsafe fn qicut_draw_title_library(
             if card.bottom > content_bottom {
                 continue;
             }
-            qicut_fill_rect(hdc, card, QICUT_PANEL_ALT);
+            if !super::qicut_d2d::qicut_d2d_fill_stroke_rounded_rect(
+                hdc,
+                card,
+                QICUT_PANEL,
+                1.0,
+                QICUT_BORDER,
+                1.0,
+                5.0,
+                1.0,
+            ) {
+                qicut_fill_rect(hdc, card, QICUT_PANEL);
+                qicut_draw_panel_border_with_radius(hdc, card, 10);
+            }
             let card_width = card.right - card.left;
             let card_height = card.bottom - card.top;
             let preview_height = (card_width * 9 / 16).min(card_height - 40).max(64);
@@ -3091,9 +3275,9 @@ unsafe fn qicut_draw_title_library(
                 right: card.right - 4,
                 bottom: card.top + 4 + preview_height,
             };
-            qicut_fill_rect(hdc, preview, QICUT_CANVAS);
+            qicut_fill_round_rect(hdc, preview, QICUT_CANVAS, 8);
             if let Some(frame) = qicut_title_template_poster_cache().get(&template.id) {
-                qicut_draw_frame_cover(hdc, frame, &preview);
+                qicut_draw_frame_cover_rounded(hdc, frame, &preview, 4);
             }
             let title_top = preview.bottom + 6;
             let text_width = ((card_width - 16) / 8).max(5) as usize;
@@ -8695,46 +8879,80 @@ unsafe fn qicut_draw_inspector_slider(
     let end = (right - 74).max(start + 8);
     let fraction = ((value - range.0) / (range.1 - range.0)).clamp(0.0, 1.0);
     let knob = start + ((end - start) as f64 * fraction).round() as i32;
+    let value_box = RECT {
+        left: right - 66,
+        top: y - 3,
+        right: right - 10,
+        bottom: y + 19,
+    };
     unsafe {
         qicut_draw_text(hdc, left + 16, y, label, QICUT_TEXT_MUTED);
-        qicut_fill_rect(
+        if !super::qicut_d2d::qicut_d2d_draw_slider(
             hdc,
-            RECT {
-                left: start,
-                top: y + 7,
-                right: end,
-                bottom: y + 11,
-            },
+            start,
+            end,
+            y + 9,
+            knob,
             QICUT_BORDER,
-        );
-        qicut_fill_rect(
-            hdc,
-            RECT {
-                left: start,
-                top: y + 7,
-                right: knob,
-                bottom: y + 11,
-            },
             QICUT_ACCENT,
-        );
-        let brush = CreateSolidBrush(QICUT_TEXT);
-        if !brush.is_null() {
-            let previous = SelectObject(hdc, brush.cast());
-            RoundRect(hdc, knob - 5, y + 4, knob + 6, y + 15, 11, 11);
-            SelectObject(hdc, previous);
-            DeleteObject(brush.cast());
+            QICUT_TEXT,
+            QICUT_CANVAS,
+        ) {
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: start,
+                    top: y + 7,
+                    right: end,
+                    bottom: y + 11,
+                },
+                QICUT_BORDER,
+            );
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: start,
+                    top: y + 7,
+                    right: knob,
+                    bottom: y + 11,
+                },
+                QICUT_ACCENT,
+            );
+            let brush = CreateSolidBrush(QICUT_TEXT);
+            if !brush.is_null() {
+                let previous = SelectObject(hdc, brush.cast());
+                RoundRect(hdc, knob - 5, y + 4, knob + 6, y + 15, 11, 11);
+                SelectObject(hdc, previous);
+                DeleteObject(brush.cast());
+            }
         }
-        qicut_fill_rect(
+        if !super::qicut_d2d::qicut_d2d_fill_stroke_rounded_rect(
+            hdc,
+            value_box,
+            QICUT_CANVAS,
+            1.0,
+            QICUT_BORDER,
+            0.85,
+            4.0,
+            1.0,
+        ) {
+            qicut_fill_rect(hdc, value_box, QICUT_CANVAS);
+        }
+        if !super::qicut_d2d::qicut_d2d_draw_text(
             hdc,
             RECT {
-                left: right - 66,
-                top: y - 3,
-                right: right - 10,
-                bottom: y + 18,
+                left: value_box.left + 4,
+                top: value_box.top,
+                right: value_box.right - 6,
+                bottom: value_box.bottom,
             },
-            QICUT_CANVAS,
-        );
-        qicut_draw_text(hdc, right - 62, y, display, QICUT_TEXT);
+            display,
+            QICUT_TEXT,
+            super::qicut_d2d::QiCutD2DTextStyle::Mono,
+            super::qicut_d2d::QiCutD2DTextAlign::Right,
+        ) {
+            qicut_draw_text(hdc, right - 62, y, display, QICUT_TEXT);
+        }
     }
 }
 
@@ -8939,10 +9157,23 @@ unsafe fn qicut_draw_inspector_switch(
         right: right - 18,
         bottom: y + 10,
     };
+    unsafe {
+        qicut_draw_text(hdc, left + 16, y - 2, label, QICUT_TEXT_MUTED);
+        if super::qicut_d2d::qicut_d2d_draw_switch(
+            hdc,
+            switch,
+            enabled,
+            QICUT_ACCENT,
+            QICUT_CANVAS,
+            QICUT_BORDER,
+            QICUT_TEXT,
+        ) {
+            return;
+        }
+    }
     let background = unsafe { CreateSolidBrush(if enabled { QICUT_ACCENT } else { QICUT_BORDER }) };
     let knob = unsafe { CreateSolidBrush(QICUT_TEXT) };
     unsafe {
-        qicut_draw_text(hdc, left + 16, y - 2, label, QICUT_TEXT_MUTED);
         if !background.is_null() {
             let previous = SelectObject(hdc, background.cast());
             RoundRect(
@@ -9807,27 +10038,44 @@ unsafe fn qicut_draw_time_ruler(
         tick_us = next_tick;
     }
     let end_us = start_us.saturating_add(duration_us);
+    let ruler_right = left + width.max(0.0).floor() as i32;
     while tick_us <= end_us {
         let x =
             left + ((tick_us.saturating_sub(start_us) as f64 / duration_us as f64) * width) as i32;
+        if x > ruler_right {
+            break;
+        }
+        let label = qicut_format_timecode(tick_us);
+        let label_width = label.len() as i32 * 8;
         unsafe {
             qicut_fill_rect(
                 hdc,
                 RECT {
                     left: x,
-                    top: top + 69,
+                    top: top + 67,
                     right: x + 1,
                     bottom: top + 76,
                 },
                 QICUT_BORDER,
             );
-            qicut_draw_text(
-                hdc,
-                x + 3,
-                top + 50,
-                &qicut_format_timecode(tick_us),
-                QICUT_TEXT_MUTED,
-            );
+            if x + 4 + label_width <= ruler_right {
+                let text_rect = RECT {
+                    left: x + 4,
+                    top: top + 49,
+                    right: (x + 4 + label_width + 6).min(ruler_right),
+                    bottom: top + 67,
+                };
+                if !super::qicut_d2d::qicut_d2d_draw_text(
+                    hdc,
+                    text_rect,
+                    &label,
+                    QICUT_TEXT_MUTED,
+                    super::qicut_d2d::QiCutD2DTextStyle::Mono,
+                    super::qicut_d2d::QiCutD2DTextAlign::Left,
+                ) {
+                    qicut_draw_text(hdc, x + 3, top + 50, &label, QICUT_TEXT_MUTED);
+                }
+            }
         }
         let Some(next_tick) = tick_us.checked_add(interval_us) else {
             break;
@@ -10362,12 +10610,22 @@ unsafe fn qicut_draw_track_row(
             {
                 let clip_audio_top = layout.y + 5;
                 let clip_audio_bottom = layout.y + base_height_px - 5;
-                let audio_band_top = super::qicut_timeline_audio_gain::qicut_audio_gain_band_top(
-                    track.kind,
-                    clip_audio_top,
-                    clip_audio_bottom,
-                );
-                if track.kind == QiCutTrackKind::Video {
+                let audio_band_top = if track.kind == QiCutTrackKind::Audio
+                    && clip_audio_bottom.saturating_sub(clip_audio_top) >= 34
+                {
+                    // Reserve a crisp top strip for the clip filename so waveforms never cover text.
+                    clip_audio_top + 19
+                } else {
+                    super::qicut_timeline_audio_gain::qicut_audio_gain_band_top(
+                        track.kind,
+                        clip_audio_top,
+                        clip_audio_bottom,
+                    )
+                };
+                if track.kind == QiCutTrackKind::Video
+                    || (track.kind == QiCutTrackKind::Audio
+                        && audio_band_top > clip_audio_top)
+                {
                     qicut_fill_rect(
                         hdc,
                         RECT {
@@ -12225,6 +12483,16 @@ unsafe fn qicut_draw_panel_border_with_radius(
     if rect.right <= rect.left + 2 || rect.bottom <= rect.top + 2 {
         return;
     }
+    if super::qicut_d2d::qicut_d2d_stroke_rounded_rect(
+        hdc,
+        rect,
+        QICUT_PANEL_EDGE,
+        (corner_diameter as f32) * 0.5,
+        1.0,
+        1.0,
+    ) {
+        return;
+    }
     let pen = unsafe { CreatePen(PS_SOLID, 1, QICUT_PANEL_EDGE) };
     if pen.is_null() {
         return;
@@ -12247,7 +12515,7 @@ unsafe fn qicut_draw_panel_border_with_radius(
     }
 }
 
-/// Paint a rounded workspace surface with a matching fill-colored edge.
+/// Paint a rounded workspace surface with an anti-aliased Direct2D edge.
 unsafe fn qicut_fill_round_rect(
     hdc: windows_sys::Win32::Graphics::Gdi::HDC,
     rect: RECT,
@@ -12255,6 +12523,15 @@ unsafe fn qicut_fill_round_rect(
     radius: i32,
 ) {
     if rect.right <= rect.left || rect.bottom <= rect.top {
+        return;
+    }
+    if super::qicut_d2d::qicut_d2d_fill_rounded_rect(
+        hdc,
+        rect,
+        color,
+        (radius as f32) * 0.5,
+        1.0,
+    ) {
         return;
     }
     let brush = unsafe { CreateSolidBrush(color) };
@@ -12360,6 +12637,9 @@ unsafe fn qicut_draw_timeline_card_border(
     if rect.right <= rect.left + 2 || rect.bottom <= rect.top + 2 {
         return;
     }
+    if super::qicut_d2d::qicut_d2d_stroke_rounded_rect(hdc, rect, color, radius as f32, 1.0, 1.0) {
+        return;
+    }
     let pen = unsafe { CreatePen(PS_SOLID, 1, color) };
     if pen.is_null() {
         return;
@@ -12385,20 +12665,18 @@ unsafe fn qicut_draw_timeline_card_border(
 fn qicut_timeline_clip_edge_color(color: COLORREF) -> COLORREF {
     let lighten = |shift: u32| {
         let channel = (color >> shift) & 0xff;
-        (channel + ((255 - channel) * 22 / 100)) << shift
+        (channel + ((255 - channel) * 18 / 100)) << shift
     };
     lighten(0) | lighten(8) | lighten(16)
 }
 
 fn qicut_timeline_clip_gradient_end_color(color: COLORREF) -> COLORREF {
-    let red = color & 0xff;
-    let green = (color >> 8) & 0xff;
-    let blue = (color >> 16) & 0xff;
-    if green > red && green > blue {
-        return qicut_timeline_clip_edge_color(color);
-    }
-    let mix_purple = |channel: u32, purple_channel: u32| (channel * 38 + purple_channel * 62) / 100;
-    mix_purple(red, 128) | (mix_purple(green, 44) << 8) | (mix_purple(blue, 142) << 16)
+    // DaVinci Resolve-style subtle tonal lift without shifting track hues into rainbow purple.
+    let lift = |shift: u32| {
+        let channel = (color >> shift) & 0xff;
+        (channel + ((255 - channel) * 8 / 100)) << shift
+    };
+    lift(0) | lift(8) | lift(16)
 }
 
 unsafe fn qicut_fill_rect(
@@ -12415,12 +12693,60 @@ unsafe fn qicut_fill_rect(
     }
 }
 
+/// Draw a slim DaVinci Resolve-style anti-aliased vertical scrollbar for library tabs.
+unsafe fn qicut_draw_library_scrollbar(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    panel_width: i32,
+    top: i32,
+    bottom: i32,
+    total_rows: usize,
+    visible_rows: usize,
+    scroll_row: usize,
+) {
+    if visible_rows == 0 || total_rows <= visible_rows || bottom <= top + 24 {
+        return;
+    }
+    let track = RECT {
+        left: panel_width - 7,
+        top: top + 2,
+        right: panel_width - 2,
+        bottom: bottom - 2,
+    };
+    let track_height = (track.bottom - track.top).max(1);
+    let thumb_height =
+        ((track_height as f64) * (visible_rows as f64 / total_rows as f64)).round() as i32;
+    let thumb_height = thumb_height.clamp(24, track_height);
+    let max_scroll = total_rows.saturating_sub(visible_rows);
+    let clamped_scroll = scroll_row.min(max_scroll);
+    let travel = (track_height - thumb_height).max(0);
+    let thumb_top = if max_scroll == 0 {
+        track.top
+    } else {
+        track.top + ((travel as f64) * (clamped_scroll as f64 / max_scroll as f64)).round() as i32
+    };
+    let thumb = RECT {
+        left: track.left,
+        top: thumb_top,
+        right: track.right,
+        bottom: (thumb_top + thumb_height).min(track.bottom),
+    };
+    if !super::qicut_d2d::qicut_d2d_fill_rounded_rect(hdc, track, QICUT_CANVAS, 2.5, 0.7) {
+        unsafe { qicut_fill_round_rect(hdc, track, QICUT_CANVAS, 5) };
+    }
+    if !super::qicut_d2d::qicut_d2d_fill_rounded_rect(hdc, thumb, QICUT_BORDER, 2.5, 1.0) {
+        unsafe { qicut_fill_round_rect(hdc, thumb, QICUT_BORDER, 5) };
+    }
+}
+
 unsafe fn qicut_draw_search_icon(
     hdc: windows_sys::Win32::Graphics::Gdi::HDC,
     x: i32,
     y: i32,
     color: COLORREF,
 ) {
+    if super::qicut_d2d::qicut_d2d_draw_search_icon(hdc, x, y, color) {
+        return;
+    }
     let pen = unsafe { CreatePen(PS_SOLID, 2, color) };
     if pen.is_null() {
         return;

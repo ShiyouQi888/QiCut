@@ -120,9 +120,36 @@ pub(super) unsafe fn qicut_native_dialog_draw_button(
     } else {
         QICUT_TEXT
     };
-    let brush = unsafe { CreateSolidBrush(fill) };
-    let pen = unsafe { CreatePen(PS_SOLID, 1, QICUT_BORDER) };
-    if brush.is_null() || pen.is_null() {
+    let border_color = if control_id == primary_control_id {
+        if pressed {
+            QICUT_ACCENT_PRESSED
+        } else {
+            QICUT_ACCENT
+        }
+    } else {
+        QICUT_BORDER
+    };
+    let drew_d2d = super::qicut_d2d::qicut_d2d_fill_stroke_rounded_rect(
+        item.hDC,
+        item.rcItem,
+        fill,
+        1.0,
+        border_color,
+        1.0,
+        5.0,
+        1.0,
+    );
+    let brush = if drew_d2d {
+        std::ptr::null_mut()
+    } else {
+        unsafe { CreateSolidBrush(fill) }
+    };
+    let pen = if drew_d2d {
+        std::ptr::null_mut()
+    } else {
+        unsafe { CreatePen(PS_SOLID, 1, QICUT_BORDER) }
+    };
+    if !drew_d2d && (brush.is_null() || pen.is_null()) {
         if !brush.is_null() {
             unsafe { DeleteObject(brush.cast()) };
         }
@@ -132,19 +159,21 @@ pub(super) unsafe fn qicut_native_dialog_draw_button(
         return false;
     }
     unsafe {
-        let old_brush = SelectObject(item.hDC, brush.cast());
-        let old_pen = SelectObject(item.hDC, pen.cast());
-        RoundRect(
-            item.hDC,
-            item.rcItem.left,
-            item.rcItem.top,
-            item.rcItem.right,
-            item.rcItem.bottom,
-            12,
-            12,
-        );
-        SelectObject(item.hDC, old_pen);
-        SelectObject(item.hDC, old_brush);
+        if !drew_d2d {
+            let old_brush = SelectObject(item.hDC, brush.cast());
+            let old_pen = SelectObject(item.hDC, pen.cast());
+            RoundRect(
+                item.hDC,
+                item.rcItem.left,
+                item.rcItem.top,
+                item.rcItem.right,
+                item.rcItem.bottom,
+                10,
+                10,
+            );
+            SelectObject(item.hDC, old_pen);
+            SelectObject(item.hDC, old_brush);
+        }
         SetBkMode(item.hDC, TRANSPARENT as i32);
         SetTextColor(item.hDC, text);
         let mut text_bounds = RECT {
@@ -162,36 +191,49 @@ pub(super) unsafe fn qicut_native_dialog_draw_button(
         );
         if item.itemState & ODS_FOCUS != 0 && !disabled {
             let focus = RECT {
-                left: item.rcItem.left + 4,
-                top: item.rcItem.top + 4,
-                right: item.rcItem.right - 4,
-                bottom: item.rcItem.bottom - 4,
+                left: item.rcItem.left + 3,
+                top: item.rcItem.top + 3,
+                right: item.rcItem.right - 3,
+                bottom: item.rcItem.bottom - 3,
             };
-            let pen = CreatePen(PS_SOLID, 1, QICUT_FOCUS);
-            if !pen.is_null() {
-                let old_pen = SelectObject(item.hDC, pen.cast());
-                let old_brush = SelectObject(
-                    item.hDC,
-                    windows_sys::Win32::Graphics::Gdi::GetStockObject(
-                        windows_sys::Win32::Graphics::Gdi::NULL_BRUSH,
-                    ),
-                );
-                RoundRect(
-                    item.hDC,
-                    focus.left,
-                    focus.top,
-                    focus.right,
-                    focus.bottom,
-                    6,
-                    6,
-                );
-                SelectObject(item.hDC, old_brush);
-                SelectObject(item.hDC, old_pen);
-                DeleteObject(pen.cast());
+            if !super::qicut_d2d::qicut_d2d_stroke_rounded_rect(
+                item.hDC,
+                focus,
+                QICUT_FOCUS,
+                3.0,
+                1.0,
+                1.0,
+            ) {
+                let pen = CreatePen(PS_SOLID, 1, QICUT_FOCUS);
+                if !pen.is_null() {
+                    let old_pen = SelectObject(item.hDC, pen.cast());
+                    let old_brush = SelectObject(
+                        item.hDC,
+                        windows_sys::Win32::Graphics::Gdi::GetStockObject(
+                            windows_sys::Win32::Graphics::Gdi::NULL_BRUSH,
+                        ),
+                    );
+                    RoundRect(
+                        item.hDC,
+                        focus.left,
+                        focus.top,
+                        focus.right,
+                        focus.bottom,
+                        6,
+                        6,
+                    );
+                    SelectObject(item.hDC, old_brush);
+                    SelectObject(item.hDC, old_pen);
+                    DeleteObject(pen.cast());
+                }
             }
         }
-        DeleteObject(brush.cast());
-        DeleteObject(pen.cast());
+        if !brush.is_null() {
+            DeleteObject(brush.cast());
+        }
+        if !pen.is_null() {
+            DeleteObject(pen.cast());
+        }
     }
     true
 }
